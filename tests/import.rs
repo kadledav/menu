@@ -68,15 +68,28 @@ async fn start(folder: &Folder) -> String {
     format!("http://{address}")
 }
 
-/// Runs the tool; its exit code, and all it printed.
+/// Runs the tool; whether it succeeded, and all it printed.
 async fn import(folder: &Path, server: &str, options: &[&str]) -> (bool, String) {
+    run(folder, server, options, Some(PASSWORD)).await
+}
+
+async fn run(
+    folder: &Path,
+    server: &str,
+    options: &[&str],
+    password: Option<&str>,
+) -> (bool, String) {
     let tool = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/import.py");
+    // Away from the terminal the tests may run in: the tool would ask there.
+    let detached = "import os, sys; os.setsid(); os.execvp('python3', ['python3', *sys.argv[1:]])";
     let mut command = std::process::Command::new("python3");
     command
-        .arg(tool)
+        .args(["-c", detached, tool])
         .args([folder.as_os_str(), server.as_ref()])
         .args(options)
-        .env("MENU_PASSWORD", PASSWORD);
+        .env_remove("MENU_PASSWORD")
+        .envs(password.map(|password| ("MENU_PASSWORD", password)))
+        .stdin(std::process::Stdio::null());
     let run = tokio::task::spawn_blocking(move || command.output());
     let Output {
         status,
@@ -183,6 +196,59 @@ async fn a_name_does_not_stand_for_another_slug() {
 }
 
 #[tokio::test]
+async fn says_what_is_wrong_with_the_address_or_the_password() {
+    let folder = Folder::new("import-address");
+    folder.write_meals(&json!([meal("gulas", "Guláš", None)]));
+    for address in [
+        "http://127.0.0.1:port",
+        "http://[",
+        "menu.example.com",
+        "http://a..b",
+        "http://.",
+        &format!("http://{}.cz", "a".repeat(64)),
+        "http://bad host/",
+    ] {
+        let (ok, said) = import(&folder.0, address, &[]).await;
+        assert!(!ok && said.contains("is not an address like"), "{said}");
+    }
+
+    // Other servers: a page for everything, and other JSON.
+    let strangers = [
+        "<!doctype html>",
+        "{}",
+        "[5]",
+        "[{\"name\": 1}]",
+        &"[".repeat(200_000),
+    ];
+    for (number, answer) in strangers.into_iter().enumerate() {
+        let answer = answer.to_owned();
+        let app = axum::Router::new().fallback(async move || answer);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let address = listener.local_addr().expect("an address");
+        tokio::spawn(serve(
+            listener,
+            app,
+            Limits::default(),
+            std::future::pending(),
+        ));
+        for path in ["", "/večeře a oběd"] {
+            let (ok, said) = import(&folder.0, &format!("http://{address}{path}"), &[]).await;
+            assert!(
+                !ok && said.contains("is not a menu server"),
+                "{number}: {said}"
+            );
+        }
+    }
+
+    let server = start(&folder).await;
+    let (ok, said) = run(&folder.0, &server, &[], None).await;
+    assert!(!ok && !said.contains("Traceback"), "{said}");
+    assert!(said.contains("no password: set MENU_PASSWORD"), "{said}");
+}
+
+#[tokio::test]
 async fn leaves_no_meal_half_done() {
     let folder = Folder::new("import-failures");
     let server = start(&folder).await;
@@ -223,10 +289,10 @@ async fn leaves_no_meal_half_done() {
         assert!(!ok && said.contains("nothing was sent"), "{said}");
         assert!(!said.contains("Traceback"), "{said}");
     }
-    for address in ["http://127.0.0.1:port", "http://[", "menu.example.com"] {
-        let (ok, said) = import(&folder.0, address, &[]).await;
-        assert!(!ok && !said.contains("Traceback"), "{said}");
-    }
+    let too_deep = "[".repeat(200_000);
+    folder.write("recipes.json", too_deep.as_bytes());
+    let (ok, said) = import(&folder.0, &server, &[]).await;
+    assert!(!ok && said.contains("nested too deeply"), "{said}");
     assert!(stored(&folder).is_empty());
 
     // The server refuses one meal: the others get through.

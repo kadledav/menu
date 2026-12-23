@@ -1,10 +1,11 @@
 //! Connections and their limits: how many, for how long, and how they end.
 //!
 //! Everything runs on one thread and no request waits for anything but its
-//! client (an upload also for the uploads before it), so an open connection that is not being served right now is only
-//! memory and a file descriptor. That makes the cap simple: when it is
-//! reached, a new connection replaces the one that has been quiet longest.
-//! Unfinished or silent connections therefore cannot keep anybody out.
+//! client (an upload also for the uploads before it), so an open connection
+//! that is not being served right now is only memory and a file descriptor.
+//! That makes the cap simple: when it is reached, a new connection replaces
+//! the one that has been quiet longest. Unfinished or silent connections
+//! therefore cannot keep anybody out.
 
 use std::io;
 use std::pin::{Pin, pin};

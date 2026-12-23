@@ -42,9 +42,10 @@ from them first. One way to make a thumbnail (ImageMagick):
     magick photos/a.jpg -auto-orient -strip -resize 240x240 -quality 75 thumbs/a.jpg
 
 It is safe to run again. A meal is known by its slug or else, when it or the
-stored one has no slug, by its name; a known one is left alone, it only gets a photo when it has none. With --update
-it is overwritten with what recipes.json says, its photo too. A meal that was
-removed in the app is added again.
+stored one has no slug, by its name; a known one is left alone, it only gets
+a photo when it has none. With --update it is overwritten with what
+recipes.json says, its photo too. A meal that was removed in the app is added
+again.
 
 Everything is read and checked before the first change. A meal whose photo is
 refused is taken back, so none is left half done. The exit code is 0 only when
@@ -164,6 +165,8 @@ def read(directory):
         raise Refused(f"recipes.json: {error.strerror}") from None
     except ValueError as error:
         raise Refused(f"recipes.json: {error}") from None
+    except RecursionError:
+        raise Refused("recipes.json is nested too deeply") from None
     if not isinstance(raw, list):
         raise Refused("recipes.json must be an array")
     meals, problems, seen = [], [], {}
@@ -184,6 +187,22 @@ def read(directory):
     return meals
 
 
+def is_stored_meal(meal):
+    return (
+        isinstance(meal, dict)
+        and {"id", "revision", "photo"} <= meal.keys()
+        and isinstance(meal.get("name"), str)
+        and isinstance(meal.get("slug", 0), str | None)
+    )
+
+
+def ask_password():
+    try:
+        return os.environ.get("MENU_PASSWORD") or getpass.getpass("Password: ")
+    except EOFError:
+        raise Refused("no password: set MENU_PASSWORD, or run it in a terminal") from None
+
+
 class Server:
     """The API of the app, over one connection."""
 
@@ -191,13 +210,16 @@ class Server:
         kinds = {"http": http.client.HTTPConnection, "https": http.client.HTTPSConnection}
         try:
             url = urllib.parse.urlsplit(address)
-            kind, host, port = kinds[url.scheme], url.hostname, url.port
-        except (KeyError, ValueError):
-            host = None
-        if not host:
-            raise Refused(f"{address} is not an address like https://menu.example.com")
-        self.base = url.path.rstrip("/")
-        self.connection = kind(host, port, timeout=TIMEOUT_SECONDS)
+            host = (url.hostname or "").encode("idna").decode()
+            if not host:
+                raise ValueError("no host name")
+            self.connection = kinds[url.scheme](host, url.port, timeout=TIMEOUT_SECONDS)
+        except (KeyError, ValueError, http.client.InvalidURL):
+            raise Refused(
+                f"{address} is not an address like https://menu.example.com"
+            ) from None
+        self.address = address
+        self.base = urllib.parse.quote(url.path.rstrip("/"), safe="/%")
         self.cookie = ""
 
     def call(self, method, path, body=None):
@@ -216,12 +238,25 @@ class Server:
         if answer.status >= 300:
             try:
                 message = json.loads(content)["message"]
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, RecursionError):
                 message = content.decode(errors="replace").strip()[:200]
             raise Refused(f"the server refused it ({answer.status}): {message}")
         if cookie := answer.headers.get("Set-Cookie"):
             self.cookie = cookie.split(";")[0]
-        return json.loads(content) if content else None
+        try:
+            return json.loads(content) if content else None
+        except (ValueError, RecursionError):
+            raise self.stranger() from None
+
+    def stranger(self):
+        return Refused(f"{self.address} is not a menu server")
+
+    def meals(self):
+        """The meals already there."""
+        meals = self.call("GET", "/meals")
+        if not isinstance(meals, list) or not all(map(is_stored_meal, meals)):
+            raise self.stranger()
+        return meals
 
     def put_photo(self, meal_id, meal, shown=None):
         """Replaces the photo of version `shown`; fails if it is not there now."""
@@ -263,9 +298,8 @@ def send(server, meal, known, update):
 def run(arguments):
     meals = read(arguments.directory)
     server = Server(arguments.server)
-    password = os.environ.get("MENU_PASSWORD") or getpass.getpass("Password: ")
-    server.call("POST", "/login", {"password": password})
-    stored = server.call("GET", "/meals")
+    server.call("POST", "/login", {"password": ask_password()})
+    stored = server.meals()
     by_slug = {meal["slug"]: meal for meal in stored if meal["slug"]}
     # A meal that recipes.json knows by its slug is not somebody else's namesake.
     slugs = {meal.slug for meal in meals if meal.slug}

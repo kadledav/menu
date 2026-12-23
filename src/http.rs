@@ -1,5 +1,6 @@
 //! Routes, request checks and the JSON API.
 
+mod added;
 mod photos;
 
 use std::collections::HashSet;
@@ -18,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
+use self::added::{Added, AddedMeals};
 use crate::auth::{Auth, SESSION_SECONDS};
 use crate::config::Config;
 use crate::error::AppError;
@@ -31,6 +33,7 @@ const COOKIE: &str = "menu_session";
 const MAX_BODY_BYTES: usize = 256 * 1024;
 /// The only body read from somebody who is not logged in.
 const MAX_LOGIN_BYTES: usize = 4 * 1024;
+const MAX_FORM_KEY_BYTES: usize = 64;
 
 struct App {
     /// Queries take well under a millisecond, so handlers run them directly
@@ -41,6 +44,7 @@ struct App {
     public_host: Option<String>,
     /// One permit for each photo being received.
     uploads: Semaphore,
+    added: Mutex<AddedMeals>,
 }
 
 type Shared = State<Arc<App>>;
@@ -51,6 +55,12 @@ impl App {
         self.store
             .lock()
             .map_err(|_| AppError::Internal("the store is poisoned".to_owned()))
+    }
+
+    fn added(&self) -> Result<MutexGuard<'_, AddedMeals>, AppError> {
+        self.added
+            .lock()
+            .map_err(|_| AppError::Internal("the added meals are poisoned".to_owned()))
     }
 
     fn today(&self) -> Date {
@@ -84,6 +94,7 @@ pub fn router(config: Config, store: Store) -> Router {
         time_zone: config.time_zone,
         public_host: config.public_host,
         uploads: Semaphore::new(photos::UPLOADS_AT_ONCE),
+        added: Mutex::default(),
     });
     let login = post(login).layer(DefaultBodyLimit::max(MAX_LOGIN_BYTES));
     let private = Router::new()
@@ -267,26 +278,52 @@ async fn show_meal(
 
 #[derive(Deserialize)]
 struct NewMeal {
+    /// A random text, the same for every attempt of one form to add the meal.
+    form_key: Option<String>,
     /// Sent by the import only.
     slug: Option<String>,
     #[serde(flatten)]
     data: MealData,
 }
 
+/// Answers `again` when an earlier attempt of the form already added the meal.
+/// Nothing is changed then; the form goes on with a change of that meal, made
+/// from the revision it was added with.
 async fn add_meal(State(app): Shared, Json(new): Json<NewMeal>) -> Answer<Value> {
-    app.store()?.atomically(|store| {
+    if new
+        .form_key
+        .as_ref()
+        .is_some_and(|key| key.len() > MAX_FORM_KEY_BYTES)
+    {
+        return Err(AppError::invalid("Klíč formuláře je příliš dlouhý."));
+    }
+    // Held to the end, so that two attempts cannot meet in the middle.
+    let store = app.store()?;
+    let answer = |added: Added, again: bool| {
+        Ok(Json(json!({
+            "id": added.id, "revision": added.revision, "again": again
+        })))
+    };
+    if let Some(key) = &new.form_key
+        && let Some(added) = app.added()?.find(key)
+        && store.offers_meal(added.id)?
+    {
+        return answer(added, true);
+    }
+    let added = store.atomically(|store| {
         let id = store.add_meal(&new.data)?;
         if let Some(slug) = &new.slug {
             store.set_slug(id, slug)?;
         }
-        saved(store, id)
-    })
-}
-
-/// What the page needs to go on editing the meal.
-fn saved(store: &Store, id: i64) -> Answer<Value> {
-    let revision = store.meal(id)?.revision;
-    Ok(Json(json!({ "id": id, "revision": revision })))
+        Ok(Added {
+            id,
+            revision: store.meal(id)?.revision,
+        })
+    })?;
+    if let Some(key) = new.form_key {
+        app.added()?.remember(key, added);
+    }
+    answer(added, false)
 }
 
 #[derive(Deserialize)]
@@ -344,7 +381,9 @@ async fn change_meal(
         if let Some(slug) = &change.slug {
             store.set_slug(id, slug)?;
         }
-        saved(store, id)
+        // What the page needs to go on editing.
+        let revision = store.meal(id)?.revision;
+        Ok(Json(json!({ "id": id, "revision": revision })))
     })
 }
 

@@ -134,8 +134,13 @@ fn split_note(text: &str) -> (&str, Option<String>) {
             || !is_digit(text[at + 1..].chars().next())
     });
     match start {
-        Some((at, _)) if !text[..at].trim().is_empty() => {
-            let note = text[at + 1..].trim().trim_end_matches(')').trim();
+        Some((at, sign)) if !text[..at].trim().is_empty() => {
+            let note = match (sign, text[at + 1..].split_once(')')) {
+                // More may follow the brackets: "rýže (basmati) z Indie".
+                ("(", Some((inside, rest))) => format!("{inside}{rest}"),
+                _ => text[at + 1..].to_owned(),
+            };
+            let note = note.trim().trim_end_matches(')').trim();
             (
                 text[..at].trim(),
                 Some(note.to_owned()).filter(|note| !note.is_empty()),
@@ -397,6 +402,7 @@ mod tests {
             ("rýže (basmati) 200 g", "200 g", "rýže", "basmati"),
             ("vejce (velká) 3 ks.", "3×", "vejce", "velká"),
             ("brambory, krájené na 8", "", "brambory", "krájené na 8"),
+            ("vejce (velká) 3", "", "vejce", "velká 3"),
             (
                 "1,5 kg brambory, varný typ B",
                 "1,5 kg",

@@ -55,20 +55,30 @@ export async function mealForm({ settings }, id) {
   const steps = h('textarea', { rows: 8 }, meal.steps);
   const conflict = h('div', { class: 'conflict', role: 'alert' });
   const picture = photoField(meal);
+  const button = h('button', { class: 'primary' }, 'Uložit');
+  // The server knows by it that a repeated attempt is the same new meal.
+  const formKey = [...crypto.getRandomValues(new Uint8Array(16))].join('-');
   let { revision } = meal;
   let saved = id;
 
-  const submit = async (event) => {
-    event.preventDefault();
+  const send = async (data) => {
+    if (!saved) {
+      const added = await post('/meals', { ...data, form_key: formKey });
+      ({ id: saved, revision } = added);
+      if (!added.again) return;
+      // An earlier attempt got through and only its answer was lost.
+    }
+    ({ revision } = await put(`/meals/${saved}`, { ...data, revision }));
+  };
+
+  const save = async () => {
     await picture.ready();
     const data = {
       name: name.value, servings: servings.valueAsNumber, minutes: time.value ? time.valueAsNumber : null,
       kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value,
     };
     try {
-      ({ id: saved, revision } = saved
-        ? await put(`/meals/${saved}`, { ...data, revision })
-        : await post('/meals', data));
+      await send(data);
       await picture.save(saved);
     } catch (error) {
       if (!(error instanceof Conflict)) throw error;
@@ -80,6 +90,16 @@ export async function mealForm({ settings }, id) {
     }
     notice('Uloženo.');
     location.replace(`#/jidla/${saved}`);
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    button.textContent = 'Ukládá se…';
+    try {
+      await save();
+    } finally {
+      button.textContent = 'Uložit';
+    }
   };
   return h('section', {},
     h('h1', {}, id ? 'Upravit jídlo' : 'Nové jídlo'),
@@ -95,7 +115,7 @@ export async function mealForm({ settings }, id) {
       field('steps', 'Postup', steps, 'Každý krok na vlastní řádek.'),
       conflict,
       h('div', { class: 'actions' },
-        h('button', { class: 'primary' }, 'Uložit'),
+        button,
         h('a', { class: 'button', href: id ? `#/jidla/${id}` : '#/jidla' }, 'Zrušit'))));
 }
 

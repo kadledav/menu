@@ -90,7 +90,7 @@ smetana (12%)
 sůl
 ```
 
-- Jednotky: `g`, `dkg`/`deka`, `kg`, `ml`, `cl`, `dl`, `l`, `ks`, lžíce, lžička,
+- Jednotky: `g`, `dkg`/`deka`, `kg`, `ml`, `cl`, `dl`, `l`, `ks`, lžíce (`PL`), lžička (`ČL`),
   hrnek, stroužek, plechovka, konzerva, balení, svazek, plátek, kostka, špetka.
 - Čísla: `2`, `1,5`, `1/2`, `½`, `¼`, `¾`. Číslo bez jednotky znamená kusy.
 - Poznámka je to, co následuje za první čárkou nebo závorkou.

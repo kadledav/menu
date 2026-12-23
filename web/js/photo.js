@@ -101,9 +101,13 @@ export function photoField(meal) {
 
   const save = async (id) => {
     try {
-      if (change) shown = (await putPhoto(id, shown, change)).photo;
-      else if (change === null) shown = await removePhoto(id, shown);
-      change = undefined;
+      // Another photo may be picked while this one is on its way.
+      while (change !== undefined) {
+        const sent = change;
+        shown = sent ? (await putPhoto(id, shown, sent)).photo : await removePhoto(id, shown);
+        if (change === sent) change = undefined;
+        await ready();
+      }
     } catch (problem) {
       if (!(problem instanceof ApiError) || problem instanceof LoginNeeded || problem instanceof Conflict) throw problem;
       throw new ApiError(`Recept je uložený, ale fotka ne. ${problem.message}`);

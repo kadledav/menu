@@ -856,6 +856,52 @@ async fn refuses_what_is_not_a_small_jpeg() {
 }
 
 #[tokio::test]
+async fn a_new_meal_sent_again_is_not_added_twice() {
+    let client = Client::logged_in().await;
+    let add = async |name: &str, key: Value| {
+        let meal = json!({
+            "name": name, "servings": 4, "minutes": null, "kids_eat": true,
+            "ingredients": "", "steps": "", "form_key": key
+        });
+        client.call("POST", "/api/meals", meal).await
+    };
+    let first = add("Buchty", json!("one")).await.body;
+    assert_eq!(first["again"], false);
+
+    // The answer got lost and the name was even changed meanwhile.
+    let again = add("Buchty s mákem", json!("one")).await.body;
+    assert_eq!(again["again"], true);
+    assert_eq!(again["id"], first["id"]);
+    let path = format!("/api/meals/{}", first["id"]);
+    assert_eq!(client.get(&path).await["name"], "Buchty");
+    let mut change = client.get(&path).await;
+    change["name"] = json!("Buchty s mákem");
+    change["revision"] = again["revision"].clone();
+    let changed = client.call("PUT", &path, change.clone()).await;
+    assert_eq!(changed.status, StatusCode::OK);
+
+    // Somebody changed the meal since then: the form learns about it.
+    let late = add("Buchty", json!("one")).await.body;
+    assert_eq!(late["revision"], first["revision"]);
+    let late = client.call("PUT", &path, change).await;
+    assert_eq!(late.status, StatusCode::CONFLICT);
+
+    // Another form, or none, is another meal.
+    for key in [json!("two"), Value::Null] {
+        let taken = add("Buchty s mákem", key).await;
+        assert_eq!(taken.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let long = add("Koláč", json!("k".repeat(65))).await;
+    assert_eq!(long.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // A refused attempt leaves nothing behind, and a removed meal is gone.
+    assert_eq!(add("Koláč", json!("two")).await.body["again"], false);
+    client.call("DELETE", &path, Value::Null).await;
+    let new = add("Buchty", json!("one")).await.body;
+    assert_eq!(new["again"], false);
+    assert_ne!(new["id"], first["id"]);
+}
+
+#[tokio::test]
 async fn an_imported_meal_keeps_its_key() {
     let client = Client::logged_in().await;
     let meal = |name: &str, slug: Value| {
