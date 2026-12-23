@@ -2,6 +2,8 @@
    (the Content-Security-Policy forbids them). */
 
 :root {
+  /* Of a photo, for a width of 1. */
+  --photo-height: 0.75;
   --ground: #eaf0f4;
   --enamel: #ffffff;
   --rim: #1f449c;
@@ -15,6 +17,11 @@
   --round: ui-rounded, "SF Pro Rounded", "Nunito", system-ui, sans-serif;
   color-scheme: light dark;
   font: 100%/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+/* A lower photo, so that the buttons under it fit on a small phone. */
+@media (max-height: 700px) {
+  :root { --photo-height: 0.5625; }
 }
 
 @media (prefers-color-scheme: dark) {
@@ -48,8 +55,8 @@ main {
   margin: 0 auto;
   padding: calc(1.25rem + env(safe-area-inset-top)) 1rem calc(6.5rem + env(safe-area-inset-bottom));
 }
-/* Focused by the script after every screen change, not a control. */
-main:focus { outline: none; }
+/* Focused by the script after a change of the screen, not controls. */
+main:focus, .plate:focus { outline: none; }
 
 h1, h2 { font-family: var(--round); line-height: 1.15; text-wrap: balance; margin: 0; }
 h1 { font-size: 1.9rem; font-weight: 700; }
@@ -88,7 +95,6 @@ button, .button {
 button:active, .button:active { transform: translateY(1px); }
 .primary { background: var(--rim); color: var(--on-rim); }
 .danger { border-color: var(--danger); color: var(--danger); }
-.small { min-height: 2.75rem; padding: 0.25rem 0.75rem; border-width: 1px; font-size: 0.9rem; }
 .chip { min-height: 2.75rem; padding: 0.25rem 1rem; border: 1px solid var(--line); background: var(--enamel); color: var(--ink); font-size: 0.9rem; }
 
 .icon { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -115,6 +121,12 @@ textarea { resize: vertical; }
 form { display: grid; gap: 1rem; margin-top: 1rem; }
 form p { margin: 0; }
 .field { display: grid; gap: 0.35rem; align-content: end; }
+.field .actions { margin: 0.25rem 0; }
+.field .photo { border: 1px solid var(--line); }
+/* The button around it is what is seen; it still takes the focus. */
+.button:has(input) { position: relative; }
+.button input[type="file"] { position: absolute; width: 1px; min-height: 0; height: 1px; padding: 0; opacity: 0; }
+.button:has(input:focus-visible) { outline: 3px solid var(--mustard); outline-offset: 2px; }
 .conflict { display: grid; gap: 1rem; }
 .conflict:empty { display: none; }
 label { font-weight: 600; }
@@ -174,7 +186,17 @@ label { font-weight: 600; }
 .plate .meta + .meta { margin-top: 0; }
 form.plate { text-align: left; margin: 12vh auto 0; }
 form.plate h1 { text-align: center; }
-.offer { display: grid; align-content: center; min-height: 15rem; }
+/* As high as with a photo and a name on two lines, so that the buttons below
+   stay under the thumb from one offer to the next. */
+.offer { display: grid; align-content: center; min-height: calc((min(100vw, 38rem) - 3.75rem) * var(--photo-height) + 11.5rem); }
+
+/* A photo lies inside the ring of the plate. */
+.photo { display: block; width: 100%; height: auto; aspect-ratio: 1 / var(--photo-height); object-fit: cover; border-radius: 1.3rem; background: var(--ground); }
+.served { align-content: start; padding: 9px; }
+.served h1 { margin: 1.1rem 0.75rem 0; font-size: clamp(1.6rem, 7.5vw, 2.2rem); }
+.served .meta { margin-inline: 0.75rem; }
+.served .meta:last-child { margin-bottom: 0.9rem; }
+.served + h1 { margin-top: 1.25rem; }
 
 @media (prefers-reduced-motion: no-preference) {
   .offer { animation: serve 0.28s ease-out; }
@@ -188,6 +210,10 @@ form.plate h1 { text-align: center; }
 .tonight > button { width: 100%; margin-top: 1.5rem; }
 .tonight .plate + button { width: 100%; margin-top: 1rem; }
 h2 + button { margin-top: 0.75rem; }
+
+/* A small photo in a list, or an empty plate in its place. */
+.thumb { flex: none; display: grid; place-items: center; width: 3.5rem; height: 3.5rem; object-fit: cover; border-radius: 0.75rem; background: var(--ground); color: var(--muted); }
+.thumb .icon { width: 2rem; height: 2rem; stroke-width: 1.2; }
 
 /* ── lists ────────────────────────────────────────────────────────────── */
 
@@ -203,12 +229,20 @@ h2 + button { margin-top: 0.75rem; }
 .week > li { display: flex; align-items: center; gap: 0.25rem; min-height: 4.25rem; padding: 0.5rem 0.75rem 0.5rem 0; }
 .day { flex: none; display: grid; width: 3.75rem; padding-left: 0.85rem; font: 700 1.05rem/1.3 var(--round); text-transform: capitalize; }
 .day small { font-weight: 400; }
-.dish { flex: 1; min-width: 0; display: grid; }
+.week .thumb { width: 3rem; height: 3rem; }
+.week .none { background: none; }
+/* The names need the room more. */
+@media (max-width: 359px) {
+  .week .thumb { display: none; }
+  .dish a { hyphens: auto; }
+}
+.dish { flex: 1; min-width: 0; display: grid; margin-left: 0.6rem; }
 .dish a { color: var(--ink); font-weight: 600; text-decoration: none; padding: 0.2rem 0; }
 .today { box-shadow: inset 6px 0 0 var(--mustard); }
 .past, .past .dish a { color: var(--muted); }
 
-.meals a { display: grid; padding: 0.7rem 1rem; color: var(--ink); font-weight: 600; text-decoration: none; }
+.meals a { display: flex; align-items: center; gap: 0.85rem; padding: 0.5rem 1rem 0.5rem 0.6rem; color: var(--ink); font-weight: 600; text-decoration: none; }
+.meals a > span:last-child { display: grid; }
 .meals small { font-weight: 400; }
 .meals .empty { padding: 1rem; }
 

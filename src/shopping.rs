@@ -1,7 +1,7 @@
 //! The shopping list of a week: ingredients of the planned meals, added up,
 //! and what of it was already bought.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -107,19 +107,38 @@ pub fn tick(
             amounts: item.need,
             since: today,
         }),
-        _ => Err(AppError::conflict(
-            "Nákupní seznam se mezitím změnil. Zkontroluj ho a zaškrtni znovu.",
-        )),
+        _ => Err(list_changed()),
     }
 }
 
-/// Moves what was bought to the food at home. A name without a letter or a
-/// digit cannot be kept there, so such an item stays ticked.
-pub fn stock_bought(store: &Store, monday: Date, today: Date) -> Result<(), AppError> {
-    for item in list(store, monday, today)?
-        .iter()
-        .filter(|item| item.bought)
-    {
+pub fn untick(store: &Store, monday: Date, key: &str) -> Result<(), AppError> {
+    if store.remove_tick(monday, key)? {
+        Ok(())
+    } else {
+        Err(list_changed())
+    }
+}
+
+fn list_changed() -> AppError {
+    AppError::conflict("Nákupní seznam se mezitím změnil. Zkontroluj ho a zkus to znovu.")
+}
+
+/// Moves the items with these keys, the ticked ones the page showed, to the
+/// food at home. When any of them does not count as bought any more, none is
+/// moved. A name without a letter or a digit cannot be kept there, so such an
+/// item stays ticked.
+pub fn stock_bought(
+    store: &Store,
+    monday: Date,
+    today: Date,
+    keys: &HashSet<String>,
+) -> Result<(), AppError> {
+    let mut items = list(store, monday, today)?;
+    items.retain(|item| item.bought && keys.contains(&item.key));
+    if items.len() < keys.len() {
+        return Err(list_changed());
+    }
+    for item in items {
         // The first words of a long name still cover the ingredient.
         let name = whole_words(&item.name, PANTRY_NAME_CHARS);
         if !stems(&name).is_empty() {
@@ -291,7 +310,8 @@ mod tests {
         for today in [1, 8] {
             assert_eq!(week.list(today), flour("", true));
         }
-        stock_bought(&week.store, week.monday, week.day(8)).expect("moved");
+        let keys = HashSet::from(["mouk".to_owned()]);
+        stock_bought(&week.store, week.monday, week.day(8), &keys).expect("moved");
         assert_eq!(week.list(8), []);
         assert_eq!(week.store.pantry().expect("a pantry")[0].name, "mouka");
     }

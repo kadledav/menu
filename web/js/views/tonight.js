@@ -3,6 +3,7 @@
 import { get, post, put } from '../api.js';
 import { h, redraw } from '../dom.js';
 import { TIME_LIMITS, dayMonth, forWhom, joined, lastEaten, minutes, weekday } from '../format.js';
+import { photo } from '../photo.js';
 import { recipeBody } from './recipe.js';
 
 const QUESTIONS = [
@@ -21,8 +22,10 @@ export async function tonight({ today, monday, meal_count: count }) {
 
   const showPlanned = async (id, who) => {
     const recipe = await get(`/meals/${id}?who=${who}`);
+    // Takes the focus: the only button is below the whole recipe.
     redraw(body,
-      h('div', { class: 'plate' },
+      h('div', { class: recipe.photo ? 'plate served' : 'plate', tabindex: -1, 'data-autofocus': true },
+        photo(recipe),
         h('h1', {}, recipe.name),
         h('p', { class: 'meta' }, joined(minutes(recipe.minutes), forWhom(who)))),
       recipeBody(recipe),
@@ -84,7 +87,8 @@ export async function tonight({ today, monday, meal_count: count }) {
   };
 
   const offer = ({ meal, days_since: days, at_home: home, ingredients }) => h('div', {},
-    h('div', { class: 'plate offer', 'aria-live': 'polite' },
+    h('div', { class: meal.photo ? 'plate offer served' : 'plate offer', 'aria-live': 'polite' },
+      photo(meal),
       h('h1', {}, meal.name),
       h('p', { class: 'meta' }, joined(minutes(meal.minutes) ?? 'doba neuvedena', lastEaten(days))),
       ingredients > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`)),
@@ -94,6 +98,7 @@ export async function tonight({ today, monday, meal_count: count }) {
         onclick: async () => {
           await save(answers.who, meal.id);
           await showPlanned(meal.id, answers.who);
+          scrollTo(0, 0);
         },
       }, 'Dáme si to'),
       h('button', { 'data-focus': 'accept-other', onclick: () => { refused.push(meal.id); return step(); } }, 'Něco jiného')));

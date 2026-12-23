@@ -1,8 +1,8 @@
 // Routes, the tab bar and what happens when a screen fails to load.
 
 import { ApiError, Conflict, LoginNeeded, get } from './api.js';
-import { closeSheets, h, hasUnsavedInput, icon, notice } from './dom.js';
-import { login } from './views/login.js';
+import { closeSheets, h, hasUnsavedInput, icon, notice, sheet } from './dom.js';
+import { login, loginAgain } from './views/login.js';
 import { mealForm, meals, namesForm } from './views/meals.js';
 import { pantry } from './views/pantry.js';
 import { recipe } from './views/recipe.js';
@@ -82,10 +82,24 @@ function failed(error) {
 addEventListener('unhandledrejection', (event) => {
   if (!(event.reason instanceof ApiError)) return;
   event.preventDefault();
-  if (event.reason instanceof LoginNeeded) show();
+  if (event.reason instanceof LoginNeeded) logInAgain();
   else if (event.reason instanceof Conflict) show().then(() => notice(event.reason.message));
   else notice(event.reason.message);
 });
+
+let loggingIn = false;
+
+/** The login ran out. What is typed on the screen must survive it. */
+async function logInAgain() {
+  if (loggingIn) return;
+  if (!hasUnsavedInput()) {
+    await show();
+    return;
+  }
+  loggingIn = true;
+  await sheet('Přihlášení', loginAgain);
+  loggingIn = false;
+}
 
 /** A page left open over midnight still offers yesterday's dinner. */
 async function checkDay() {

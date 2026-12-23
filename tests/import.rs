@@ -1,0 +1,186 @@
+//! `tools/import.py` against a real server, with invented meals.
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use jiff::tz::TimeZone;
+use menu::config::Config;
+use menu::server::{Limits, serve};
+use menu::{http, store::Store};
+use serde_json::{Value, json};
+
+const PASSWORD: &str = "testovaci heslo";
+
+/// A folder that goes away with the test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("menu-{name}-{}", std::process::id()));
+        for part in ["photos", "thumbs"] {
+            std::fs::create_dir_all(path.join(part)).expect("a folder");
+        }
+        Self(path)
+    }
+
+    fn write(&self, path: &str, content: &[u8]) {
+        std::fs::write(self.0.join(path), content).expect("written");
+    }
+
+    fn write_meals(&self, meals: &Value) {
+        self.write("recipes.json", meals.to_string().as_bytes());
+    }
+
+    fn write_photo(&self, name: &str, bytes: usize) {
+        let mut picture = vec![7; bytes];
+        picture[..3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+        self.write(&format!("photos/{name}"), &picture);
+        self.write(&format!("thumbs/{name}"), &picture[..100]);
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Starts a server with its database in the folder.
+async fn start(folder: &Folder) -> String {
+    let config = Config {
+        listen: ([127, 0, 0, 1], 0).into(),
+        database: folder.0.join("menu.sqlite"),
+        time_zone: TimeZone::UTC,
+        password: PASSWORD.to_owned(),
+        public_host: None,
+    };
+    let store = Store::open(&config.database).expect("a database");
+    let listener = tokio::net::TcpListener::bind(config.listen)
+        .await
+        .expect("a port");
+    let address = listener.local_addr().expect("an address");
+    tokio::spawn(serve(
+        listener,
+        http::router(config, store),
+        Limits::default(),
+        std::future::pending(),
+    ));
+    format!("http://{address}")
+}
+
+/// Runs the tool; its exit code, and all it printed.
+async fn import(folder: &Path, server: &str, options: &[&str]) -> (bool, String) {
+    let tool = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/import.py");
+    let mut command = std::process::Command::new("python3");
+    command
+        .arg(tool)
+        .args([folder.as_os_str(), server.as_ref()])
+        .args(options)
+        .env("MENU_PASSWORD", PASSWORD);
+    let run = tokio::task::spawn_blocking(move || command.output());
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = run.await.expect("ran").expect("python3");
+    let said = [stdout, stderr].concat();
+    (
+        status.success(),
+        String::from_utf8_lossy(&said).into_owned(),
+    )
+}
+
+fn stored(folder: &Folder) -> Vec<menu::store::Meal> {
+    let store = Store::open(&folder.0.join("menu.sqlite")).expect("the database");
+    store.meals().expect("meals")
+}
+
+fn meal(slug: &str, name: &str, photo: Option<&str>) -> Value {
+    json!({
+        "slug": slug, "name": name, "servings": 4, "minutes": 30, "kids_eat": true,
+        "ingredients": ["mléko 500 ml", "vejce 2 ks"], "steps": "Smíchat.\nUsmažit.",
+        "photo": photo, "thumb": photo, "source": "neznámé pole"
+    })
+}
+
+#[tokio::test]
+async fn imports_once_and_updates_only_when_asked() {
+    let folder = Folder::new("import");
+    let server = start(&folder).await;
+    folder.write_photo("palacinky.jpg", 5000);
+    let mut meals = json!([
+        meal("palacinky", "Palačinky", Some("palacinky.jpg")),
+        meal("gulas", "Guláš", None),
+    ]);
+    folder.write_meals(&meals);
+
+    let (ok, said) = import(&folder.0, &server, &[]).await;
+    assert!(ok && said.contains("2 added"), "{said}");
+    let first = stored(&folder);
+    assert_eq!(first[1].slug.as_deref(), Some("palacinky"));
+    assert_eq!(first[1].data.ingredients, "mléko 500 ml\nvejce 2 ks");
+    assert!(first[1].photo.is_some() && first[0].photo.is_none());
+
+    // Again, with a new name, new steps and a photo that was missing.
+    folder.write_photo("gulas.jpg", 6000);
+    meals[1] = meal("gulas", "Guláš", Some("gulas.jpg"));
+    meals[0]["name"] = json!("Palačinky s džemem");
+    meals[0]["steps"] = json!(["Jinak."]);
+    folder.write_meals(&meals);
+    let (ok, said) = import(&folder.0, &server, &[]).await;
+    assert!(ok && said.contains("1 given a photo, 1 skipped"), "{said}");
+    let second = stored(&folder);
+    assert_eq!(second[1].data.steps, "Smíchat.\nUsmažit.");
+    assert!(second[0].photo.is_some());
+
+    let (ok, said) = import(&folder.0, &server, &["--update"]).await;
+    assert!(ok && said.contains("2 updated"), "{said}");
+    let third = stored(&folder);
+    assert_eq!(third.len(), 2);
+    assert_eq!(third[1].id, first[1].id);
+    assert_eq!(third[1].data.name, "Palačinky s džemem");
+    assert_eq!(third[1].data.steps, "Jinak.");
+    assert_eq!(third[1].photo, first[1].photo);
+}
+
+#[tokio::test]
+async fn leaves_no_meal_half_done() {
+    let folder = Folder::new("import-failures");
+    let server = start(&folder).await;
+    // Anything wrong in the files: nothing is sent.
+    folder.write_photo("ok.jpg", 5000);
+    folder.write("photos/text.jpg", b"no picture");
+    folder.write("thumbs/text.jpg", b"no picture");
+    for wrong in [
+        meal("text", "Text místo fotky", Some("text.jpg")),
+        meal("chybi", "Chybějící fotka", Some("chybi.jpg")),
+        meal("jinde", "Fotka odjinud", Some("../recipes.json")),
+        meal("Špatný klíč", "Klíč", None),
+        meal("ok", "Stejný klíč", None),
+        meal("jiny", "dobre  jidlo", None),
+        json!({ "name": "Bez porcí", "kids_eat": true }),
+        json!("text"),
+    ] {
+        folder.write_meals(&json!([meal("ok", "Dobré jídlo", Some("ok.jpg")), wrong]));
+        let (ok, said) = import(&folder.0, &server, &[]).await;
+        assert!(!ok && said.contains("nothing was sent"), "{said}");
+    }
+    assert!(stored(&folder).is_empty());
+
+    // The server refuses one photo and one meal: the others get through.
+    folder.write_photo("velka.jpg", 700_000);
+    let mut too_many = meal("porce", "Moc porcí", None);
+    too_many["servings"] = json!(500);
+    folder.write_meals(&json!([
+        meal("velka", "Velká fotka", Some("velka.jpg")),
+        too_many,
+        meal("ok", "Dobré jídlo", Some("ok.jpg")),
+    ]));
+    let (ok, said) = import(&folder.0, &server, &[]).await;
+    assert!(
+        !ok && said.contains("1 added") && said.contains("2 failed"),
+        "{said}"
+    );
+    let names: Vec<String> = stored(&folder).into_iter().map(|m| m.data.name).collect();
+    assert_eq!(names, ["Dobré jídlo"]);
+}

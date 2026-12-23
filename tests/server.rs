@@ -18,6 +18,8 @@ const HALF_BODY: &[u8] = b"POST /echo HTTP/1.1\r\nHost: test\r\nContent-Length: 
 /// Longer than any test takes.
 const LONG: Duration = Duration::from_secs(60);
 const SHORT: Duration = Duration::from_millis(200);
+/// More than the buffers of a socket hold.
+const LARGE: usize = 30_000_000;
 
 fn patient() -> Limits {
     Limits {
@@ -39,6 +41,8 @@ impl Server {
     async fn start(limits: Limits) -> Self {
         let app = Router::new()
             .route("/healthz", get(|| async { "ok" }))
+            .route("/parts", get(|| async { in_parts() }))
+            .route("/large", get(|| async { vec![b'x'; LARGE] }))
             .route("/echo", post(|body: Bytes| async { body }))
             .layer(DefaultBodyLimit::max(1024));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
@@ -192,4 +196,60 @@ async fn a_request_under_way_is_answered_before_the_end() {
     stream.write_all(b" body.").await.expect("still open");
     assert!(answers(&mut stream).await);
     assert!(matches!(timeout(SHORT * 5, server.task).await, Ok(Ok(()))));
+}
+
+/// Four parts, each ready a while after the one before it.
+fn in_parts() -> axum::body::Body {
+    struct Parts(u8, std::pin::Pin<Box<tokio::time::Sleep>>);
+    impl hyper::body::Body for Parts {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+        fn poll_frame(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<hyper::body::Frame<Bytes>, Self::Error>>> {
+            if self.0 == 0 {
+                return std::task::Poll::Ready(None);
+            }
+            std::task::ready!(self.1.as_mut().poll(cx));
+            self.0 -= 1;
+            self.1 = Box::pin(sleep(SHORT));
+            let part = hyper::body::Frame::data(Bytes::from_static(b"part"));
+            std::task::Poll::Ready(Some(Ok(part)))
+        }
+    }
+    axum::body::Body::new(Parts(4, Box::pin(sleep(SHORT))))
+}
+
+#[tokio::test]
+async fn an_answer_in_parts_may_take_longer_than_one_request() {
+    let server = Server::start(Limits {
+        request: SHORT * 2,
+        ..patient()
+    })
+    .await;
+    let mut stream = server
+        .connect(b"GET /parts HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n")
+        .await;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.expect("an answer");
+    assert_eq!(answer.matches("part").count(), 4, "{answer}");
+}
+
+#[tokio::test]
+async fn a_reader_that_stops_is_let_go() {
+    let server = Server::start(Limits {
+        request: SHORT,
+        ..patient()
+    })
+    .await;
+    // Nothing is read, so the answer fills the buffers and stays there.
+    let mut stream = server
+        .connect(b"GET /large HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await;
+    sleep(SHORT * 5).await;
+    let mut rest = Vec::new();
+    let end = timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
+    assert!(end.is_ok(), "the connection stayed open");
+    assert!(rest.len() < LARGE, "all was sent");
 }

@@ -96,21 +96,42 @@ fn parse_line(line: &str) -> Option<Ingredient> {
     {
         return Some(named(Some(quantity), &words[used..].join(" ")));
     }
-    // "cibule 2 ks", "mléko 500 ml", "vejce 3"
-    for tail in (1..=3).rev().filter(|tail| *tail < words.len()) {
-        let start = words.len() - tail;
-        if let Some((quantity, used)) = leading_quantity(&words[start..])
-            && used == tail
-        {
-            return Some(named(Some(quantity), &words[..start].join(" ")));
-        }
+    // "cibule 2 ks, nadrobno": a number in the note is not the quantity.
+    let (food, note) = split_note(line);
+    if let Some((quantity, name)) = trailing_quantity(food) {
+        return Some(Ingredient {
+            quantity: Some(quantity),
+            name,
+            note,
+        });
+    }
+    // "rýže (basmati) 200 g"
+    if let Some((quantity, rest)) = trailing_quantity(line) {
+        return Some(named(Some(quantity), &rest));
     }
     Some(named(None, line))
 }
 
 fn named(quantity: Option<Quantity>, text: &str) -> Ingredient {
-    let (name, note) = match text.find([',', '(']) {
-        Some(at) if !text[..at].trim().is_empty() => {
+    let (name, note) = split_note(text);
+    Ingredient {
+        quantity,
+        name: name.to_owned(),
+        note,
+    }
+}
+
+/// The food and what follows its first comma or bracket. The comma of
+/// "mléko 1,5 l" is a decimal one.
+fn split_note(text: &str) -> (&str, Option<String>) {
+    let is_digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+    let start = text.match_indices([',', '(']).find(|(at, sign)| {
+        *sign == "("
+            || !is_digit(text[..*at].chars().next_back())
+            || !is_digit(text[at + 1..].chars().next())
+    });
+    match start {
+        Some((at, _)) if !text[..at].trim().is_empty() => {
             let note = text[at + 1..].trim().trim_end_matches(')').trim();
             (
                 text[..at].trim(),
@@ -118,12 +139,21 @@ fn named(quantity: Option<Quantity>, text: &str) -> Ingredient {
             )
         }
         _ => (text.trim(), None),
-    };
-    Ingredient {
-        quantity,
-        name: name.to_owned(),
-        note,
     }
+}
+
+/// A quantity at the end, as in "cibule 2 ks", "mléko 500 ml" or "vejce 3",
+/// and the words before it.
+fn trailing_quantity(text: &str) -> Option<(Quantity, String)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    (1..=3)
+        .rev()
+        .filter(|tail| *tail < words.len())
+        .find_map(|tail| {
+            let (name, end) = words.split_at(words.len() - tail);
+            let (quantity, used) = leading_quantity(end)?;
+            (used == tail).then(|| (quantity, name.join(" ")))
+        })
 }
 
 /// A quantity at the start of `words` and how many words it takes.
@@ -325,6 +355,40 @@ mod tests {
             ("2×".into(), "cibule".into(), Some("nadrobno".into()))
         );
         assert_eq!(show("smetana (12%)").2, Some("12%".into()));
+    }
+
+    #[test]
+    fn the_quantity_may_stand_between_the_name_and_the_note() {
+        let cases = [
+            ("cibule 2 ks, nadrobno", "2×", "cibule", "nadrobno"),
+            ("cibule 2 ks (nadrobno)", "2×", "cibule", "nadrobno"),
+            ("mléko 1,5 l, plnotučné", "1,5 l", "mléko", "plnotučné"),
+            ("mléko 1,5 l (plnotučné)", "1,5 l", "mléko", "plnotučné"),
+            ("máslo 1 1/2 lžíce, změklé", "1,5 lžíce", "máslo", "změklé"),
+            ("vejce 3, velká", "3×", "vejce", "velká"),
+            (
+                "brambory 4 ks, krájené na 8",
+                "4×",
+                "brambory",
+                "krájené na 8",
+            ),
+            ("mouka 500 g, hladká", "500 g", "mouka", "hladká"),
+            ("mouka, hladká 500 g", "500 g", "mouka", "hladká"),
+            ("mléko 250 ml, polotučné", "250 ml", "mléko", "polotučné"),
+            ("mléko 1,5 l, čerstvé", "1,5 l", "mléko", "čerstvé"),
+            ("rýže (basmati) 200 g", "200 g", "rýže", "basmati"),
+            (
+                "1,5 kg brambory, varný typ B",
+                "1,5 kg",
+                "brambory",
+                "varný typ B",
+            ),
+        ];
+        for (line, quantity, name, note) in cases {
+            let expected = (quantity.into(), name.into(), Some(note.into()));
+            assert_eq!(show(line), expected, "{line}");
+        }
+        assert_eq!(show("mléko 1,5 l"), ("1,5 l".into(), "mléko".into(), None));
     }
 
     #[test]

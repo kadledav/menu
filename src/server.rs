@@ -34,7 +34,8 @@ pub struct Limits {
     /// From the first byte of a request to the end of its head; also how
     /// long a new connection may stay silent.
     pub head: Duration,
-    /// From the first byte of a request until its answer is sent.
+    /// From the first byte of a request until its answer is sent. An answer
+    /// sent in parts has this long for each of them.
     pub request: Duration,
     /// Between two requests. Longer than reverse proxies keep an idle
     /// connection (about 90 s), so that they never reuse a closed one.
@@ -248,7 +249,12 @@ impl Activity {
     }
 
     fn sent(&self) {
-        self.lock().moved = Instant::now();
+        let mut state = self.lock();
+        state.moved = Instant::now();
+        // A photo is sent in parts, with a flush after each.
+        if let Stage::Waiting = state.stage {
+            state.stage = Stage::Answering(state.moved);
+        }
     }
 
     /// Nothing is left to send. Before the answer this means nothing: hyper

@@ -1,5 +1,8 @@
 //! Routes, request checks and the JSON API.
 
+mod photos;
+
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
@@ -13,6 +16,7 @@ use jiff::civil::Date;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 use crate::auth::{Auth, SESSION_SECONDS};
 use crate::config::Config;
@@ -35,6 +39,8 @@ struct App {
     auth: Auth,
     time_zone: TimeZone,
     public_host: Option<String>,
+    /// One permit for each photo being received.
+    uploads: Semaphore,
 }
 
 type Shared = State<Arc<App>>;
@@ -77,6 +83,7 @@ pub fn router(config: Config, store: Store) -> Router {
         auth: Auth::new(config.password),
         time_zone: config.time_zone,
         public_host: config.public_host,
+        uploads: Semaphore::new(photos::UPLOADS_AT_ONCE),
     });
     let login = post(login).layer(DefaultBodyLimit::max(MAX_LOGIN_BYTES));
     let private = Router::new()
@@ -89,6 +96,12 @@ pub fn router(config: Config, store: Store) -> Router {
             "/meals/{id}",
             get(show_meal).put(change_meal).delete(remove_meal),
         )
+        .route(
+            "/meals/{id}/photo",
+            put(photos::upload).delete(photos::remove),
+        )
+        .route("/meals/{id}/photo/{version}", get(photos::large))
+        .route("/meals/{id}/thumb/{version}", get(photos::small))
         .route("/suggest", post(suggest))
         .route("/week/{monday}", get(week).post(fill_week))
         .route("/day/{date}", put(set_day))
@@ -140,10 +153,12 @@ async fn check_request(State(app): Shared, request: Request, next: Next) -> Resp
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (header::REFERRER_POLICY, "no-referrer"),
-        (header::CACHE_CONTROL, "no-cache"),
     ] {
         headers.insert(name, HeaderValue::from_static(value));
     }
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-cache"));
     response
 }
 
@@ -250,9 +265,28 @@ async fn show_meal(
     )))
 }
 
-async fn add_meal(State(app): Shared, Json(data): Json<MealData>) -> Answer<Value> {
-    let id = app.store()?.atomically(|store| store.add_meal(&data))?;
-    Ok(Json(json!({ "id": id })))
+#[derive(Deserialize)]
+struct NewMeal {
+    /// Sent by the import only.
+    slug: Option<String>,
+    #[serde(flatten)]
+    data: MealData,
+}
+
+async fn add_meal(State(app): Shared, Json(new): Json<NewMeal>) -> Answer<Value> {
+    app.store()?.atomically(|store| {
+        let id = store.add_meal(&new.data)?;
+        if let Some(slug) = &new.slug {
+            store.set_slug(id, slug)?;
+        }
+        saved(store, id)
+    })
+}
+
+/// What the page needs to go on editing the meal.
+fn saved(store: &Store, id: i64) -> Answer<Value> {
+    let revision = store.meal(id)?.revision;
+    Ok(Json(json!({ "id": id, "revision": revision })))
 }
 
 #[derive(Deserialize)]
@@ -294,6 +328,8 @@ async fn add_names(State(app): Shared, Json(form): Json<Names>) -> Answer<Value>
 struct MealChange {
     /// The revision of the meal the change was made from.
     revision: i64,
+    /// Sent by the import only; for a meal that has none yet.
+    slug: Option<String>,
     #[serde(flatten)]
     data: MealData,
 }
@@ -302,10 +338,14 @@ async fn change_meal(
     State(app): Shared,
     Path(id): Path<i64>,
     Json(change): Json<MealChange>,
-) -> Result<StatusCode, AppError> {
-    app.store()?
-        .atomically(|store| store.change_meal(id, change.revision, &change.data))?;
-    Ok(StatusCode::NO_CONTENT)
+) -> Answer<Value> {
+    app.store()?.atomically(|store| {
+        store.change_meal(id, change.revision, &change.data)?;
+        if let Some(slug) = &change.slug {
+            store.set_slug(id, slug)?;
+        }
+        saved(store, id)
+    })
 }
 
 async fn remove_meal(State(app): Shared, Path(id): Path<i64>) -> Result<StatusCode, AppError> {
@@ -421,17 +461,27 @@ async fn set_bought(
         if item.bought {
             shopping::tick(store, monday, today, &item.key, &item.need)
         } else {
-            store.remove_tick(monday, &item.key)
+            shopping::untick(store, monday, &item.key)
         }
     })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn stock_bought(State(app): Shared, Path(monday): Path<Date>) -> Answer<Vec<shopping::Item>> {
+#[derive(Deserialize)]
+struct Ticked {
+    /// The ticked items as the page showed them.
+    keys: HashSet<String>,
+}
+
+async fn stock_bought(
+    State(app): Shared,
+    Path(monday): Path<Date>,
+    Json(ticked): Json<Ticked>,
+) -> Answer<Vec<shopping::Item>> {
     let today = app.today();
     let monday = monday_of(monday);
     let items = app.store()?.atomically(|store| {
-        shopping::stock_bought(store, monday, today)?;
+        shopping::stock_bought(store, monday, today, &ticked.keys)?;
         shopping::list(store, monday, today)
     })?;
     Ok(Json(items))

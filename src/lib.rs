@@ -6,6 +6,7 @@ pub mod config;
 mod error;
 pub mod http;
 mod ingredient;
+mod photo;
 mod picker;
 mod planner;
 mod recipe;

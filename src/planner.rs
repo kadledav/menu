@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 use crate::ingredient::parse_lines;
-use crate::picker::{Candidate, Wish, pick};
+use crate::picker::{Candidate, Wish, choice, pick};
 use crate::store::{Meal, PlanDay, Store, Who};
 use crate::text::stems;
 
@@ -17,6 +17,8 @@ pub struct MealBrief {
     pub id: i64,
     pub name: String,
     pub minutes: Option<u32>,
+    /// Version of its photo, when it has one.
+    pub photo: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -215,39 +217,41 @@ pub fn fill(
 
     let meals = store.meals()?;
     let stocked = stocked(store)?;
-    for FillDay {
-        date,
-        who,
-        revision,
-    } in open
-    {
-        let weekend = matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday);
-        let wish = Wish {
-            for_kids: *who == Who::Family,
-            max_minutes: request.workday_minutes.filter(|_| !weekend),
-            prefer_at_home: request.prefer_at_home,
-            exclude: HashSet::new(),
-        };
-        let meal_id = if *who == Who::Nobody {
-            None
-        } else {
-            pick(
-                &candidates(&meals, &plan, &stocked, *date),
-                &wish,
-                &mut random,
-            )
-        };
+    let mut wishes: Vec<(&FillDay, Wish)> = open
+        .into_iter()
+        .map(|day| (day, wish(day, request)))
+        .collect();
+    // The days with the least choice go first. Otherwise a day that can have
+    // anything might take the only meal that suits another one.
+    wishes.sort_by_cached_key(|(day, wish)| {
+        choice(&candidates(&meals, &plan, &stocked, day.date), wish)
+    });
+    for (day, wish) in wishes {
+        let candidates = candidates(&meals, &plan, &stocked, day.date);
         let day = PlanDay {
-            date: *date,
-            who: *who,
-            meal_id,
+            date: day.date,
+            who: day.who,
+            meal_id: match day.who {
+                Who::Nobody => None,
+                Who::Two | Who::Family => pick(&candidates, &wish, &mut random),
+            },
             locked: false,
-            revision: *revision,
+            revision: day.revision,
         };
         store.set_day(&day)?;
         plan.push(day);
     }
     Ok(())
+}
+
+fn wish(day: &FillDay, request: &FillRequest) -> Wish {
+    let weekend = matches!(day.date.weekday(), Weekday::Saturday | Weekday::Sunday);
+    Wish {
+        for_kids: day.who == Who::Family,
+        max_minutes: request.workday_minutes.filter(|_| !weekend),
+        prefer_at_home: request.prefer_at_home,
+        exclude: HashSet::new(),
+    }
 }
 
 /// Names of the food at home, ready for `Ingredient::is_covered_by`.
@@ -298,6 +302,7 @@ fn brief(meal: &Meal) -> MealBrief {
         id: meal.id,
         name: meal.data.name.clone(),
         minutes: meal.data.minutes,
+        photo: meal.photo.clone(),
     }
 }
 
@@ -305,6 +310,60 @@ fn brief(meal: &Meal) -> MealBrief {
 mod tests {
     use super::*;
     use crate::store::MealData;
+
+    /// Plans a week with one day for the family, who eat only the last of the
+    /// meals; returns the meals by day.
+    fn plan_week(meals: i64, family_day: i32, mut seed: u64) -> Vec<Option<i64>> {
+        let store = Store::in_memory().expect("in-memory database");
+        for number in 1..=meals {
+            let meal = MealData {
+                name: format!("Jídlo {number}"),
+                servings: 4,
+                minutes: None,
+                kids_eat: number == meals,
+                ingredients: String::new(),
+                steps: String::new(),
+            };
+            store.add_meal(&meal).expect("added");
+        }
+        let monday: Date = "2026-12-21".parse().expect("a date");
+        let day = |offset: i32| FillDay {
+            date: monday + offset.days(),
+            who: if offset == family_day {
+                Who::Family
+            } else {
+                Who::Two
+            },
+            revision: 0,
+        };
+        let request = FillRequest {
+            days: (0..7).map(day).collect(),
+            workday_minutes: None,
+            prefer_at_home: false,
+        };
+        let random = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        fill(&store, monday, &request, monday, random).expect("planned");
+        let week = week(&store, monday).expect("a week");
+        week.iter()
+            .map(|day| day.meal.as_ref().map(|meal| meal.id))
+            .collect()
+    }
+
+    #[test]
+    fn the_only_meal_for_children_is_kept_for_the_family() {
+        for seed in 0..300 {
+            for family_day in 0..7 {
+                let plan = plan_week(8, family_day, seed);
+                let different: HashSet<_> = plan.iter().flatten().collect();
+                assert_eq!(different.len(), 7, "seed {seed}: {plan:?}");
+            }
+        }
+        // Without enough meals some repeat, but no day stays empty.
+        assert!(plan_week(3, 6, 1).iter().all(Option::is_some));
+    }
 
     #[test]
     fn a_removed_meal_stays_in_the_past_and_where_it_already_is() {

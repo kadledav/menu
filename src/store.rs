@@ -1,5 +1,7 @@
 //! Everything the app remembers, in one SQLite file. The only module with SQL.
 
+mod photos;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -49,9 +51,17 @@ pub struct MealData {
 pub struct Meal {
     pub id: i64,
     pub revision: i64,
+    /// The key of the meal outside the app, when it was imported.
+    pub slug: Option<String>,
+    /// Version of its photo, when it has one.
+    pub photo: Option<String>,
     #[serde(flatten)]
     pub data: MealData,
 }
+
+/// What `read_meal` reads.
+const SELECT_MEAL: &str = "SELECT id, name, servings, minutes, kids_eat, ingredients, steps,
+    revision, slug, (SELECT version FROM photo WHERE meal_id = meal.id) FROM meal";
 
 #[derive(Debug, Clone, Copy)]
 pub struct PlanDay {
@@ -201,10 +211,7 @@ impl Store {
     pub fn meals(&self) -> Result<Vec<Meal>, AppError> {
         let mut meals = self
             .db
-            .prepare_cached(
-                "SELECT id, name, servings, minutes, kids_eat, ingredients, steps, revision
-                 FROM meal WHERE archived = 0",
-            )?
+            .prepare_cached(&format!("{SELECT_MEAL} WHERE archived = 0"))?
             .query_map([], read_meal)?
             .collect::<Result<Vec<_>, _>>()?;
         meals.sort_by_cached_key(|meal| fold(&meal.data.name));
@@ -214,10 +221,7 @@ impl Store {
     /// Also finds removed meals, which past days still show.
     pub fn meal(&self, id: i64) -> Result<Meal, AppError> {
         self.db
-            .prepare_cached(
-                "SELECT id, name, servings, minutes, kids_eat, ingredients, steps, revision
-                 FROM meal WHERE id = ?1",
-            )?
+            .prepare_cached(&format!("{SELECT_MEAL} WHERE id = ?1"))?
             .query_row([id], read_meal)
             .optional()?
             .ok_or(AppError::NotFound)
@@ -295,6 +299,30 @@ impl Store {
         }
     }
 
+    /// Gives a meal its key; one it already has never changes.
+    pub fn set_slug(&self, id: i64, slug: &str) -> Result<(), AppError> {
+        let allowed = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if !(1..=100).contains(&slug.len()) || !slug.chars().all(allowed) {
+            return Err(AppError::invalid(
+                "Klíč jídla smí mít jen malá písmena bez diakritiky, číslice a pomlčky, nejvýš 100 znaků.",
+            ));
+        }
+        let taken = self
+            .db
+            .prepare_cached("SELECT 1 FROM meal WHERE archived = 0 AND slug = ?1 AND id <> ?2")?
+            .exists(params![slug, id])?;
+        if taken {
+            return Err(AppError::invalid(format!(
+                "Klíč „{slug}“ už má jiné jídlo."
+            )));
+        }
+        self.db.execute(
+            "UPDATE meal SET slug = ?2 WHERE id = ?1 AND slug IS NULL",
+            params![id, slug],
+        )?;
+        Ok(())
+    }
+
     fn refuse_taken_name(&self, name: &str, except: Option<i64>) -> Result<(), AppError> {
         if self.name_taken(name, except)? {
             return Err(AppError::invalid(format!(
@@ -304,7 +332,8 @@ impl Store {
         Ok(())
     }
 
-    /// Takes a meal off the list and out of the plan from `today` on.
+    /// Takes a meal off the list and out of the plan from `today` on. Its
+    /// photo goes for good.
     pub fn remove_meal(&self, id: i64, today: Date) -> Result<(), AppError> {
         let changed = self.db.execute(
             "UPDATE meal SET archived = 1 WHERE id = ?1 AND archived = 0",
@@ -313,6 +342,7 @@ impl Store {
         if changed == 0 {
             return Err(AppError::NotFound);
         }
+        self.remove_photo(id)?;
         self.db.execute(
             "UPDATE plan SET meal_id = NULL, locked = 0, revision = revision + 1
              WHERE meal_id = ?1 AND date >= ?2",
@@ -444,12 +474,13 @@ impl Store {
         Ok(())
     }
 
-    pub fn remove_tick(&self, week: Date, key: &str) -> Result<(), AppError> {
-        self.db.execute(
+    /// Tells whether there was such a tick.
+    pub fn remove_tick(&self, week: Date, key: &str) -> Result<bool, AppError> {
+        let removed = self.db.execute(
             "DELETE FROM bought WHERE week = ?1 AND item_key = ?2",
             params![week.to_string(), key],
         )?;
-        Ok(())
+        Ok(removed > 0)
     }
 
     // ── settings ───────────────────────────────────────────────────────────
@@ -519,6 +550,8 @@ fn read_meal(row: &Row<'_>) -> rusqlite::Result<Meal> {
             steps: row.get(6)?,
         },
         revision: row.get(7)?,
+        slug: row.get(8)?,
+        photo: row.get(9)?,
     })
 }
 

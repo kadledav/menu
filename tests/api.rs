@@ -146,6 +146,19 @@ impl Client {
             .unwrap_or_default()
     }
 
+    /// Moves the items with these names, all listed, to the food at home.
+    async fn stock(&self, list: &str, names: &[&str]) -> Answer {
+        let shown = self.get(list).await;
+        let items = shown.as_array().expect("a list").iter();
+        let keys: Vec<&Value> = items
+            .filter(|item| item["name"].as_str().is_some_and(|n| names.contains(&n)))
+            .map(|item| &item["key"])
+            .collect();
+        assert_eq!(keys.len(), names.len());
+        self.call("POST", &format!("{list}/stock"), json!({ "keys": keys }))
+            .await
+    }
+
     async fn tick(&self, list: &str, shown: &Value) -> StatusCode {
         let body = json!({ "key": shown["key"], "bought": true, "need": shown["need"] });
         self.call("PUT", list, body).await.status
@@ -311,10 +324,7 @@ async fn adds_up_the_shopping_for_the_people_who_eat() {
     assert_eq!(item("sůl")["at_home"], true);
 
     assert_eq!(client.tick(&path, &item("cibule")).await, 204);
-    let after = client
-        .call("POST", &format!("{path}/stock"), Value::Null)
-        .await
-        .body;
+    let after = client.stock(&path, &["cibule"]).await.body;
     let onion = after
         .as_array()
         .and_then(|items| items.iter().find(|i| i["name"] == "cibule"));
@@ -450,7 +460,7 @@ async fn a_recipe_changed_by_somebody_else_is_not_overwritten() {
     first["steps"] = json!("Uvařit čočku.");
     second["ingredients"] = json!("400 g čočka\n1 cibule");
     let saved = client.call("PUT", &path, first).await;
-    assert_eq!(saved.status, StatusCode::NO_CONTENT);
+    assert_eq!(saved.status, StatusCode::OK);
     let refused = client.call("PUT", &path, second.clone()).await;
     assert_eq!(refused.status, StatusCode::CONFLICT);
     let stored = client.get(&path).await;
@@ -460,7 +470,7 @@ async fn a_recipe_changed_by_somebody_else_is_not_overwritten() {
     // After a look at the newer version it can be saved.
     second["revision"] = stored["revision"].clone();
     let saved = client.call("PUT", &path, second.clone()).await;
-    assert_eq!(saved.status, StatusCode::NO_CONTENT);
+    assert_eq!(saved.status, StatusCode::OK);
     client.call("DELETE", &path, Value::Null).await;
     let gone = client.call("PUT", &path, second).await;
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
@@ -513,9 +523,7 @@ async fn a_late_tick_has_no_lasting_effect() {
 
     // One phone buys the rice and puts it away, another ticks it only then.
     assert_eq!(client.tick(&list, &rice).await, 204);
-    client
-        .call("POST", &format!("{list}/stock"), Value::Null)
-        .await;
+    assert_eq!(client.stock(&list, &["rýže"]).await.status, 200);
     assert_eq!(client.tick(&list, &rice).await, 409);
 
     // The salt is ticked and also written down at home by hand.
@@ -546,6 +554,55 @@ async fn a_late_tick_has_no_lasting_effect() {
 }
 
 #[tokio::test]
+async fn only_what_the_page_showed_as_bought_moves_to_the_pantry() {
+    let client = Client::logged_in().await;
+    let first = client.add_meal("Rizoto", true, "300 g rýže\nsůl").await;
+    let second = client.add_meal("Nákyp", true, "200 g rýže").await;
+    let monday = next_monday();
+    let list = format!("/api/shopping/{monday}");
+    client.plan_day(monday, "family", first).await;
+    for name in ["rýže", "sůl"] {
+        let item = client.item(&list, name).await;
+        assert_eq!(client.tick(&list, &item).await, 204);
+    }
+    // One more dinner: the rice bought is not enough, but the page shows it so.
+    client.plan_day(monday + 1.day(), "family", second).await;
+    let refused = client.stock(&list, &["rýže", "sůl"]).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert_eq!(client.get("/api/pantry").await, json!([]));
+    assert_eq!(client.item(&list, "sůl").await["bought"], true);
+
+    // What another phone ticked meanwhile stays where it is.
+    let rice = client.item(&list, "rýže").await;
+    assert_eq!(client.tick(&list, &rice).await, 204);
+    assert_eq!(client.stock(&list, &["sůl"]).await.status, 200);
+    assert_eq!(client.item(&list, "rýže").await["bought"], true);
+    assert_eq!(client.item(&list, "sůl").await["at_home"], true);
+    // And what it has moved already cannot be moved or unticked again.
+    let salt = client.item(&list, "sůl").await;
+    assert_eq!(client.stock(&list, &["sůl"]).await.status, 409);
+    let untick = json!({ "key": salt["key"], "bought": false });
+    assert_eq!(client.call("PUT", &list, untick).await.status, 409);
+    let untick = json!({ "key": rice["key"], "bought": false });
+    assert_eq!(client.call("PUT", &list, untick).await.status, 204);
+}
+
+#[tokio::test]
+async fn a_stale_page_removes_no_other_food() {
+    let client = Client::logged_in().await;
+    let add = async |name: &str| {
+        let food = json!({ "names": name });
+        client.call("POST", "/api/pantry", food).await.body[0]["id"].clone()
+    };
+    let rice = format!("/api/pantry/{}", add("rýže").await);
+    client.call("DELETE", &rice, Value::Null).await;
+    add("vejce").await;
+    // Another phone still shows the rice.
+    client.call("DELETE", &rice, Value::Null).await;
+    assert_eq!(client.get("/api/pantry").await[0]["name"], "vejce");
+}
+
+#[tokio::test]
 async fn strange_names_do_not_stop_the_move_to_the_pantry() {
     let client = Client::logged_in().await;
     let long = "kvalitní hovězí maso z přední části nebo ze zadní části podle toho, co zrovna mají";
@@ -563,9 +620,8 @@ async fn strange_names_do_not_stop_the_move_to_the_pantry() {
     for item in shown {
         assert_eq!(client.tick(&list, item).await, 204, "{item}");
     }
-    let answer = client
-        .call("POST", &format!("{list}/stock"), Value::Null)
-        .await;
+    let names: Vec<&str> = shown.iter().filter_map(|i| i["name"].as_str()).collect();
+    let answer = client.stock(&list, &names).await;
     assert_eq!(answer.status, StatusCode::OK);
     for item in answer.body.as_array().expect("a list") {
         let name = item["name"].as_str().expect("a name");
@@ -578,6 +634,217 @@ async fn strange_names_do_not_stop_the_move_to_the_pantry() {
         client.get("/api/pantry").await.as_array().map(Vec::len),
         Some(2)
     );
+}
+
+#[tokio::test]
+async fn food_in_two_units_is_listed_and_ticked_with_both() {
+    let client = Client::logged_in().await;
+    let buns = client.add_meal("Buchty", true, "hladká mouka 500 g").await;
+    let sauce = client
+        .add_meal("Omáčka", true, "hladká mouka 2 lžíce, na jíšku")
+        .await;
+    let monday = next_monday();
+    let list = format!("/api/shopping/{monday}");
+    client.plan_day(monday, "family", buns).await;
+    client.plan_day(monday + 1.day(), "family", sauce).await;
+    let flour = client.item(&list, "hladká mouka").await;
+    assert_eq!(flour["quantity"], "500 g + 2 lžíce");
+    assert_eq!(client.tick(&list, &flour).await, 204);
+    assert_eq!(client.item(&list, "hladká mouka").await["bought"], true);
+
+    // More of one unit is not made up for by the other one.
+    client.plan_day(monday + 2.days(), "family", sauce).await;
+    let more = client.item(&list, "hladká mouka").await;
+    assert_eq!(more["quantity"], "500 g + 4 lžíce");
+    assert_eq!(more["bought"], false);
+    assert_eq!(client.tick(&list, &more).await, 204);
+    // Less is enough, also without one of the units.
+    let day = client.day(monday).await;
+    client.set_day(&day, "nobody", None, true).await;
+    let less = client.item(&list, "hladká mouka").await;
+    assert_eq!(
+        (&less["quantity"], &less["bought"]),
+        (&json!("4 lžíce"), &json!(true))
+    );
+}
+
+/// Something that begins like a JPEG.
+fn picture(fill: u8, bytes: usize) -> Vec<u8> {
+    let mut picture = vec![fill; bytes];
+    picture[..3].copy_from_slice(&[0xff, 0xd8, 0xff]);
+    picture
+}
+
+impl Client {
+    async fn put_photo(&self, meal: i64, small: &[u8], large: &[u8]) -> Answer {
+        let path = format!("/api/meals/{meal}/photo?thumb={}", small.len());
+        let request = Request::builder()
+            .method("PUT")
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, &self.cookie)
+            .body(Body::from([small, large].concat()))
+            .expect("a request");
+        self.send(request).await
+    }
+
+    async fn picture(&self, path: &str) -> (StatusCode, Vec<String>, Vec<u8>) {
+        let request = Request::builder()
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, &self.cookie)
+            .body(Body::empty())
+            .expect("a request");
+        let response = self.app.clone().oneshot(request).await.expect("infallible");
+        let headers = [
+            header::CONTENT_TYPE,
+            header::CACHE_CONTROL,
+            header::X_CONTENT_TYPE_OPTIONS,
+        ]
+        .map(|name| match response.headers().get(name) {
+            Some(value) => value.to_str().expect("text").to_owned(),
+            None => String::new(),
+        });
+        let status = response.status();
+        let body = response.into_body().collect().await.expect("a body");
+        (status, headers.to_vec(), body.to_bytes().to_vec())
+    }
+}
+
+#[tokio::test]
+async fn a_meal_has_one_photo_in_two_sizes() {
+    let client = Client::logged_in().await;
+    let id = client.add_meal("Buchty", true, "").await;
+    let path = format!("/api/meals/{id}");
+    assert_eq!(client.get(&path).await["photo"], Value::Null);
+
+    let (small, large) = (picture(1, 9000), picture(2, 100_001));
+    let answer = client.put_photo(id, &small, &large).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    let version = answer.body["photo"].as_str().expect("a version").to_owned();
+
+    // Everything that shows a meal knows the version, nothing more.
+    client.plan_day(today(), "two", id).await;
+    let ask = json!({
+        "date": today(), "who": "two", "max_minutes": null, "prefer_at_home": false
+    });
+    let suggestion = client.call("POST", "/api/suggest", ask).await.body;
+    for shown in [
+        &client.get("/api/meals").await[0],
+        &client.get(&path).await,
+        &client.day(today()).await["meal"],
+        &suggestion["suggestion"]["meal"],
+    ] {
+        assert_eq!(shown["photo"], json!(version));
+    }
+
+    for (kind, content) in [("thumb", &small), ("photo", &large)] {
+        let (status, headers, body) = client.picture(&format!("{path}/{kind}/{version}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[0], "image/jpeg");
+        assert_eq!(headers[1], "private, max-age=31536000, immutable");
+        assert_eq!(headers[2], "nosniff");
+        assert!(body == *content, "{kind}");
+    }
+
+    // The same photo keeps its version, another one gets another. The old
+    // address then shows the new photo but is not to be remembered.
+    let same = client.put_photo(id, &small, &large).await;
+    assert_eq!(same.body["photo"], json!(version));
+    let other = client.put_photo(id, &small, &picture(3, 500)).await;
+    assert_ne!(other.body["photo"], json!(version));
+    let (_, headers, body) = client.picture(&format!("{path}/photo/{version}")).await;
+    assert_eq!((headers[1].as_str(), body.len()), ("no-store", 500));
+
+    client
+        .call("DELETE", &format!("{path}/photo"), Value::Null)
+        .await;
+    assert_eq!(client.get(&path).await["photo"], Value::Null);
+    let (status, _, _) = client.picture(&format!("{path}/photo/{version}")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn refuses_what_is_not_a_small_jpeg() {
+    let client = Client::logged_in().await;
+    let id = client.add_meal("Buchty", true, "").await;
+    let good = picture(1, 1000);
+    for (small, large) in [
+        (&good, &b"<svg onload=alert(1)>".to_vec()),
+        (&b"GIF89a".to_vec(), &good),
+        (&good, &Vec::new()),
+        (&picture(1, 41 * 1024), &good),
+        (&good, &picture(1, 601 * 1024)),
+        (&good, &picture(1, 2_000_000)),
+    ] {
+        let answer = client.put_photo(id, small, large).await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    // The biggest allowed one is more than other requests may send.
+    let (small, large) = (picture(1, 40 * 1024), picture(1, 600 * 1024));
+    let answer = client.put_photo(id, &small, &large).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(client.put_photo(999, &good, &good).await.status, 404);
+
+    // A removed meal takes its photo along, and nobody else sees any.
+    let version = answer.body["photo"].as_str().expect("a version");
+    let path = format!("/api/meals/{id}/photo/{version}");
+    let stranger = Client {
+        app: client.app.clone(),
+        cookie: String::new(),
+    };
+    assert_eq!(stranger.picture(&path).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(stranger.put_photo(id, &good, &good).await.status, 401);
+    client
+        .call("DELETE", &format!("/api/meals/{id}"), Value::Null)
+        .await;
+    assert_eq!(client.picture(&path).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(client.put_photo(id, &good, &good).await.status, 404);
+}
+
+#[tokio::test]
+async fn an_imported_meal_keeps_its_key() {
+    let client = Client::logged_in().await;
+    let meal = |name: &str, slug: Value| {
+        json!({
+            "name": name, "servings": 4, "minutes": null, "kids_eat": true,
+            "ingredients": "", "steps": "", "slug": slug
+        })
+    };
+    let added = client
+        .call("POST", "/api/meals", meal("Svíčková", json!("svickova")))
+        .await;
+    let path = format!("/api/meals/{}", added.body["id"]);
+
+    // The form knows nothing about keys; another key does not replace it.
+    let mut change = meal("Svíčková na smetaně", Value::Null);
+    change["revision"] = added.body["revision"].clone();
+    let changed = client.call("PUT", &path, change).await;
+    let mut change = meal("Svíčková od babičky", json!("jina"));
+    change["revision"] = changed.body["revision"].clone();
+    client.call("PUT", &path, change).await;
+    let stored = client.get(&path).await;
+    assert_eq!(
+        (&stored["slug"], &stored["name"]),
+        (&json!("svickova"), &json!("Svíčková od babičky"))
+    );
+
+    // Nobody else gets the key while the meal is there; nor a strange one.
+    for slug in ["svickova", "Svíčková", "../x", ""] {
+        let answer = client
+            .call("POST", "/api/meals", meal("Jiná", json!(slug)))
+            .await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY, "{slug}");
+    }
+    assert_eq!(
+        client.get("/api/meals").await.as_array().map(Vec::len),
+        Some(1)
+    );
+    client.call("DELETE", &path, Value::Null).await;
+    let again = client
+        .call("POST", "/api/meals", meal("Svíčková", json!("svickova")))
+        .await;
+    assert_eq!(again.status, StatusCode::OK);
 }
 
 #[tokio::test]

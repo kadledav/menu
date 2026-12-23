@@ -52,9 +52,10 @@ export async function shopping({ monday: current }, asked) {
     const stock = h('button', {
       onclick: async () => {
         await saving.catch(() => {});
-        const rest = await post(`${path}/stock`);
+        const keys = needed.filter((item) => item.bought).map((item) => item.key);
+        const rest = await post(`${path}/stock`, { keys });
         draw(rest);
-        notice(rest.some((item) => item.bought)
+        notice(rest.some((item) => item.bought && keys.includes(item.key))
           ? 'Přesunuto. Co zůstalo zaškrtnuté, se do seznamu Doma zapsat nedá.'
           : 'Koupené suroviny jsou teď v seznamu Doma.');
       },

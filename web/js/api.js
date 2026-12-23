@@ -8,13 +8,15 @@ export class Conflict extends ApiError {}
 
 const ERRORS = { 401: LoginNeeded, 409: Conflict };
 
+/** `body` is sent as JSON, a Blob as it is. */
 async function call(method, path, body) {
+  const json = body !== undefined && !(body instanceof Blob);
   let response;
   try {
     response = await fetch(`/api${path}`, {
       method,
-      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: json ? { 'Content-Type': 'application/json' } : {},
+      body: json ? JSON.stringify(body) : body,
     });
   } catch {
     throw new ApiError('Server neodpovídá. Zkontroluj připojení a zkus to znovu.');
@@ -30,3 +32,6 @@ export const get = (path) => call('GET', path);
 export const post = (path, body) => call('POST', path, body);
 export const put = (path, body) => call('PUT', path, body);
 export const remove = (path) => call('DELETE', path);
+/** One request for both pictures: the small one first, its length in the address. */
+export const putPhoto = (meal, { small, large }) =>
+  call('PUT', `/meals/${meal}/photo?thumb=${small.size}`, new Blob([small, large]));

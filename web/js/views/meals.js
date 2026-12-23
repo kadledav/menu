@@ -1,19 +1,23 @@
 import { Conflict, get, post, put } from '../api.js';
 import { h, icon, notice, redraw } from '../dom.js';
 import { joined, minutes, plural } from '../format.js';
+import { photoField, thumb } from '../photo.js';
 
 const fold = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
 export async function meals() {
   const all = await get('/meals');
   const list = h('ul', { class: 'meals' });
-  const draw = (wanted) => {
-    const found = all.filter((meal) => fold(meal.name).includes(fold(wanted.trim())));
-    list.replaceChildren(...found.map((meal) => h('li', {},
-      h('a', { href: `#/jidla/${meal.id}` },
-        h('span', {}, meal.name),
+  // Drawn once: a search only picks from them, so no photo loads again.
+  const rows = all.map((meal) => [fold(meal.name), h('li', {},
+    h('a', { href: `#/jidla/${meal.id}` },
+      thumb(meal),
+      h('span', {}, meal.name,
         h('small', {}, joined(
-          minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.ingredients && 'bez surovin'))))));
+          minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.ingredients && 'bez surovin')))))]);
+  const draw = (wanted) => {
+    const found = rows.filter(([name]) => name.includes(fold(wanted.trim())));
+    list.replaceChildren(...found.map(([, row]) => row));
     if (all.length && !found.length) list.append(h('li', { class: 'empty' }, 'Takové jídlo v seznamu není.'));
   };
   draw('');
@@ -50,7 +54,9 @@ export async function mealForm({ settings }, id) {
   const ingredients = h('textarea', { rows: 8, placeholder: '500 g mouka\n3 vejce\nmléko 250 ml\nsůl' }, meal.ingredients);
   const steps = h('textarea', { rows: 8 }, meal.steps);
   const conflict = h('div', { class: 'conflict', role: 'alert' });
+  const picture = photoField(meal);
   let { revision } = meal;
+  let saved = id;
 
   const submit = async (event) => {
     event.preventDefault();
@@ -58,18 +64,19 @@ export async function mealForm({ settings }, id) {
       name: name.value, servings: servings.valueAsNumber, minutes: time.value ? time.valueAsNumber : null,
       kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value,
     };
-    let saved = id;
     try {
-      if (id) await put(`/meals/${id}`, { ...data, revision });
-      else saved = (await post('/meals', data)).id;
+      ({ id: saved, revision } = saved
+        ? await put(`/meals/${saved}`, { ...data, revision })
+        : await post('/meals', data));
     } catch (error) {
       if (!(error instanceof Conflict)) throw error;
-      const newer = await get(`/meals/${id}`);
+      const newer = await get(`/meals/${saved}`);
       revision = newer.revision;
       redraw(conflict, newerVersion(newer, data));
       conflict.scrollIntoView({ block: 'start' });
       return;
     }
+    await picture.save(saved);
     notice('Uloženo.');
     location.replace(`#/jidla/${saved}`);
   };
@@ -77,6 +84,7 @@ export async function mealForm({ settings }, id) {
     h('h1', {}, id ? 'Upravit jídlo' : 'Nové jídlo'),
     h('form', { onsubmit: submit },
       field('name', 'Název', name),
+      picture.element,
       h('div', { class: 'pair' },
         field('time', 'Minut vaření', time),
         field('servings', 'Recept je na porcí', servings)),

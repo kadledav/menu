@@ -1,3 +1,4 @@
+-- Rows are never deleted, so an id always means the same meal.
 CREATE TABLE meal (
     id          INTEGER PRIMARY KEY,
     name        TEXT NOT NULL,
@@ -10,9 +11,23 @@ CREATE TABLE meal (
     -- A removed meal stays for the history of past dinners.
     archived    INTEGER NOT NULL DEFAULT 0,
     -- Grows with every change, so that a stale page cannot overwrite a newer one.
-    revision    INTEGER NOT NULL DEFAULT 1
+    revision    INTEGER NOT NULL DEFAULT 1,
+    -- The key of the meal outside the app, given by an import. It outlives a
+    -- change of the name.
+    slug        TEXT
 ) STRICT;
 CREATE UNIQUE INDEX meal_name ON meal (name_key) WHERE archived = 0;
+CREATE UNIQUE INDEX meal_slug ON meal (slug) WHERE archived = 0;
+
+-- On its own, so that nothing but a request for a photo reads the pictures.
+-- The small one comes first: SQLite reads through what stands before a column.
+CREATE TABLE photo (
+    meal_id INTEGER PRIMARY KEY REFERENCES meal (id),
+    -- Changes with the content.
+    version TEXT NOT NULL,
+    small   BLOB NOT NULL,
+    large   BLOB NOT NULL
+) STRICT;
 
 -- Past days are the history of what was eaten. Rows are never deleted: the
 -- revision of a day only grows.
@@ -24,8 +39,10 @@ CREATE TABLE plan (
     revision INTEGER NOT NULL
 ) STRICT;
 
+-- Rows are deleted, and AUTOINCREMENT never gives their id to another food: a
+-- stale page would remove that one instead.
 CREATE TABLE pantry (
-    id       INTEGER PRIMARY KEY,
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
     name     TEXT NOT NULL,
     name_key TEXT NOT NULL UNIQUE
 ) STRICT;

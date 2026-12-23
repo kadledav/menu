@@ -30,13 +30,11 @@ pub struct Wish {
 
 /// Picks a meal, or `None` when no meal fits. `random` returns 0.0..1.0.
 pub fn pick(candidates: &[Candidate], wish: &Wish, mut random: impl FnMut() -> f64) -> Option<i64> {
-    let fitting: Vec<&Candidate> = candidates.iter().filter(|c| fits(c, wish)).collect();
-    let fresh: Vec<&Candidate> = fitting
-        .iter()
-        .copied()
-        .filter(|c| c.nearest_days.is_none_or(|days| days >= REPEAT_GAP_DAYS))
-        .collect();
-    let pool = if fresh.is_empty() { fitting } else { fresh };
+    let fitting = || candidates.iter().filter(|c| fits(c, wish));
+    let mut pool: Vec<&Candidate> = fitting().filter(|c| is_fresh(c)).collect();
+    if pool.is_empty() {
+        pool = fitting().collect();
+    }
 
     let weights: Vec<f64> = pool.iter().map(|c| weight(c, wish)).collect();
     let mut left = random() * weights.iter().sum::<f64>();
@@ -47,6 +45,20 @@ pub fn pick(candidates: &[Candidate], wish: &Wish, mut random: impl FnMut() -> f
         }
     }
     pool.last().map(|c| c.meal_id)
+}
+
+/// How many meals can be picked without a repeat.
+pub fn choice(candidates: &[Candidate], wish: &Wish) -> usize {
+    candidates
+        .iter()
+        .filter(|c| fits(c, wish) && is_fresh(c))
+        .count()
+}
+
+fn is_fresh(candidate: &Candidate) -> bool {
+    candidate
+        .nearest_days
+        .is_none_or(|days| days >= REPEAT_GAP_DAYS)
 }
 
 fn fits(candidate: &Candidate, wish: &Wish) -> bool {

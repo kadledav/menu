@@ -19,12 +19,23 @@ export async function pantry() {
   };
 
   const input = h('input', { id: 'food', required: true, autocomplete: 'off', enterkeyhint: 'done', placeholder: 'rýže, vejce, smetana' });
-  const submit = async (event) => {
-    event.preventDefault();
-    draw(await post('/pantry', { names: input.value }));
+  // Saved one after another, while the next food is being typed.
+  let earlier = Promise.resolve();
+  const add = async () => {
+    const names = input.value;
     input.value = '';
     input.focus();
+    const saving = earlier.then(() => post('/pantry', { names }));
+    earlier = saving.catch(() => {});
+    try {
+      draw(await saving);
+    } catch (error) {
+      input.value = [names, input.value].filter(Boolean).join(', ');
+      throw error;
+    }
   };
+  // Does not wait for `add`: the form would ignore the next food meanwhile.
+  const submit = () => { add(); };
 
   draw(await get('/pantry'));
   return h('section', {},

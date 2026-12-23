@@ -10,6 +10,7 @@ Co k večeři? Malá aplikace pro jednu domácnost, která běží na vlastním 
 - Vybere večeři na dnešek nebo na celý týden z vašeho seznamu jídel.
 - Umí počítat s tím, kdo jí (dva nebo rodina), s časem na vaření a s tím, co je doma.
 - Sestaví nákupní seznam a ukáže recept přepočtený na počet porcí.
+- Ke každému jídlu může mít fotku. Zmenší ji už telefon a údaje o místě z ní odstraní.
 - Ovládá se z mobilu; přihlašuje se jedním společným heslem.
 
 ## Spuštění
@@ -30,7 +31,8 @@ settings → Change visibility → Public (nejde to vrátit zpět).
 
 Aplikace mluví jen HTTP na portu 8080, takže před ni patří reverzní proxy s TLS.
 Kontejner běží bez roota (výchozí `65532:65532`), se souborovým systémem jen pro
-čtení a bez capabilities. Zapisuje jen do `/data`. Stačí mu asi 4 MB paměti.
+čtení a bez capabilities. Zapisuje jen do `/data`. Stačí mu asi 4 MB paměti,
+při nahrávání fotek z více telefonů najednou kolem 8 MB.
 
 ## Nastavení
 
@@ -93,6 +95,24 @@ sůl
 - Čísla: `2`, `1,5`, `1/2`, `½`, `¼`, `¾`. Číslo bez jednotky znamená kusy.
 - Poznámka je to, co následuje za první čárkou nebo závorkou.
 - Řádek bez srozumitelného množství (např. `2-3 cibule`) zůstane, jak je napsán.
+
+## Hromadný import jídel
+
+`tools/import.py` nahraje do běžící aplikace jídla i s fotkami z adresáře, ve
+kterém je `recipes.json`, `photos/` a `thumbs/` (náhledy). Stačí mu Python 3 bez
+dalších knihoven, formát souborů popisuje `--help`.
+
+```sh
+python3 tools/import.py ADRESAR https://menu.example.com
+```
+
+Na heslo se zeptá, nebo ho vezme z proměnné `MENU_PASSWORD`. Spouštět se dá
+opakovaně: jídlo se stejným klíčem (`slug`) nebo názvem přeskočí a jen mu doplní
+chybějící fotku. S `--update` přepíše i recept a fotku tím, co je v souborech.
+Jídlo, které jste v aplikaci odebrali, přidá znovu.
+
+Fotky ze souborů posílá tak, jak jsou, údaje o místě z nich odstraňte předem.
+Fotka má mít nejvýš 600 kB, náhled 40 kB.
 
 ## Vývoj
 

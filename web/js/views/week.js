@@ -3,6 +3,7 @@
 import { get, post, put } from '../api.js';
 import { choices, h, icon, notice, redraw, sheet } from '../dom.js';
 import { TIME_LIMITS, WHO, addDays, dayMonth, forWhom, joined, minutes, shortDay, weekday } from '../format.js';
+import { thumb } from '../photo.js';
 
 /** Heading with arrows to the neighbouring weeks. */
 export function weekHeader(title, address, monday, current) {
@@ -34,13 +35,14 @@ export async function week({ today, monday: current, meal_count: count }, asked)
       : h('span', { class: 'empty' }, day.who === 'nobody' ? 'Nevaříme' : past ? 'Nic zapsaného' : 'Zatím nic');
     return h('li', { class: joined(past && 'past', day.date === today && 'today').replace(' · ', ' ') },
       h('span', { class: 'day', 'aria-label': weekday(day.date) }, shortDay(day.date), h('small', {}, dayMonth(day.date))),
+      day.meal ? thumb(day.meal) : h('span', { class: 'thumb none' }),
       h('div', { class: 'dish' }, name,
         day.meal && h('small', {}, joined(forWhom(day.who), minutes(day.meal.minutes)))),
       !past && day.meal && h('button', {
         class: 'icon-button', 'data-focus': `lock-${day.date}`, 'aria-label': `${lockLabel}: ${weekday(day.date)}`, 'aria-pressed': String(day.locked),
         onclick: async () => { await save(day, { locked: !day.locked }); await reload(); },
       }, icon(day.locked ? 'locked' : 'unlocked')),
-      !past && h('button', { class: 'small', 'data-focus': `edit-${day.date}`, 'aria-label': `Změnit ${weekday(day.date)}`, onclick: () => editDay(day) }, 'Změnit'));
+      !past && h('button', { class: 'icon-button', 'data-focus': `edit-${day.date}`, 'aria-label': `Změnit ${weekday(day.date)}`, onclick: () => editDay(day) }, icon('edit')));
   };
 
   const draw = (fresh) => {
