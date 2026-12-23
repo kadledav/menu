@@ -1,0 +1,38 @@
+# Example stack. Copy it, replace menu.example.com and set the image to the tag
+# AND digest from the release notes. Put the password into a .env file next to
+# this file, in single quotes so that `$` is not expanded (never commit it):
+#   MENU_PASSWORD='...'
+# Before the first start:
+#   sudo mkdir -p /srv/menu && sudo chown 65532:65532 /srv/menu
+#
+# The app speaks plain HTTP: put a reverse proxy with TLS in front of it. With
+# MENU_PUBLIC_HOST set, the login cookie works over HTTPS only and requests for
+# any other host name are refused.
+name: menu
+
+services:
+  menu:
+    image: ghcr.io/kadledav/menu:X.Y.Z@sha256:DIGEST-FROM-THE-RELEASE-NOTES
+    restart: unless-stopped
+    # Any non-root user works; it must own the data directory.
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - MENU_PASSWORD=${MENU_PASSWORD:?set MENU_PASSWORD (at least 8 characters)}
+      - MENU_PUBLIC_HOST=menu.example.com
+      - MENU_TIMEZONE=Europe/Prague
+    volumes:
+      # A host directory owned by the user above; back up the whole of it.
+      - /srv/menu:/data
+    # The proxy reaches port 8080; publish it on this machine only.
+    ports:
+      - "127.0.0.1:8080:8080"
+    # The app uses about 4 MB; the rest is headroom.
+    mem_limit: 32m
+    memswap_limit: 32m
+    pids_limit: 32
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "3" }

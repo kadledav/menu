@@ -1,0 +1,19 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigests", "docker:pinDigests"],
+  "minimumReleaseAge": "5 days",
+  "internalChecksFilter": "strict",
+  "rangeStrategy": "pin",
+  "automerge": false,
+  "lockFileMaintenance": { "enabled": false },
+  "packageRules": [
+    { "matchPackageNames": ["ghcr.io/kadledav/menu"], "enabled": false },
+    {
+      "description": "Distroless images have no release timestamp; tools/dep-age.py still enforces the 5 days.",
+      "matchPackageNames": ["gcr.io/distroless/static-debian13"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    { "matchManagers": ["rust-toolchain"], "groupName": "Rust toolchain" },
+    { "matchManagers": ["dockerfile"], "matchDepNames": ["rust"], "groupName": "Rust toolchain" }
+  ]
+}

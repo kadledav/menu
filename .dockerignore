@@ -1,6 +1,10 @@
+# Build context of the Dockerfile: only what the build needs (allow-list).
 *
 !Cargo.toml
 !Cargo.lock
 !build.rs
+!LICENSE
+!THIRD-PARTY-NOTICES.txt
 !src/
 !web/
+**/.DS_Store

@@ -1,0 +1,60 @@
+# Every action is pinned by commit SHA with its tag; tools/dep-age.py checks
+# the tag and the age of that and of everything else that is pinned.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    name: dep-age, fmt, clippy, test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before anything is downloaded or built.
+      - name: Dependency age
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 tools/dep-age.py
+      - name: Rust toolchain of rust-toolchain.toml
+        run: rustup toolchain install
+      - name: cargo fmt
+        run: cargo fmt --check
+      - name: cargo clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: cargo test
+        run: cargo test --locked
+      # With the Node of the runner image.
+      - name: JavaScript syntax
+        run: |
+          find web/js -name '*.js' -print0 | while IFS= read -r -d '' file; do
+            node --input-type=module --check < "$file" || { echo "syntax error in $file"; exit 1; }
+          done
+      - name: Third-party notices and licence label
+        run: python3 tools/licenses.py --check
+
+  image:
+    name: image (build, smoke test)
+    needs: checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: docker build --provenance=false -t menu:ci .
+      - name: Smoke test
+        run: python3 tools/image-smoke.py menu:ci
