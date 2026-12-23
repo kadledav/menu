@@ -70,7 +70,7 @@ async fn start(folder: &Folder) -> String {
 
 /// Runs the tool; whether it succeeded, and all it printed.
 async fn import(folder: &Path, server: &str, options: &[&str]) -> (bool, String) {
-    run(folder, server, options, Some(PASSWORD)).await
+    run(folder, server, options, Some(PASSWORD), false).await
 }
 
 async fn run(
@@ -78,13 +78,17 @@ async fn run(
     server: &str,
     options: &[&str],
     password: Option<&str>,
+    closed_stdin: bool,
 ) -> (bool, String) {
     let tool = concat!(env!("CARGO_MANIFEST_DIR"), "/tools/import.py");
     // Away from the terminal the tests may run in: the tool would ask there.
-    let detached = "import os, sys; os.setsid(); os.execvp('python3', ['python3', *sys.argv[1:]])";
+    let close = if closed_stdin { "os.close(0); " } else { "" };
+    let detached = format!(
+        "import os, sys; os.setsid(); {close}os.execvp('python3', ['python3', *sys.argv[1:]])"
+    );
     let mut command = std::process::Command::new("python3");
     command
-        .args(["-c", detached, tool])
+        .args(["-c", &detached, tool])
         .args([folder.as_os_str(), server.as_ref()])
         .args(options)
         .env_remove("MENU_PASSWORD")
@@ -198,7 +202,11 @@ async fn a_name_does_not_stand_for_another_slug() {
 #[tokio::test]
 async fn says_what_is_wrong_with_the_address_or_the_password() {
     let folder = Folder::new("import-address");
-    folder.write_meals(&json!([meal("gulas", "Guláš", None)]));
+    folder.write_photo("gulas.jpg", 5000);
+    folder.write_meals(&json!([
+        meal("gulas", "Guláš", Some("gulas.jpg")),
+        meal("segedin", "Segedín", None),
+    ]));
     for address in [
         "http://127.0.0.1:port",
         "http://[",
@@ -216,6 +224,8 @@ async fn says_what_is_wrong_with_the_address_or_the_password() {
     let strangers = [
         "<!doctype html>",
         "{}",
+        // Passes for an empty list; only adding a meal gives it away.
+        "[]",
         "[5]",
         "[{\"name\": 1}]",
         &"[".repeat(200_000),
@@ -236,16 +246,22 @@ async fn says_what_is_wrong_with_the_address_or_the_password() {
         for path in ["", "/večeře a oběd"] {
             let (ok, said) = import(&folder.0, &format!("http://{address}{path}"), &[]).await;
             assert!(
-                !ok && said.contains("is not a menu server"),
+                !ok && said.contains("is not a menu server") && !said.contains("Traceback"),
                 "{number}: {said}"
             );
+            if said.contains("failed") {
+                // With a photo and without one.
+                assert!(said.contains("2 failed"), "{number}: {said}");
+            }
         }
     }
 
     let server = start(&folder).await;
-    let (ok, said) = run(&folder.0, &server, &[], None).await;
-    assert!(!ok && !said.contains("Traceback"), "{said}");
-    assert!(said.contains("no password: set MENU_PASSWORD"), "{said}");
+    for closed_stdin in [false, true] {
+        let (ok, said) = run(&folder.0, &server, &[], None, closed_stdin).await;
+        assert!(!ok && !said.contains("Traceback"), "{said}");
+        assert!(said.contains("no password: set MENU_PASSWORD"), "{said}");
+    }
 }
 
 #[tokio::test]

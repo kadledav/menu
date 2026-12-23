@@ -192,14 +192,15 @@ def is_stored_meal(meal):
         isinstance(meal, dict)
         and {"id", "revision", "photo"} <= meal.keys()
         and isinstance(meal.get("name"), str)
-        and isinstance(meal.get("slug", 0), str | None)
+        and isinstance(meal.get("slug", 0), (str, type(None)))
     )
 
 
 def ask_password():
     try:
         return os.environ.get("MENU_PASSWORD") or getpass.getpass("Password: ")
-    except EOFError:
+    # AttributeError: without a terminal getpass reads stdin, which may be closed.
+    except (EOFError, AttributeError):
         raise Refused("no password: set MENU_PASSWORD, or run it in a terminal") from None
 
 
@@ -258,6 +259,13 @@ class Server:
             raise self.stranger()
         return meals
 
+    def add(self, data):
+        """Stores a new meal; says its id."""
+        added = self.call("POST", "/meals", data)
+        if not isinstance(added, dict) or "id" not in added:
+            raise self.stranger()
+        return added["id"]
+
     def put_photo(self, meal_id, meal, shown=None):
         """Replaces the photo of version `shown`; fails if it is not there now."""
         thumb, photo = meal.upload()
@@ -268,13 +276,13 @@ class Server:
 def send(server, meal, known, update):
     """Sends one meal; says what became of it."""
     if known is None:
-        added = server.call("POST", "/meals", meal.data)
+        added = server.add(meal.data)
         if meal.pictures:
             try:
-                server.put_photo(added["id"], meal)
+                server.put_photo(added, meal)
             except Refused as problem:
                 try:
-                    server.call("DELETE", f"/meals/{added['id']}")
+                    server.call("DELETE", f"/meals/{added}")
                 except Refused:
                     raise Refused(
                         f"added without its photo, run the import again: {problem}"

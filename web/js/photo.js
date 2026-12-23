@@ -101,6 +101,8 @@ export function photoField(meal) {
 
   const save = async (id) => {
     try {
+      // One may have been picked while the recipe was on its way.
+      await ready();
       // Another photo may be picked while this one is on its way.
       while (change !== undefined) {
         const sent = change;
