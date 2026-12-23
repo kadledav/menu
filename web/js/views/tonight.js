@@ -1,0 +1,120 @@
+// Tonight: a few questions, then one meal at a time until somebody agrees.
+
+import { get, post, put } from '../api.js';
+import { h } from '../dom.js';
+import { TIME_LIMITS, dayMonth, forWhom, joined, lastEaten, minutes, weekday } from '../format.js';
+import { recipeBody } from './recipe.js';
+
+const QUESTIONS = [
+  { key: 'who', ask: 'Kdo dnes večeří?', options: [['two', 'My dva'], ['family', 'Celá rodina'], ['nobody', 'Nevaříme']] },
+  { key: 'time', ask: 'Kolik je času na vaření?', options: TIME_LIMITS },
+  { key: 'home', ask: 'Vařit hlavně z toho, co je doma?', options: [['yes', 'Ano'], ['no', 'Nemusí být']] },
+];
+
+export async function tonight({ today, monday, meal_count: count }) {
+  const day = (await get(`/week/${monday}`)).find((item) => item.date === today);
+  const body = h('div', { class: 'tonight' });
+  const answers = {};
+  let refused = [];
+
+  const showPlanned = async (id, who) => {
+    const recipe = await get(`/meals/${id}?who=${who}`);
+    body.replaceChildren(
+      h('div', { class: 'plate' },
+        h('h1', {}, recipe.name),
+        h('p', { class: 'meta' }, joined(minutes(recipe.minutes), forWhom(who)))),
+      recipeBody(recipe),
+      h('button', { onclick: restart }, 'Vybrat něco jiného'));
+  };
+
+  const showNobody = () => body.replaceChildren(
+    h('div', { class: 'plate' }, h('h1', {}, 'Dnes se nevaří'), h('p', { class: 'meta' }, 'Dobrou chuť jinde.')),
+    h('button', { onclick: restart }, 'Přece jen něco vybrat'));
+
+  const save = (who, meal) => put(`/day/${today}`, { who, meal_id: meal, locked: true });
+
+  const answer = async (key, value) => {
+    answers[key] = value;
+    refused = [];
+    if (key === 'who' && value === 'nobody') {
+      await save('nobody', null);
+      showNobody();
+    } else {
+      await step();
+    }
+  };
+
+  const reopen = (key) => {
+    const from = QUESTIONS.findIndex((question) => question.key === key);
+    for (const question of QUESTIONS.slice(from)) delete answers[question.key];
+    return step();
+  };
+
+  /** Answers given so far; tapping one asks it again. */
+  const given = () => h('p', { class: 'given' }, QUESTIONS
+    .filter(({ key }) => key in answers)
+    .map(({ key, ask, options }) => {
+      const label = options.find(([value]) => value === answers[key])[1];
+      const text = key === 'home' ? (answers.home === 'yes' ? 'Z toho, co je doma' : 'Klidně dokoupit') : label;
+      return h('button', { class: 'chip', 'aria-label': `${ask} ${label}. Změnit`, onclick: () => reopen(key) }, text);
+    }));
+
+  const step = async () => {
+    const question = QUESTIONS.find(({ key }) => !(key in answers));
+    if (question) {
+      body.replaceChildren(given(),
+        h('h1', {}, question.ask),
+        h('div', { class: 'answers' }, question.options.map(([value, label]) =>
+          h('button', { onclick: () => answer(question.key, value) }, label))));
+      return;
+    }
+    const { suggestion } = await post('/suggest', {
+      date: today,
+      who: answers.who,
+      max_minutes: answers.time ? Number(answers.time) : null,
+      prefer_at_home: answers.home === 'yes',
+      exclude: refused,
+    });
+    body.replaceChildren(given(), suggestion ? offer(suggestion) : nothingLeft());
+  };
+
+  const offer = ({ meal, days_since: days, at_home: home, ingredients }) => h('div', {},
+    h('div', { class: 'plate offer', 'aria-live': 'polite' },
+      h('h1', {}, meal.name),
+      h('p', { class: 'meta' }, joined(minutes(meal.minutes) ?? 'doba neuvedena', lastEaten(days))),
+      ingredients > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`)),
+    h('div', { class: 'actions' },
+      h('button', {
+        class: 'primary',
+        onclick: async () => {
+          await save(answers.who, meal.id);
+          await showPlanned(meal.id, answers.who);
+        },
+      }, 'Dáme si to'),
+      h('button', { onclick: () => { refused.push(meal.id); return step(); } }, 'Něco jiného')));
+
+  const nothingLeft = () => h('div', {},
+    h('div', { class: 'plate' },
+      h('h1', {}, refused.length ? 'Víc jídel nevyhovuje' : 'Nic takového v seznamu není'),
+      h('p', { class: 'meta' }, 'Klepnutím nahoře změníš odpověď.')),
+    refused.length > 0 && h('button', { onclick: () => { refused = []; return step(); } }, 'Projít je znovu'));
+
+  const restart = () => {
+    for (const { key } of QUESTIONS) delete answers[key];
+    refused = [];
+    return step();
+  };
+
+  if (day.meal) await showPlanned(day.meal.id, day.who);
+  else if (day.locked && day.who === 'nobody') showNobody();
+  else if (count === 0) body.replaceChildren(firstSteps());
+  else await step();
+
+  return h('section', {}, h('p', { class: 'date' }, `${weekday(today)} ${dayMonth(today)}`), body);
+}
+
+const firstSteps = () => h('div', {},
+  h('h1', {}, 'Co doma vaříte?'),
+  h('p', {}, 'Vybírá se jen z vašich jídel. Pro začátek stačí názvy, recepty se dají doplnit později.'),
+  h('div', { class: 'actions' },
+    h('a', { class: 'button primary', href: '#/jidla/seznam' }, 'Zapsat jídla')));

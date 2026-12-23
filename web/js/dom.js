@@ -1,0 +1,85 @@
+// The only way the app creates DOM: text always ends up in text nodes, so
+// nothing typed by a person can become markup.
+
+/**
+ * An element. `on…` attributes take listeners, `true` sets a bare attribute,
+ * `false`, null and undefined leave it out. Empty children are skipped.
+ */
+export function h(tag, attrs = {}, ...children) {
+  return build(document.createElement(tag), attrs, children);
+}
+
+function build(element, attrs, children) {
+  for (const [name, value] of Object.entries(attrs)) {
+    if (typeof value === 'function') element.addEventListener(name.slice(2).toLowerCase(), value);
+    else if (value === true) element.setAttribute(name, '');
+    else if (value !== false && value != null) element.setAttribute(name, String(value));
+  }
+  for (const child of children.flat(2)) {
+    if (child != null && child !== false) element.append(child);
+  }
+  return element;
+}
+
+const ICONS = {
+  tonight: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z',
+  week: 'M5 6h14v14H5zM5 10.5h14M9 3.5V7M15 3.5V7',
+  shopping: 'M4 9h16l-1.6 10.5H5.6zM8.5 9l3-5.5M15.5 9l-3-5.5',
+  pantry: 'M6 3.5h12v17H6zM6 10h12M9 6v1.5M9 13v3',
+  meals: 'M5 6h14M5 12h14M5 18h9',
+  settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
+  locked: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
+  unlocked: 'M6 11h12v9H6zM8.5 11V7a3.5 3.5 0 0 1 6.8-1.2',
+  previous: 'M14.5 5.5 8 12l6.5 6.5',
+  next: 'M9.5 5.5 16 12l-6.5 6.5',
+  close: 'M6 6l12 12M18 6 6 18',
+};
+
+/** A line icon; decorative, the control it is in carries the label. */
+export function icon(name) {
+  const create = (tag) => document.createElementNS('http://www.w3.org/2000/svg', tag);
+  const path = build(create('path'), { d: ICONS[name] }, []);
+  return build(create('svg'), { viewBox: '0 0 24 24', class: 'icon', 'aria-hidden': 'true' }, [path]);
+}
+
+/** Radio buttons drawn as one row of choices; `onpick` gets the value. */
+export function choices({ name, legend, options, value, onpick }) {
+  return h('fieldset', { class: 'choices' },
+    h('legend', {}, legend),
+    h('div', { class: 'choices-row' }, options.map(([key, label]) =>
+      h('label', {},
+        h('input', { type: 'radio', name, value: key, checked: key === value, onchange: () => onpick(key) }),
+        h('span', {}, label)))));
+}
+
+/** A sheet over the screen; resolves when it closes. */
+export function sheet(title, fill) {
+  return new Promise((resolve) => {
+    const dialog = h('dialog', { class: 'sheet', 'aria-label': title });
+    dialog.append(
+      h('header', {},
+        h('h2', {}, title),
+        h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Zavřít', onclick: () => dialog.close() }, icon('close'))),
+      fill(() => dialog.close()));
+    dialog.addEventListener('click', (event) => {
+      if (event.target === dialog) dialog.close();
+    });
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve();
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+let noticeTimer = 0;
+
+/** A short message at the bottom of the screen. */
+export function notice(text) {
+  const element = document.getElementById('notice');
+  element.textContent = text;
+  element.classList.add('shown');
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => element.classList.remove('shown'), 4000);
+}

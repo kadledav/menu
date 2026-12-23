@@ -1,0 +1,40 @@
+// Czech wording of dates, counts and people.
+
+export const WHO = [['two', 'Dva'], ['family', 'Rodina'], ['nobody', 'Nevaříme']];
+export const TIME_LIMITS = [['30', 'Do 30 min'], ['60', 'Do hodiny'], ['', 'Je to jedno']];
+
+const FOR_WHOM = { two: 'pro dva', family: 'pro rodinu', nobody: 'nevaříme' };
+export const forWhom = (who) => FOR_WHOM[who];
+
+/** Days travel as "2026-12-23"; UTC keeps them from shifting. */
+const parse = (iso) => new Date(`${iso}T00:00:00Z`);
+const part = (options) => {
+  const format = new Intl.DateTimeFormat('cs-CZ', { ...options, timeZone: 'UTC' });
+  return (iso) => format.format(parse(iso));
+};
+
+export const weekday = part({ weekday: 'long' });
+export const shortDay = part({ weekday: 'short' });
+export const dayMonth = part({ day: 'numeric', month: 'numeric' });
+
+export function addDays(iso, days) {
+  const date = parse(iso);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+/** Picks the form for 1, for 2–4 and for the rest. */
+export function plural(count, one, few, many) {
+  if (count === 1) return `${count} ${one}`;
+  return count >= 2 && count <= 4 ? `${count} ${few}` : `${count} ${many}`;
+}
+
+export function lastEaten(days) {
+  if (days == null) return 'ještě nebylo';
+  if (days === 1) return 'naposledy včera';
+  return `naposledy před ${days} dny`;
+}
+
+/** "30 min · pro dva", without the empty parts. */
+export const joined = (...parts) => parts.filter(Boolean).join(' · ');
+export const minutes = (value) => value && `${value} min`;

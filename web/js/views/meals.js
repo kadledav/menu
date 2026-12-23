@@ -1,0 +1,96 @@
+import { get, post, put } from '../api.js';
+import { h, icon, notice } from '../dom.js';
+import { joined, minutes, plural } from '../format.js';
+
+const fold = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+export async function meals() {
+  const all = await get('/meals');
+  const list = h('ul', { class: 'meals' });
+  const draw = (wanted) => {
+    const found = all.filter((meal) => fold(meal.name).includes(fold(wanted.trim())));
+    list.replaceChildren(...found.map((meal) => h('li', {},
+      h('a', { href: `#/jidla/${meal.id}` },
+        h('span', {}, meal.name),
+        h('small', {}, joined(
+          minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.ingredients && 'bez surovin'))))));
+    if (all.length && !found.length) list.append(h('li', { class: 'empty' }, 'Takové jídlo v seznamu není.'));
+  };
+  draw('');
+  return h('section', {},
+    h('header', { class: 'week-header' },
+      h('div', {},
+        h('h1', {}, 'Naše jídla'),
+        h('p', { class: 'meta' }, plural(all.length, 'jídlo', 'jídla', 'jídel'))),
+      h('a', { class: 'icon-button', href: '#/nastaveni', 'aria-label': 'Nastavení' }, icon('settings'))),
+    h('div', { class: 'actions' },
+      h('a', { class: 'button primary', href: '#/jidla/nove' }, 'Přidat jídlo'),
+      h('a', { class: 'button', href: '#/jidla/seznam' }, 'Přidat víc najednou')),
+    all.length > 8 && h('input', {
+      type: 'search', 'aria-label': 'Hledat jídlo', placeholder: 'Hledat', oninput: ({ target }) => draw(target.value),
+    }),
+    list);
+}
+
+const field = (id, label, input, hint) => {
+  input.id = id;
+  if (hint) input.setAttribute('aria-describedby', `${id}-hint`);
+  return h('div', { class: 'field' }, h('label', { for: id }, label), input,
+    hint && h('small', { id: `${id}-hint` }, hint));
+};
+
+export async function mealForm(start, id) {
+  const meal = id ? await get(`/meals/${id}`) : {
+    name: '', servings: 4, minutes: null, kids_eat: true, ingredients: '', steps: '',
+  };
+  const name = h('input', { required: true, maxlength: 120, value: meal.name, autocomplete: 'off' });
+  const time = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 1440, value: meal.minutes });
+  const servings = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 50, required: true, value: meal.servings });
+  const kids = h('input', { type: 'checkbox', checked: meal.kids_eat });
+  const ingredients = h('textarea', { rows: 8, placeholder: '500 g mouka\n3 vejce\nmléko 250 ml\nsůl' }, meal.ingredients);
+  const steps = h('textarea', { rows: 8 }, meal.steps);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    const data = {
+      name: name.value, servings: servings.valueAsNumber, minutes: time.value ? time.valueAsNumber : null,
+      kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value,
+    };
+    const saved = id ? (await put(`/meals/${id}`, data), id) : (await post('/meals', data)).id;
+    notice('Uloženo.');
+    location.replace(`#/jidla/${saved}`);
+  };
+  return h('section', {},
+    h('h1', {}, id ? 'Upravit jídlo' : 'Nové jídlo'),
+    h('form', { onsubmit: submit },
+      field('name', 'Název', name),
+      h('div', { class: 'pair' },
+        field('time', 'Minut vaření', time),
+        field('servings', 'Recept je na porcí', servings)),
+      h('label', { class: 'check' }, kids, h('span', {}, 'Jedí to i děti')),
+      field('ingredients', 'Suroviny', ingredients,
+        'Každá na vlastní řádek. Piš je v základním tvaru („mléko 250 ml“), v nákupu se pak správně sečtou.'),
+      field('steps', 'Postup', steps, 'Každý krok na vlastní řádek.'),
+      h('div', { class: 'actions' },
+        h('button', { class: 'primary' }, 'Uložit'),
+        h('a', { class: 'button', href: id ? `#/jidla/${id}` : '#/jidla' }, 'Zrušit'))));
+}
+
+export function namesForm() {
+  const names = h('textarea', { rows: 12, required: true, placeholder: 'Svíčková\nŠpagety s rajčaty\nČočka na kyselo' });
+  const kids = h('input', { type: 'checkbox', checked: true });
+  const submit = async (event) => {
+    event.preventDefault();
+    const { added, skipped } = await post('/meals/names', { names: names.value, kids_eat: kids.checked });
+    notice(`Přidáno: ${added}.${skipped ? ` Už v seznamu bylo: ${skipped}.` : ''}`);
+    location.hash = '#/jidla';
+  };
+  return h('section', {},
+    h('h1', {}, 'Přidat víc jídel'),
+    h('form', { onsubmit: submit },
+      field('names', 'Názvy jídel', names, 'Každé na vlastní řádek. Suroviny a postup doplníš u jídla později.'),
+      h('label', { class: 'check' }, kids, h('span', {}, 'Jedí je i děti')),
+      h('div', { class: 'actions' },
+        h('button', { class: 'primary' }, 'Přidat jídla'),
+        h('a', { class: 'button', href: '#/jidla' }, 'Zrušit'))));
+}

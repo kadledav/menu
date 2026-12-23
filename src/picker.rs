@@ -1,0 +1,163 @@
+//! Which meal to suggest. Pure: no database, no clock, randomness passed in.
+
+use std::collections::HashSet;
+
+/// A meal does not come back within this many days when there is a choice.
+const REPEAT_GAP_DAYS: i32 = 7;
+/// After this many days a meal is as welcome as one never eaten.
+const FORGOTTEN_AFTER_DAYS: f64 = 28.0;
+
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub meal_id: i64,
+    pub minutes: Option<u32>,
+    pub kids_eat: bool,
+    /// Days between the dinner being picked and the nearest day this meal is
+    /// planned for, before or after it.
+    pub nearest_days: Option<i32>,
+    pub at_home: usize,
+    pub ingredients: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Wish {
+    pub for_kids: bool,
+    pub max_minutes: Option<u32>,
+    pub prefer_at_home: bool,
+    /// Meals already turned down.
+    pub exclude: HashSet<i64>,
+}
+
+/// Picks a meal, or `None` when no meal fits. `random` returns 0.0..1.0.
+pub fn pick(candidates: &[Candidate], wish: &Wish, mut random: impl FnMut() -> f64) -> Option<i64> {
+    let fitting: Vec<&Candidate> = candidates.iter().filter(|c| fits(c, wish)).collect();
+    let fresh: Vec<&Candidate> = fitting
+        .iter()
+        .copied()
+        .filter(|c| c.nearest_days.is_none_or(|days| days >= REPEAT_GAP_DAYS))
+        .collect();
+    let pool = if fresh.is_empty() { fitting } else { fresh };
+
+    let weights: Vec<f64> = pool.iter().map(|c| weight(c, wish)).collect();
+    let mut left = random() * weights.iter().sum::<f64>();
+    for (candidate, weight) in pool.iter().zip(&weights) {
+        left -= weight;
+        if left < 0.0 {
+            return Some(candidate.meal_id);
+        }
+    }
+    pool.last().map(|c| c.meal_id)
+}
+
+fn fits(candidate: &Candidate, wish: &Wish) -> bool {
+    !wish.exclude.contains(&candidate.meal_id)
+        && (candidate.kids_eat || !wish.for_kids)
+        // A meal without a time is allowed (and says so in the app), otherwise
+        // a list of bare names would never offer anything.
+        && match (candidate.minutes, wish.max_minutes) {
+            (Some(minutes), Some(limit)) => minutes <= limit,
+            _ => true,
+        }
+}
+
+fn weight(candidate: &Candidate, wish: &Wish) -> f64 {
+    let rest = candidate.nearest_days.map_or(1.0, |days| {
+        (f64::from(days) / FORGOTTEN_AFTER_DAYS).clamp(0.05, 1.0)
+    });
+    let unknown_time = wish.max_minutes.is_some() && candidate.minutes.is_none();
+    let time = if unknown_time { 0.5 } else { 1.0 };
+    let at_home = if wish.prefer_at_home && candidate.ingredients > 0 {
+        let share = candidate.at_home as f64 / candidate.ingredients as f64;
+        (0.05 + share).powi(3)
+    } else if wish.prefer_at_home {
+        0.0002
+    } else {
+        1.0
+    };
+    rest * time * at_home
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meal(meal_id: i64) -> Candidate {
+        Candidate {
+            meal_id,
+            minutes: Some(30),
+            kids_eat: true,
+            nearest_days: None,
+            at_home: 0,
+            ingredients: 4,
+        }
+    }
+
+    /// Everything `pick` can return for these inputs.
+    fn reachable(candidates: &[Candidate], wish: &Wish) -> HashSet<i64> {
+        (0..1000)
+            .filter_map(|step| pick(candidates, wish, || f64::from(step) / 1000.0))
+            .collect()
+    }
+
+    #[test]
+    fn respects_kids_time_and_refusals() {
+        let candidates = [
+            Candidate {
+                kids_eat: false,
+                ..meal(1)
+            },
+            Candidate {
+                minutes: Some(90),
+                ..meal(2)
+            },
+            meal(3),
+            meal(4),
+        ];
+        let wish = Wish {
+            for_kids: true,
+            max_minutes: Some(45),
+            exclude: HashSet::from([4]),
+            ..Wish::default()
+        };
+        assert_eq!(reachable(&candidates, &wish), HashSet::from([3]));
+    }
+
+    #[test]
+    fn repeats_within_a_week_only_without_a_choice() {
+        let recent = Candidate {
+            nearest_days: Some(2),
+            ..meal(1)
+        };
+        let wish = Wish::default();
+        assert_eq!(
+            reachable(&[recent.clone(), meal(2)], &wish),
+            HashSet::from([2])
+        );
+        assert_eq!(reachable(&[recent], &wish), HashSet::from([1]));
+    }
+
+    #[test]
+    fn stock_at_home_decides_when_asked() {
+        let stocked = Candidate {
+            at_home: 4,
+            ..meal(1)
+        };
+        let wish = Wish {
+            prefer_at_home: true,
+            ..Wish::default()
+        };
+        let wins = (0..100)
+            .filter(|step| {
+                pick(&[meal(2), stocked.clone()], &wish, || {
+                    f64::from(*step) / 100.0
+                }) == Some(1)
+            })
+            .count();
+        assert!(wins > 95, "{wins}");
+    }
+
+    #[test]
+    fn nothing_fits() {
+        assert_eq!(pick(&[], &Wish::default(), || 0.5), None);
+    }
+}

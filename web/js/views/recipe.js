@@ -1,0 +1,43 @@
+import { get, remove } from '../api.js';
+import { h, notice } from '../dom.js';
+import { forWhom, joined, minutes, plural } from '../format.js';
+
+const portions = (count) => plural(count, 'porce', 'porce', 'porcí');
+
+export async function recipe(_start, id, who) {
+  const meal = await get(`/meals/${id}${who ? `?who=${who}` : ''}`);
+  const drop = async () => {
+    if (!confirm(`Odebrat „${meal.name}“ ze seznamu? Zmizí i z naplánovaných dnů.`)) return;
+    await remove(`/meals/${id}`);
+    notice('Jídlo je odebrané.');
+    location.hash = '#/jidla';
+  };
+  return h('section', {},
+    h('h1', {}, meal.name),
+    h('p', { class: 'meta' }, joined(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé')),
+    recipeBody(meal),
+    h('div', { class: 'actions' },
+      h('a', { class: 'button', href: `#/jidla/${id}/upravit` }, 'Upravit'),
+      h('button', { class: 'danger', onclick: drop }, 'Odebrat')));
+}
+
+/** Ingredients and steps of a recipe. */
+export function recipeBody(meal) {
+  if (!meal.scaled.length && !meal.steps) {
+    return h('p', {}, 'Recept zatím chybí. ', h('a', { href: `#/jidla/${meal.id}/upravit` }, 'Doplnit recept'));
+  }
+  return h('div', { class: 'recipe' },
+    meal.scaled.length > 0 && [
+      h('h2', {}, `Suroviny na ${portions(meal.portions)}`),
+      h('ul', { class: 'ingredients' }, meal.scaled.map((line) =>
+        h('li', {},
+          h('span', { class: 'quantity' }, line.quantity ?? ''),
+          h('span', {}, line.name, line.note && h('small', {}, ` ${line.note}`)),
+          line.at_home && h('span', { class: 'at-home' }, 'doma')))),
+    ],
+    meal.steps && [
+      h('h2', {}, 'Postup'),
+      h('ol', { class: 'steps' }, meal.steps.split(/\n+/).filter((step) => step.trim())
+        .map((step) => h('li', {}, step.trim().replace(/^\d+[.)]\s*/, '')))),
+    ]);
+}

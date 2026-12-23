@@ -1,0 +1,431 @@
+//! Routes, request checks and the JSON API.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{Next, from_fn_with_state};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post, put};
+use axum::{Json, Router};
+use jiff::Timestamp;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::auth::{Auth, SESSION_SECONDS};
+use crate::config::Config;
+use crate::error::AppError;
+use crate::planner::{self, DayView, FillRequest, SuggestRequest, monday_of};
+use crate::recipe::{Recipe, recipe};
+use crate::shopping;
+use crate::store::{MealData, PantryItem, PlanDay, Settings, Store, Who};
+use crate::{assets, text};
+
+const COOKIE: &str = "menu_session";
+const MAX_BODY_BYTES: usize = 256 * 1024;
+
+struct App {
+    /// Queries take well under a millisecond, so handlers run them directly
+    /// on the only thread instead of paying for a pool of blocking threads.
+    store: Mutex<Store>,
+    auth: Auth,
+    time_zone: TimeZone,
+    public_host: Option<String>,
+}
+
+type Shared = State<Arc<App>>;
+type Answer<T> = Result<Json<T>, AppError>;
+
+impl App {
+    fn store(&self) -> Result<MutexGuard<'_, Store>, AppError> {
+        self.store
+            .lock()
+            .map_err(|_| AppError::Internal("the store is poisoned".to_owned()))
+    }
+
+    fn today(&self) -> Date {
+        Timestamp::now().to_zoned(self.time_zone.clone()).date()
+    }
+
+    fn is_logged_in(&self, headers: &HeaderMap) -> Result<bool, AppError> {
+        match session_token(headers) {
+            Some(token) => self.auth.is_logged_in(&*self.store()?, token, now()),
+            None => Ok(false),
+        }
+    }
+
+    fn cookie(&self, token: &str, max_age: i64) -> Result<HeaderValue, AppError> {
+        // Without a public host the app runs on plain HTTP (development).
+        let secure = if self.public_host.is_some() {
+            "; Secure"
+        } else {
+            ""
+        };
+        format!("{COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}")
+            .parse()
+            .map_err(|_| AppError::Internal("cookie value".to_owned()))
+    }
+}
+
+pub fn router(config: Config, store: Store) -> Router {
+    let app = Arc::new(App {
+        store: Mutex::new(store),
+        auth: Auth::new(config.password),
+        time_zone: config.time_zone,
+        public_host: config.public_host,
+    });
+    let private = Router::new()
+        .route("/start", get(start))
+        .route("/logout", post(logout))
+        .route("/settings", put(set_settings))
+        .route("/meals", get(meals).post(add_meal))
+        .route("/meals/names", post(add_names))
+        .route(
+            "/meals/{id}",
+            get(show_meal).put(change_meal).delete(remove_meal),
+        )
+        .route("/suggest", post(suggest))
+        .route("/week/{monday}", get(week).post(fill_week))
+        .route("/day/{date}", put(set_day))
+        .route("/pantry", get(pantry).post(add_to_pantry))
+        .route("/pantry/{id}", delete(remove_from_pantry))
+        .route("/shopping/{monday}", get(shopping_list).put(set_bought))
+        .route("/shopping/{monday}/stock", post(stock_bought))
+        .route_layer(from_fn_with_state(app.clone(), require_login));
+    Router::new()
+        .nest("/api", private.route("/login", post(login)))
+        .fallback(get(assets::serve))
+        .layer(from_fn_with_state(app.clone(), check_request))
+        // Outside the host check: the container asks for it by address.
+        .route("/healthz", get(|| async { "ok" }))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(app)
+}
+
+/// Refuses foreign hosts and cross-site writes; adds the security headers.
+async fn check_request(State(app): Shared, request: Request, next: Next) -> Response {
+    let headers = request.headers();
+    let text = |name| {
+        headers
+            .get(name)
+            .and_then(|value: &HeaderValue| value.to_str().ok())
+    };
+    let host = text(header::HOST).unwrap_or_default().to_lowercase();
+    if app
+        .public_host
+        .as_ref()
+        .is_some_and(|expected| *expected != host)
+    {
+        return StatusCode::MISDIRECTED_REQUEST.into_response();
+    }
+    if !matches!(*request.method(), Method::GET | Method::HEAD)
+        && let Some(origin) = text(header::ORIGIN)
+        && origin.split_once("://").map(|(_, origin)| origin) != Some(host.as_str())
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+             connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; \
+             frame-ancestors 'none'",
+        ),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+async fn require_login(State(app): Shared, request: Request, next: Next) -> Response {
+    match app.is_logged_in(request.headers()) {
+        Ok(true) => next.run(request).await,
+        Ok(false) => (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "message": "Nejdřív zadej heslo." })),
+        )
+            .into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+fn session_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|cookies| cookies.split(';'))
+        .find_map(|cookie| cookie.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+fn now() -> i64 {
+    Timestamp::now().as_second()
+}
+
+/// Evenly from 0.0 up to, but not including, 1.0.
+fn random() -> f64 {
+    // Without system randomness the choice is merely less surprising.
+    let bits = getrandom::u64().unwrap_or(u64::MAX / 2);
+    (bits >> 11) as f64 / (1_u64 << 53) as f64
+}
+
+// ── login ──────────────────────────────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct Login {
+    password: String,
+}
+
+async fn login(State(app): Shared, Json(form): Json<Login>) -> Result<Response, AppError> {
+    let token = app.auth.login(&*app.store()?, &form.password, now())?;
+    let cookie = app.cookie(&token, SESSION_SECONDS)?;
+    Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
+}
+
+async fn logout(State(app): Shared, headers: HeaderMap) -> Result<Response, AppError> {
+    if let Some(token) = session_token(&headers) {
+        app.auth.logout(&*app.store()?, token)?;
+    }
+    Ok((
+        [(header::SET_COOKIE, app.cookie("", 0)?)],
+        StatusCode::NO_CONTENT,
+    )
+        .into_response())
+}
+
+// ── start and settings ─────────────────────────────────────────────────────
+
+async fn start(State(app): Shared) -> Answer<Value> {
+    let today = app.today();
+    let store = app.store()?;
+    Ok(Json(json!({
+        "today": today,
+        "monday": monday_of(today),
+        "settings": store.settings()?,
+        "meal_count": store.meals()?.len(),
+    })))
+}
+
+async fn set_settings(
+    State(app): Shared,
+    Json(settings): Json<Settings>,
+) -> Result<StatusCode, AppError> {
+    app.store()?.set_settings(&settings)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── meals ──────────────────────────────────────────────────────────────────
+
+async fn meals(State(app): Shared) -> Answer<Value> {
+    Ok(Json(json!(app.store()?.meals()?)))
+}
+
+#[derive(Deserialize)]
+struct Portions {
+    who: Option<Who>,
+}
+
+async fn show_meal(
+    State(app): Shared,
+    Path(id): Path<i64>,
+    Query(query): Query<Portions>,
+) -> Answer<Recipe> {
+    let store = app.store()?;
+    let settings = store.settings()?;
+    let portions = query.who.map(|who| settings.portions(who));
+    Ok(Json(recipe(
+        store.meal(id)?,
+        portions,
+        &planner::stocked(&store)?,
+    )))
+}
+
+async fn add_meal(State(app): Shared, Json(data): Json<MealData>) -> Answer<Value> {
+    Ok(Json(json!({ "id": app.store()?.add_meal(&data)? })))
+}
+
+#[derive(Deserialize)]
+struct Names {
+    /// One meal per line.
+    names: String,
+    kids_eat: bool,
+}
+
+/// Adds many meals by name only; the ones already on the list are skipped.
+async fn add_names(State(app): Shared, Json(form): Json<Names>) -> Answer<Value> {
+    let (added, skipped) = app.store()?.atomically(|store| {
+        let (mut added, mut skipped) = (0, 0);
+        for name in form
+            .names
+            .lines()
+            .filter(|name| !text::fold(name).is_empty())
+        {
+            if store.has_meal_named(name)? {
+                skipped += 1;
+                continue;
+            }
+            store.add_meal(&MealData {
+                name: name.to_owned(),
+                servings: store.settings()?.portions_family,
+                minutes: None,
+                kids_eat: form.kids_eat,
+                ingredients: String::new(),
+                steps: String::new(),
+            })?;
+            added += 1;
+        }
+        Ok((added, skipped))
+    })?;
+    Ok(Json(json!({ "added": added, "skipped": skipped })))
+}
+
+async fn change_meal(
+    State(app): Shared,
+    Path(id): Path<i64>,
+    Json(data): Json<MealData>,
+) -> Result<StatusCode, AppError> {
+    app.store()?.change_meal(id, &data)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn remove_meal(State(app): Shared, Path(id): Path<i64>) -> Result<StatusCode, AppError> {
+    let today = app.today();
+    app.store()?
+        .atomically(|store| store.remove_meal(id, today))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── plan ───────────────────────────────────────────────────────────────────
+
+async fn suggest(State(app): Shared, Json(request): Json<SuggestRequest>) -> Answer<Value> {
+    let suggestion = planner::suggest(&*app.store()?, request, random)?;
+    Ok(Json(json!({ "suggestion": suggestion })))
+}
+
+async fn week(State(app): Shared, Path(monday): Path<Date>) -> Answer<Vec<DayView>> {
+    Ok(Json(planner::week(&*app.store()?, monday_of(monday))?))
+}
+
+async fn fill_week(
+    State(app): Shared,
+    Path(monday): Path<Date>,
+    Json(request): Json<FillRequest>,
+) -> Answer<Vec<DayView>> {
+    let today = app.today();
+    let monday = monday_of(monday);
+    if request.days.iter().any(|day| monday_of(day.date) != monday) {
+        return Err(AppError::invalid("Dny nepatří do tohoto týdne."));
+    }
+    let days = app.store()?.atomically(|store| {
+        planner::fill(store, &request, today, random)?;
+        planner::week(store, monday)
+    })?;
+    Ok(Json(days))
+}
+
+#[derive(Deserialize)]
+struct Day {
+    who: Who,
+    meal_id: Option<i64>,
+    locked: bool,
+}
+
+async fn set_day(
+    State(app): Shared,
+    Path(date): Path<Date>,
+    Json(day): Json<Day>,
+) -> Result<StatusCode, AppError> {
+    let store = app.store()?;
+    let meal_id = day.meal_id.filter(|_| day.who != Who::Nobody);
+    if let Some(id) = meal_id {
+        store.meal(id)?;
+    }
+    store.set_day(&PlanDay {
+        date,
+        who: day.who,
+        meal_id,
+        locked: day.locked,
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── food at home ───────────────────────────────────────────────────────────
+
+async fn pantry(State(app): Shared) -> Answer<Vec<PantryItem>> {
+    Ok(Json(app.store()?.pantry()?))
+}
+
+#[derive(Deserialize)]
+struct Food {
+    /// One or more foods, separated by commas or lines.
+    names: String,
+}
+
+async fn add_to_pantry(State(app): Shared, Json(food): Json<Food>) -> Answer<Vec<PantryItem>> {
+    let items = app.store()?.atomically(|store| {
+        for name in food
+            .names
+            .split([',', '\n'])
+            .filter(|name| !name.trim().is_empty())
+        {
+            store.add_to_pantry(name)?;
+        }
+        store.pantry()
+    })?;
+    Ok(Json(items))
+}
+
+async fn remove_from_pantry(
+    State(app): Shared,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, AppError> {
+    app.store()?.remove_from_pantry(id)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ── shopping ───────────────────────────────────────────────────────────────
+
+async fn shopping_list(
+    State(app): Shared,
+    Path(monday): Path<Date>,
+) -> Answer<Vec<shopping::Item>> {
+    let today = app.today();
+    Ok(Json(shopping::list(
+        &*app.store()?,
+        monday_of(monday),
+        today,
+    )?))
+}
+
+#[derive(Deserialize)]
+struct Bought {
+    key: String,
+    bought: bool,
+}
+
+async fn set_bought(
+    State(app): Shared,
+    Path(monday): Path<Date>,
+    Json(item): Json<Bought>,
+) -> Result<StatusCode, AppError> {
+    app.store()?
+        .set_bought(monday_of(monday), &item.key, item.bought)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn stock_bought(State(app): Shared, Path(monday): Path<Date>) -> Answer<Vec<shopping::Item>> {
+    let today = app.today();
+    let monday = monday_of(monday);
+    let items = app.store()?.atomically(|store| {
+        shopping::stock_bought(store, monday, today)?;
+        shopping::list(store, monday, today)
+    })?;
+    Ok(Json(items))
+}
