@@ -1,5 +1,6 @@
 import { Conflict, get, post, put } from '../api.js';
 import { h, notice } from '../dom.js';
+import { tied } from '../format.js';
 import { weekHeader } from './week.js';
 
 export async function shopping({ monday: current }, asked) {
@@ -42,7 +43,7 @@ export async function shopping({ monday: current }, asked) {
     return h('li', {},
       h('label', { class: 'check' },
         h('input', { type: 'checkbox', checked: item.bought, onchange: tick }),
-        h('span', {}, item.name, h('small', {}, item.meals.join(', ') || 'koupeno dřív')),
+        h('span', {}, item.name, h('small', {}, item.meals.map(tied).join(', ') || 'koupeno dřív')),
         h('span', { class: 'quantity' }, item.quantity ?? '')));
   };
 

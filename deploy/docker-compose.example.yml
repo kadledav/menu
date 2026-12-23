@@ -29,9 +29,9 @@ services:
     # The proxy reaches port 8080; publish it on this machine only.
     ports:
       - "127.0.0.1:8080:8080"
-    # The app uses about 4 MB; the rest is headroom.
-    mem_limit: 32m
-    memswap_limit: 32m
+    # A few MB in normal use; the rest is headroom for photo uploads.
+    mem_limit: 64m
+    memswap_limit: 64m
     pids_limit: 32
     logging:
       driver: json-file

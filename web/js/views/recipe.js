@@ -1,6 +1,6 @@
 import { get, remove } from '../api.js';
-import { h, notice } from '../dom.js';
-import { forWhom, joined, minutes, plural } from '../format.js';
+import { dotted, h, notice } from '../dom.js';
+import { forWhom, minutes, plural, tied } from '../format.js';
 import { photo } from '../photo.js';
 
 const portions = (count) => plural(count, 'porce', 'porce', 'porcí');
@@ -15,8 +15,8 @@ export async function recipe(_start, id, who) {
   };
   return h('section', {},
     meal.photo && h('div', { class: 'plate served' }, photo(meal)),
-    h('h1', {}, meal.name),
-    h('p', { class: 'meta' }, joined(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé')),
+    h('h1', {}, tied(meal.name)),
+    h('p', { class: 'meta' }, dotted(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé')),
     recipeBody(meal),
     h('div', { class: 'actions' },
       h('a', { class: 'button', href: `#/jidla/${id}/upravit` }, 'Upravit'),

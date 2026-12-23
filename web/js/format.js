@@ -35,6 +35,7 @@ export function lastEaten(days) {
   return `naposledy před ${days} dny`;
 }
 
-/** "30 min · pro dva", without the empty parts. */
-export const joined = (...parts) => parts.filter(Boolean).join(' · ');
+/** A name as shown: a one-letter word does not end a line. Not for data. */
+export const tied = (name) => name.replace(/(?<=^|[\s(„])([aikosuvz]) +/gi, '$1\u00a0');
+
 export const minutes = (value) => value && `${value}\u00a0min`;

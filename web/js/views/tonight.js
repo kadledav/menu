@@ -1,8 +1,8 @@
 // Tonight: a few questions, then one meal at a time until somebody agrees.
 
 import { get, post, put } from '../api.js';
-import { h, redraw } from '../dom.js';
-import { TIME_LIMITS, dayMonth, forWhom, joined, lastEaten, minutes, weekday } from '../format.js';
+import { dotted, h, redraw } from '../dom.js';
+import { TIME_LIMITS, dayMonth, forWhom, lastEaten, minutes, tied, weekday } from '../format.js';
 import { photo } from '../photo.js';
 import { recipeBody } from './recipe.js';
 
@@ -26,8 +26,8 @@ export async function tonight({ today, monday, meal_count: count }) {
     redraw(body,
       h('div', { class: recipe.photo ? 'plate served' : 'plate', tabindex: -1, 'data-autofocus': true },
         photo(recipe),
-        h('h1', {}, recipe.name),
-        h('p', { class: 'meta' }, joined(minutes(recipe.minutes), forWhom(who)))),
+        h('h1', {}, tied(recipe.name)),
+        h('p', { class: 'meta' }, dotted(minutes(recipe.minutes), forWhom(who)))),
       recipeBody(recipe),
       h('button', { onclick: restart }, 'Vybrat něco jiného'));
   };
@@ -89,8 +89,8 @@ export async function tonight({ today, monday, meal_count: count }) {
   const offer = ({ meal, days_since: days, at_home: home, ingredients }) => h('div', {},
     h('div', { class: meal.photo ? 'plate offer served' : 'plate offer', 'aria-live': 'polite' },
       photo(meal),
-      h('h1', {}, meal.name),
-      h('p', { class: 'meta' }, joined(minutes(meal.minutes) ?? 'doba neuvedena', lastEaten(days))),
+      h('h1', {}, tied(meal.name)),
+      h('p', { class: 'meta' }, dotted(minutes(meal.minutes) ?? 'doba neuvedena', lastEaten(days))),
       ingredients > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`)),
     h('div', { class: 'actions' },
       h('button', {

@@ -58,6 +58,23 @@ export function redraw(parent, ...children) {
   (same || parent.querySelector('[data-autofocus]') || parent.querySelector('button, a, input, select'))?.focus();
 }
 
+// The dots of a line that does not fit would hang at an end of a row, so its
+// parts then go one below the other, without them.
+const fitted = new ResizeObserver((entries) => requestAnimationFrame(() => {
+  for (const { target } of entries) {
+    target.classList.remove('stacked');
+    target.classList.toggle('stacked', target.lastElementChild?.offsetTop > target.firstElementChild?.offsetTop);
+  }
+}));
+
+/** "30 min · pro dva", without the empty parts. */
+export function dotted(...parts) {
+  const line = h('span', { class: 'dotted' },
+    parts.filter(Boolean).map((part, index) => [index > 0 && ' ', h('span', {}, part)]));
+  fitted.observe(line);
+  return line;
+}
+
 const ICONS = {
   tonight: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16Zm0 4.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z',
   week: 'M5 6h14v14H5zM5 10.5h14M9 3.5V7M15 3.5V7',

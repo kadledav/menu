@@ -1,6 +1,6 @@
 import { Conflict, get, post, put } from '../api.js';
-import { h, icon, notice, redraw } from '../dom.js';
-import { joined, minutes, plural } from '../format.js';
+import { dotted, h, icon, notice, redraw } from '../dom.js';
+import { minutes, plural, tied } from '../format.js';
 import { photoField, thumb } from '../photo.js';
 
 const fold = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -12,8 +12,8 @@ export async function meals() {
   const rows = all.map((meal) => [fold(meal.name), h('li', {},
     h('a', { href: `#/jidla/${meal.id}` },
       thumb(meal),
-      h('span', {}, meal.name,
-        h('small', {}, joined(
+      h('span', {}, tied(meal.name),
+        h('small', {}, dotted(
           minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.ingredients && 'bez surovin')))))]);
   const draw = (wanted) => {
     const found = rows.filter(([name]) => name.includes(fold(wanted.trim())));

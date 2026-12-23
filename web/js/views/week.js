@@ -1,8 +1,8 @@
 // The week as a menu: seven days, each with its meal.
 
 import { get, post, put } from '../api.js';
-import { choices, h, icon, notice, redraw, sheet } from '../dom.js';
-import { TIME_LIMITS, WHO, addDays, dayMonth, forWhom, joined, minutes, shortDay, weekday } from '../format.js';
+import { choices, dotted, h, icon, notice, redraw, sheet } from '../dom.js';
+import { TIME_LIMITS, WHO, addDays, dayMonth, forWhom, minutes, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
 
 /** Heading with arrows to the neighbouring weeks. */
@@ -31,13 +31,13 @@ export async function week({ today, monday: current, meal_count: count }, asked)
     const past = day.date < today;
     const lockLabel = day.locked ? 'Zamčeno, odemknout' : 'Zamknout jídlo';
     const name = day.meal
-      ? h('a', { href: `#/jidla/${day.meal.id}/${day.who}` }, day.meal.name)
+      ? h('a', { href: `#/jidla/${day.meal.id}/${day.who}` }, tied(day.meal.name))
       : h('span', { class: 'empty' }, day.who === 'nobody' ? 'Nevaříme' : past ? 'Nic zapsaného' : 'Zatím nic');
-    return h('li', { class: joined(past && 'past', day.date === today && 'today').replace(' · ', ' ') },
+    return h('li', { class: [past && 'past', day.date === today && 'today'].filter(Boolean).join(' ') },
       h('span', { class: 'day', 'aria-label': weekday(day.date) }, shortDay(day.date), h('small', {}, dayMonth(day.date))),
       day.meal ? thumb(day.meal) : h('span', { class: 'thumb none' }),
       h('div', { class: 'dish' }, name,
-        day.meal && h('small', {}, joined(forWhom(day.who), minutes(day.meal.minutes)))),
+        day.meal && h('small', {}, dotted(forWhom(day.who), minutes(day.meal.minutes)))),
       !past && day.meal && h('button', {
         class: 'icon-button', 'data-focus': `lock-${day.date}`, 'aria-label': `${lockLabel}: ${weekday(day.date)}`, 'aria-pressed': String(day.locked),
         onclick: async () => { await save(day, { locked: !day.locked }); await reload(); },

@@ -72,6 +72,13 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .error:empty { display: none; }
 .empty { color: var(--muted); }
 
+/* Parts of a line, see dotted() in dom.js. */
+.dotted { display: block; }
+.dotted > span { white-space: nowrap; }
+.dotted > span + span::before { content: "· "; }
+.dotted.stacked > span { display: block; white-space: normal; }
+.dotted.stacked > span::before { content: none; }
+
 :focus-visible { outline: 3px solid var(--mustard); outline-offset: 2px; }
 
 /* ── controls ─────────────────────────────────────────────────────────── */
@@ -187,8 +194,33 @@ label { font-weight: 600; }
 form.plate { text-align: left; margin: 12vh auto 0; }
 form.plate h1 { text-align: center; }
 /* As high as with a photo and a name on two lines, so that the buttons below
-   stay under the thumb from one offer to the next. */
-.offer { display: grid; align-content: center; min-height: calc((min(100vw, 38rem) - 3.75rem) * var(--photo-height) + 11.5rem); }
+   stay under the thumb from one offer to the next. The photo takes what the
+   screen leaves over after the rest, at most 4:3. */
+.offer {
+  --offer-photo: clamp(6rem,
+    100dvh - var(--offer-rest, 32.5rem) - env(safe-area-inset-top) - env(safe-area-inset-bottom),
+    (min(100vw, 38rem) - 3.75rem) * 0.75);
+  display: grid;
+  align-content: center;
+  min-height: calc(var(--offer-photo) + 11.5rem);
+}
+.offer .photo { height: var(--offer-photo); aspect-ratio: auto; }
+.offer + .actions > * { flex-basis: 8rem; }
+/* A short screen: less air around the offer, more of it left for the photo. */
+@media (max-height: 700px) {
+  .offer { --offer-rest: 30.75rem; }
+  .tonight .given { margin-bottom: 0.75rem; }
+  .offer.served h1 { margin-top: 0.6rem; }
+  .offer .meta { margin-top: 0.5rem; }
+  .offer .meta + .meta { margin-top: 0; }
+  .offer.served .meta:last-child { margin-bottom: 0.5rem; }
+  .offer + .actions { margin-top: 0.75rem; }
+}
+@media (max-height: 600px) {
+  .date:has(+ .tonight) { margin-bottom: 0.5rem; }
+  .tonight .given { margin-bottom: 0.5rem; }
+  .offer + .actions { margin-top: 0.5rem; }
+}
 
 /* A photo lies inside the ring of the plate. */
 .photo { display: block; width: 100%; height: auto; aspect-ratio: 1 / var(--photo-height); object-fit: cover; border-radius: 1.3rem; background: var(--ground); }
