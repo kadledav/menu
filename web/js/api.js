@@ -3,6 +3,10 @@
 
 export class ApiError extends Error {}
 export class LoginNeeded extends ApiError {}
+/** Somebody else, or midnight, was faster: the screen has to be loaded again. */
+export class Conflict extends ApiError {}
+
+const ERRORS = { 401: LoginNeeded, 409: Conflict };
 
 async function call(method, path, body) {
   let response;
@@ -19,7 +23,7 @@ async function call(method, path, body) {
   const data = await response.json().catch(() => null);
   if (response.ok) return data;
   const message = data?.message ?? `Server odmítl požadavek (${response.status}).`;
-  throw response.status === 401 ? new LoginNeeded(message) : new ApiError(message);
+  throw new (ERRORS[response.status] ?? ApiError)(message);
 }
 
 export const get = (path) => call('GET', path);

@@ -6,6 +6,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use menu::config::Config;
+use menu::server::{self, Limits};
 use menu::{http, store::Store};
 use tokio::signal::unix::{SignalKind, signal};
 
@@ -29,6 +30,12 @@ type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 fn serve() -> Outcome {
     let config = Config::from_env()?;
+    if config.public_host.is_none() {
+        tracing::warn!(
+            "MENU_PUBLIC_HOST is not set: any host name is accepted and the login \
+             cookie also travels over plain HTTP"
+        );
+    }
     let store = Store::open(&config.database)?;
     // One thread is plenty for a household and keeps the memory use small.
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -44,9 +51,13 @@ fn serve() -> Outcome {
                 _ = tokio::signal::ctrl_c() => {}
             }
         };
-        axum::serve(listener, http::router(config, store))
-            .with_graceful_shutdown(stop)
-            .await?;
+        server::serve(
+            listener,
+            http::router(config, store),
+            Limits::default(),
+            stop,
+        )
+        .await;
         Ok(())
     })
 }

@@ -1,5 +1,5 @@
-import { get, post, put } from '../api.js';
-import { h, icon, notice } from '../dom.js';
+import { Conflict, get, post, put } from '../api.js';
+import { h, icon, notice, redraw } from '../dom.js';
 import { joined, minutes, plural } from '../format.js';
 
 const fold = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -49,6 +49,8 @@ export async function mealForm({ settings }, id) {
   const kids = h('input', { type: 'checkbox', checked: meal.kids_eat });
   const ingredients = h('textarea', { rows: 8, placeholder: '500 g mouka\n3 vejce\nmléko 250 ml\nsůl' }, meal.ingredients);
   const steps = h('textarea', { rows: 8 }, meal.steps);
+  const conflict = h('div', { class: 'conflict', role: 'alert' });
+  let { revision } = meal;
 
   const submit = async (event) => {
     event.preventDefault();
@@ -56,7 +58,18 @@ export async function mealForm({ settings }, id) {
       name: name.value, servings: servings.valueAsNumber, minutes: time.value ? time.valueAsNumber : null,
       kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value,
     };
-    const saved = id ? (await put(`/meals/${id}`, data), id) : (await post('/meals', data)).id;
+    let saved = id;
+    try {
+      if (id) await put(`/meals/${id}`, { ...data, revision });
+      else saved = (await post('/meals', data)).id;
+    } catch (error) {
+      if (!(error instanceof Conflict)) throw error;
+      const newer = await get(`/meals/${id}`);
+      revision = newer.revision;
+      redraw(conflict, newerVersion(newer, data));
+      conflict.scrollIntoView({ block: 'start' });
+      return;
+    }
     notice('Uloženo.');
     location.replace(`#/jidla/${saved}`);
   };
@@ -71,9 +84,32 @@ export async function mealForm({ settings }, id) {
       field('ingredients', 'Suroviny', ingredients,
         'Každá na vlastní řádek. Piš je v základním tvaru („mléko 250 ml“), v nákupu se pak správně sečtou.'),
       field('steps', 'Postup', steps, 'Každý krok na vlastní řádek.'),
+      conflict,
       h('div', { class: 'actions' },
         h('button', { class: 'primary' }, 'Uložit'),
         h('a', { class: 'button', href: id ? `#/jidla/${id}` : '#/jidla' }, 'Zrušit'))));
+}
+
+/** What somebody else saved meanwhile, where it differs from `typed`. */
+function newerVersion(newer, typed) {
+  const shown = (key, value) => (key === 'kids_eat' ? (value ? 'ano' : 'ne') : String(value ?? ''));
+  const fields = [
+    ['name', 'Název'], ['minutes', 'Minut vaření'], ['servings', 'Recept je na porcí'],
+    ['kids_eat', 'Jedí to i děti'], ['ingredients', 'Suroviny'], ['steps', 'Postup'],
+  ].filter(([key]) => shown(key, newer[key]) !== shown(key, typed[key]).trim());
+  return [
+    h('h2', {}, 'Recept mezitím upravil někdo jiný'),
+    h('p', {}, fields.length
+      ? 'Tvoje úpravy zatím nejsou uložené, nahoře ale zůstaly. Níž je, v čem se liší to, co uložil někdo jiný. '
+        + 'Co z toho chceš zachovat, přepiš nahoru a dej Uložit znovu.'
+      : 'Uložil to samé co ty, takže není co doplnit. Stačí dát Uložit znovu.'),
+    ...fields.map(([key, label]) => {
+      const text = shown(key, newer[key]);
+      return field(`newer-${key}`, `${label} (uložil někdo jiný)`, key === 'ingredients' || key === 'steps'
+        ? h('textarea', { rows: 5, readonly: true }, text)
+        : h('input', { readonly: true, value: text }));
+    }),
+  ];
 }
 
 export function namesForm() {

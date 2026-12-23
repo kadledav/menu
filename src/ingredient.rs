@@ -54,6 +54,18 @@ pub enum Unit {
     Counted(&'static Counted),
 }
 
+impl Unit {
+    /// A short name, different for every unit.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Piece => "ks",
+            Self::Gram => "g",
+            Self::Millilitre => "ml",
+            Self::Counted(counted) => counted.forms[0],
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Quantity {
     pub amount: f64,
@@ -203,7 +215,12 @@ fn unit(word: &str) -> Option<(Unit, f64)> {
 impl Ingredient {
     /// Equal for the same food in different recipes.
     pub fn key(&self) -> String {
-        stems(&self.name).join(" ")
+        let stems = stems(&self.name);
+        if stems.is_empty() {
+            // Nothing but signs, such as an emoji.
+            return fold(&self.name);
+        }
+        stems.join(" ")
     }
 
     /// Is the food covered by something at home? Every word of the stocked

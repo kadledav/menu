@@ -12,6 +12,9 @@ pub enum AppError {
     /// The message is shown to the user as it is.
     #[error("{0}")]
     Invalid(String),
+    /// The page is out of date: the browser reloads it and shows the message.
+    #[error("{0}")]
+    Conflict(String),
     #[error("databáze: {0}")]
     Db(#[from] rusqlite::Error),
     #[error("vnitřní chyba: {0}")]
@@ -21,6 +24,10 @@ pub enum AppError {
 impl AppError {
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid(message.into())
+    }
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::Conflict(message.into())
     }
 }
 
@@ -32,6 +39,7 @@ impl IntoResponse for AppError {
                 "Tohle už v aplikaci není.".to_owned(),
             ),
             Self::Invalid(message) => (StatusCode::UNPROCESSABLE_ENTITY, message.clone()),
+            Self::Conflict(message) => (StatusCode::CONFLICT, message.clone()),
             Self::Db(_) | Self::Internal(_) => {
                 tracing::error!(error = %self, "request failed");
                 (

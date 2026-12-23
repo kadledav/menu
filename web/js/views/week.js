@@ -21,7 +21,7 @@ export async function week({ today, monday: current, meal_count: count }, asked)
   const monday = asked ?? current;
   const list = h('ol', { class: 'week' });
   const save = (day, change) => put(`/day/${day.date}`, {
-    who: day.who, meal_id: day.meal?.id ?? null, locked: day.locked, ...change,
+    who: day.who, meal_id: day.meal?.id ?? null, locked: day.locked, revision: day.revision, ...change,
   });
   const reload = async () => draw(await get(`/week/${monday}`));
   let days = await get(`/week/${monday}`);
@@ -99,7 +99,7 @@ export async function week({ today, monday: current, meal_count: count }, asked)
 
   const planWeek = async () => {
     await sheet('Naplánovat týden', (close) => {
-      const asked = open().map((day) => ({ date: day.date, who: day.who }));
+      const asked = open().map((day) => ({ date: day.date, who: day.who, revision: day.revision }));
       let limit = '60';
       const home = h('input', { type: 'checkbox' });
       const submit = async (event) => {

@@ -42,9 +42,33 @@ pub fn stems(name: &str) -> Vec<String> {
         .collect()
 }
 
+/// As many whole words from the start as fit in `limit` characters.
+pub fn whole_words(text: &str, limit: usize) -> String {
+    let mut out = String::new();
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        used += word.chars().count() + usize::from(used > 0);
+        if used > limit {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_words_never_cut_a_word() {
+        assert_eq!(whole_words("červená  řepa vařená", 12), "červená řepa");
+        assert_eq!(whole_words("červená řepa vařená", 11), "červená");
+        assert_eq!(whole_words("červená", 3), "");
+    }
 
     #[test]
     fn folds_case_diacritics_and_spaces() {

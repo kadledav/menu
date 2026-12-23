@@ -1,4 +1,4 @@
-import { get, post, put } from '../api.js';
+import { Conflict, get, post, put } from '../api.js';
 import { h, notice } from '../dom.js';
 import { weekHeader } from './week.js';
 
@@ -9,30 +9,42 @@ export async function shopping({ monday: current }, asked) {
   // Ticks are saved one after another, so the last tap is the one that stays.
   let saving = Promise.resolve();
   const save = (item) => {
-    const change = { key: item.key, bought: item.bought };
+    const change = { key: item.key, bought: item.bought, need: item.need };
     saving = saving.catch(() => {}).then(() => put(path, change));
     return saving;
   };
 
-  const row = (item, update) => h('li', {},
-    h('label', { class: 'check' },
-      h('input', {
-        type: 'checkbox', checked: item.bought,
-        onchange: async ({ target }) => {
-          item.bought = target.checked;
+  const row = (item, update) => {
+    // What the server knows; the box shows it again when a tap fails.
+    let saved = item.bought;
+    let taps = 0;
+    const tick = async ({ target }) => {
+      const tap = ++taps;
+      const wanted = target.checked;
+      item.bought = wanted;
+      update();
+      try {
+        await save(item);
+        saved = wanted;
+      } catch (error) {
+        if (!(error instanceof Conflict)) throw error;
+        await saving.catch(() => {});
+        draw(await get(path));
+        notice(error.message);
+      } finally {
+        // The box must not claim what was not saved; a later tap decides itself.
+        if (tap === taps) {
+          item.bought = target.checked = saved;
           update();
-          try {
-            await save(item);
-          } catch (error) {
-            // Not saved: the box must not claim otherwise.
-            item.bought = target.checked = !target.checked;
-            update();
-            throw error;
-          }
-        },
-      }),
-      h('span', {}, item.name, h('small', {}, item.meals.join(', '))),
-      h('span', { class: 'quantity' }, item.quantity ?? '')));
+        }
+      }
+    };
+    return h('li', {},
+      h('label', { class: 'check' },
+        h('input', { type: 'checkbox', checked: item.bought, onchange: tick }),
+        h('span', {}, item.name, h('small', {}, item.meals.join(', ') || 'koupeno dřív')),
+        h('span', { class: 'quantity' }, item.quantity ?? '')));
+  };
 
   const draw = (items) => {
     const needed = items.filter((item) => !item.at_home);
@@ -40,8 +52,11 @@ export async function shopping({ monday: current }, asked) {
     const stock = h('button', {
       onclick: async () => {
         await saving.catch(() => {});
-        draw(await post(`${path}/stock`));
-        notice('Koupené suroviny jsou teď v seznamu Doma.');
+        const rest = await post(`${path}/stock`);
+        draw(rest);
+        notice(rest.some((item) => item.bought)
+          ? 'Přesunuto. Co zůstalo zaškrtnuté, se do seznamu Doma zapsat nedá.'
+          : 'Koupené suroviny jsou teď v seznamu Doma.');
       },
     }, 'Koupené přesunout do Doma');
     const update = () => { stock.hidden = !needed.some((item) => item.bought); };

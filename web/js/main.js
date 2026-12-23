@@ -1,7 +1,7 @@
 // Routes, the tab bar and what happens when a screen fails to load.
 
-import { ApiError, LoginNeeded, get } from './api.js';
-import { closeSheets, h, icon, notice } from './dom.js';
+import { ApiError, Conflict, LoginNeeded, get } from './api.js';
+import { closeSheets, h, hasUnsavedInput, icon, notice } from './dom.js';
 import { login } from './views/login.js';
 import { mealForm, meals, namesForm } from './views/meals.js';
 import { pantry } from './views/pantry.js';
@@ -37,21 +37,27 @@ const ROUTES = [
 const screen = document.getElementById('screen');
 const tabs = document.getElementById('tabs');
 let latest = 0;
+/** The day the screen was drawn for. */
+let shownDay = null;
 
-async function show() {
+/** Draws the screen of the address; `gently` leaves it when something is being typed. */
+async function show({ gently = false } = {}) {
   const turn = ++latest;
   const address = location.hash.replace(/^#\/?/, '');
   const route = ROUTES.find(([pattern]) => pattern.test(address)) ?? ROUTES[0];
   const [pattern, tab, view] = route;
   let content;
+  let day = null;
   try {
     const start = await get('/start');
+    day = start.today;
     content = await view(start, ...(address.match(pattern) ?? []).slice(1));
   } catch (error) {
     content = failed(error);
   }
   // Another screen was opened meanwhile.
-  if (turn !== latest) return;
+  if (turn !== latest || (gently && hasUnsavedInput())) return;
+  shownDay = day;
   closeSheets();
   tabs.hidden = content.classList.contains('login');
   for (const link of tabs.children) {
@@ -77,8 +83,19 @@ addEventListener('unhandledrejection', (event) => {
   if (!(event.reason instanceof ApiError)) return;
   event.preventDefault();
   if (event.reason instanceof LoginNeeded) show();
+  else if (event.reason instanceof Conflict) show().then(() => notice(event.reason.message));
   else notice(event.reason.message);
 });
+
+/** A page left open over midnight still offers yesterday's dinner. */
+async function checkDay() {
+  if (document.hidden || !shownDay) return;
+  // A phone that just woke up may not be online yet; `online` tries again.
+  const start = await get('/start').catch(() => null);
+  if (start && start.today !== shownDay) await show({ gently: true });
+}
+document.addEventListener('visibilitychange', checkDay);
+addEventListener('online', checkDay);
 
 tabs.append(...TABS.map(([address, label, image]) =>
   h('a', { href: `#/${address}`, 'data-tab': address }, icon(image), h('span', {}, label))));

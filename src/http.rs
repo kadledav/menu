@@ -17,14 +17,16 @@ use serde_json::{Value, json};
 use crate::auth::{Auth, SESSION_SECONDS};
 use crate::config::Config;
 use crate::error::AppError;
-use crate::planner::{self, DayView, FillRequest, SuggestRequest, monday_of};
+use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest, monday_of};
 use crate::recipe::{Recipe, recipe};
 use crate::shopping;
-use crate::store::{MealData, PantryItem, PlanDay, Settings, Store, Who};
+use crate::store::{Amounts, MealData, PantryItem, Settings, Store, Who};
 use crate::{assets, text};
 
 const COOKIE: &str = "menu_session";
 const MAX_BODY_BYTES: usize = 256 * 1024;
+/// The only body read from somebody who is not logged in.
+const MAX_LOGIN_BYTES: usize = 4 * 1024;
 
 struct App {
     /// Queries take well under a millisecond, so handlers run them directly
@@ -76,6 +78,7 @@ pub fn router(config: Config, store: Store) -> Router {
         time_zone: config.time_zone,
         public_host: config.public_host,
     });
+    let login = post(login).layer(DefaultBodyLimit::max(MAX_LOGIN_BYTES));
     let private = Router::new()
         .route("/start", get(start))
         .route("/logout", post(logout))
@@ -95,7 +98,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/shopping/{monday}/stock", post(stock_bought))
         .route_layer(from_fn_with_state(app.clone(), require_login));
     Router::new()
-        .nest("/api", private.route("/login", post(login)))
+        .nest("/api", private.route("/login", login))
         .fallback(get(assets::serve))
         .layer(from_fn_with_state(app.clone(), check_request))
         // Outside the host check: the container asks for it by address.
@@ -248,7 +251,8 @@ async fn show_meal(
 }
 
 async fn add_meal(State(app): Shared, Json(data): Json<MealData>) -> Answer<Value> {
-    Ok(Json(json!({ "id": app.store()?.add_meal(&data)? })))
+    let id = app.store()?.atomically(|store| store.add_meal(&data))?;
+    Ok(Json(json!({ "id": id })))
 }
 
 #[derive(Deserialize)]
@@ -286,12 +290,21 @@ async fn add_names(State(app): Shared, Json(form): Json<Names>) -> Answer<Value>
     Ok(Json(json!({ "added": added, "skipped": skipped })))
 }
 
+#[derive(Deserialize)]
+struct MealChange {
+    /// The revision of the meal the change was made from.
+    revision: i64,
+    #[serde(flatten)]
+    data: MealData,
+}
+
 async fn change_meal(
     State(app): Shared,
     Path(id): Path<i64>,
-    Json(data): Json<MealData>,
+    Json(change): Json<MealChange>,
 ) -> Result<StatusCode, AppError> {
-    app.store()?.change_meal(id, &data)?;
+    app.store()?
+        .atomically(|store| store.change_meal(id, change.revision, &change.data))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -320,40 +333,23 @@ async fn fill_week(
 ) -> Answer<Vec<DayView>> {
     let today = app.today();
     let monday = monday_of(monday);
-    if request.days.iter().any(|day| monday_of(day.date) != monday) {
-        return Err(AppError::invalid("Dny nepatří do tohoto týdne."));
-    }
     let days = app.store()?.atomically(|store| {
-        planner::fill(store, &request, today, random)?;
+        planner::fill(store, monday, &request, today, random)?;
         planner::week(store, monday)
     })?;
     Ok(Json(days))
 }
 
-#[derive(Deserialize)]
-struct Day {
-    who: Who,
-    meal_id: Option<i64>,
-    locked: bool,
-}
-
 async fn set_day(
     State(app): Shared,
     Path(date): Path<Date>,
-    Json(day): Json<Day>,
-) -> Result<StatusCode, AppError> {
-    let store = app.store()?;
-    let meal_id = day.meal_id.filter(|_| day.who != Who::Nobody);
-    if let Some(id) = meal_id {
-        store.meal(id)?;
-    }
-    store.set_day(&PlanDay {
-        date,
-        who: day.who,
-        meal_id,
-        locked: day.locked,
-    })?;
-    Ok(StatusCode::NO_CONTENT)
+    Json(change): Json<DayChange>,
+) -> Answer<DayView> {
+    let today = app.today();
+    let day = app
+        .store()?
+        .atomically(|store| planner::change_day(store, date, &change, today))?;
+    Ok(Json(day))
 }
 
 // ── food at home ───────────────────────────────────────────────────────────
@@ -377,6 +373,7 @@ async fn add_to_pantry(State(app): Shared, Json(food): Json<Food>) -> Answer<Vec
         {
             store.add_to_pantry(name)?;
         }
+        shopping::forget_stocked(store)?;
         store.pantry()
     })?;
     Ok(Json(items))
@@ -408,6 +405,9 @@ async fn shopping_list(
 struct Bought {
     key: String,
     bought: bool,
+    /// With a tick: the need of the item as the page showed it.
+    #[serde(default)]
+    need: Amounts,
 }
 
 async fn set_bought(
@@ -415,8 +415,15 @@ async fn set_bought(
     Path(monday): Path<Date>,
     Json(item): Json<Bought>,
 ) -> Result<StatusCode, AppError> {
-    app.store()?
-        .set_bought(monday_of(monday), &item.key, item.bought)?;
+    let today = app.today();
+    let monday = monday_of(monday);
+    app.store()?.atomically(|store| {
+        if item.bought {
+            shopping::tick(store, monday, today, &item.key, &item.need)
+        } else {
+            store.remove_tick(monday, &item.key)
+        }
+    })?;
     Ok(StatusCode::NO_CONTENT)
 }
 

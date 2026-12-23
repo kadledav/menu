@@ -14,7 +14,7 @@ const QUESTIONS = [
 const CHIPS = { time: { '': 'Na čase nezáleží' }, home: { yes: 'Z toho, co je doma', no: 'Klidně dokoupit' } };
 
 export async function tonight({ today, monday, meal_count: count }) {
-  const day = (await get(`/week/${monday}`)).find((item) => item.date === today);
+  let day = (await get(`/week/${monday}`)).find((item) => item.date === today);
   const body = h('div', { class: 'tonight' });
   const answers = {};
   let refused = [];
@@ -33,7 +33,9 @@ export async function tonight({ today, monday, meal_count: count }) {
     h('div', { class: 'plate' }, h('h1', {}, 'Dnes se nevaří'), h('p', { class: 'meta' }, 'Dnes má kuchyň volno.')),
     h('button', { onclick: restart }, 'Přece jen něco vybrat'));
 
-  const save = (who, meal) => put(`/day/${today}`, { who, meal_id: meal, locked: true });
+  const save = async (who, meal) => {
+    day = await put(`/day/${today}`, { who, meal_id: meal, locked: true, revision: day.revision });
+  };
 
   const answer = async (key, value) => {
     answers[key] = value;

@@ -6,3 +6,5 @@
 *.sqlite*
 .env
 /.claude/
+# Private photos a list of meals is made from
+/source-photos/

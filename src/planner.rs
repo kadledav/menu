@@ -25,6 +25,8 @@ pub struct DayView {
     pub who: Who,
     pub locked: bool,
     pub meal: Option<MealBrief>,
+    /// To be sent back with a change of the day.
+    pub revision: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,33 +60,91 @@ pub struct FillRequest {
 pub struct FillDay {
     pub date: Date,
     pub who: Who,
+    /// The revision of the day the request was made from.
+    pub revision: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DayChange {
+    pub who: Who,
+    pub meal_id: Option<i64>,
+    pub locked: bool,
+    /// The revision of the day the change was made from.
+    pub revision: i64,
 }
 
 pub fn monday_of(date: Date) -> Date {
     date.saturating_sub(i64::from(date.weekday().to_monday_zero_offset()).days())
 }
 
-/// The seven days from `monday`. A day not planned yet expects the same
-/// people as the same day a week earlier.
+/// The seven days from `monday`.
 pub fn week(store: &Store, monday: Date) -> Result<Vec<DayView>, AppError> {
     let plan = store.plan()?;
-    let find = |date: Date| plan.iter().find(|day| day.date == date);
     (0..7)
-        .map(|offset| {
-            let date = monday.saturating_add(offset.days());
-            let day = find(date);
-            let usual = || find(date.saturating_sub(7.days())).map_or(Who::Two, |day| day.who);
-            Ok(DayView {
-                date,
-                who: day.map_or_else(usual, |day| day.who),
-                locked: day.is_some_and(|day| day.locked),
-                meal: match day.and_then(|day| day.meal_id) {
-                    Some(id) => Some(brief(&store.meal(id)?)),
-                    None => None,
-                },
-            })
-        })
+        .map(|offset| view(store, &plan, monday.saturating_add(offset.days())))
         .collect()
+}
+
+/// A day not planned yet expects the same people as the same day a week
+/// earlier.
+fn view(store: &Store, plan: &[PlanDay], date: Date) -> Result<DayView, AppError> {
+    let day = find(plan, date);
+    let usual = || find(plan, date.saturating_sub(7.days())).map_or(Who::Two, |day| day.who);
+    Ok(DayView {
+        date,
+        who: day.map_or_else(usual, |day| day.who),
+        locked: day.is_some_and(|day| day.locked),
+        meal: match day.and_then(|day| day.meal_id) {
+            Some(id) => Some(brief(&store.meal(id)?)),
+            None => None,
+        },
+        revision: revision(day),
+    })
+}
+
+fn find(plan: &[PlanDay], date: Date) -> Option<&PlanDay> {
+    plan.iter().find(|day| day.date == date)
+}
+
+fn revision(day: Option<&PlanDay>) -> i64 {
+    day.map_or(0, |day| day.revision)
+}
+
+/// Sets one day as a person chose it. To be run atomically.
+pub fn change_day(
+    store: &Store,
+    date: Date,
+    change: &DayChange,
+    today: Date,
+) -> Result<DayView, AppError> {
+    refuse_past(date, today)?;
+    let meal_id = change.meal_id.filter(|_| change.who != Who::Nobody);
+    if let Some(id) = meal_id
+        && !store.offers_meal(id)?
+        && find(&store.plan()?, date).and_then(|day| day.meal_id) != Some(id)
+    {
+        return Err(AppError::conflict(
+            "Tohle jídlo už v seznamu není. Vyber jiné.",
+        ));
+    }
+    store.set_day(&PlanDay {
+        date,
+        who: change.who,
+        meal_id,
+        locked: change.locked,
+        revision: change.revision,
+    })?;
+    view(store, &store.plan()?, date)
+}
+
+/// Past days are history. Only a page left open over midnight asks for it.
+fn refuse_past(date: Date, today: Date) -> Result<(), AppError> {
+    if date < today {
+        return Err(AppError::conflict(
+            "Mezitím začal nový den a minulé dny už se nemění. Zkus to znovu.",
+        ));
+    }
+    Ok(())
 }
 
 pub fn suggest(
@@ -118,28 +178,49 @@ pub fn suggest(
     }))
 }
 
-/// Plans the given days anew. Locked and past days stay as they are.
+/// Plans the given days of the week anew; locked days stay as they are. When
+/// any of the days changed since the request was made, none is planned. To be
+/// run atomically.
 pub fn fill(
     store: &Store,
+    monday: Date,
     request: &FillRequest,
     today: Date,
     mut random: impl FnMut() -> f64,
 ) -> Result<(), AppError> {
-    let meals = store.meals()?;
-    let stocked = stocked(store)?;
+    // First of all, it bounds the work a request can cause.
+    let mut asked = HashSet::new();
+    let days = &request.days;
+    if days.len() > 7 || !days.iter().all(|day| asked.insert(day.date)) {
+        return Err(AppError::invalid("Každý den týdne může být jen jednou."));
+    }
+    if days.iter().any(|day| monday_of(day.date) != monday) {
+        return Err(AppError::invalid("Dny nepatří do tohoto týdne."));
+    }
     let mut plan = store.plan()?;
-    let is_open = |plan: &[PlanDay], date: Date| {
-        date >= today && !plan.iter().any(|day| day.date == date && day.locked)
-    };
-    let open: Vec<&FillDay> = request
-        .days
+    for day in days {
+        refuse_past(day.date, today)?;
+        if day.revision != revision(find(&plan, day.date)) {
+            return Err(AppError::conflict(
+                "Jídelníček mezitím změnil někdo jiný, proto se nic nenaplánovalo. Zkus to znovu.",
+            ));
+        }
+    }
+    let open: Vec<&FillDay> = days
         .iter()
-        .filter(|day| is_open(&plan, day.date))
+        .filter(|day| !find(&plan, day.date).is_some_and(|day| day.locked))
         .collect();
     // The old picks of these days must not count as "planned nearby".
     plan.retain(|day| !open.iter().any(|open| open.date == day.date));
 
-    for FillDay { date, who } in open {
+    let meals = store.meals()?;
+    let stocked = stocked(store)?;
+    for FillDay {
+        date,
+        who,
+        revision,
+    } in open
+    {
         let weekend = matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday);
         let wish = Wish {
             for_kids: *who == Who::Family,
@@ -161,6 +242,7 @@ pub fn fill(
             who: *who,
             meal_id,
             locked: false,
+            revision: *revision,
         };
         store.set_day(&day)?;
         plan.push(day);
@@ -216,5 +298,49 @@ fn brief(meal: &Meal) -> MealBrief {
         id: meal.id,
         name: meal.data.name.clone(),
         minutes: meal.data.minutes,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::MealData;
+
+    #[test]
+    fn a_removed_meal_stays_in_the_past_and_where_it_already_is() {
+        let store = Store::in_memory().expect("in-memory database");
+        let meal = MealData {
+            name: "Rizoto".to_owned(),
+            servings: 4,
+            minutes: None,
+            kids_eat: true,
+            ingredients: String::new(),
+            steps: String::new(),
+        };
+        let id = store.add_meal(&meal).expect("added");
+        let monday: Date = "2026-12-21".parse().expect("a date");
+        let change = |offset: i32, locked, revision| {
+            let change = DayChange {
+                who: Who::Two,
+                meal_id: Some(id),
+                locked,
+                revision,
+            };
+            change_day(&store, monday + offset.days(), &change, monday)
+        };
+        change(0, true, 0).expect("planned");
+        change(1, true, 0).expect("planned");
+        let tuesday = monday + 1.day();
+        store.remove_meal(id, tuesday).expect("removed");
+
+        let shown: Vec<bool> = week(&store, monday)
+            .expect("a week")
+            .iter()
+            .map(|day| day.meal.is_some())
+            .collect();
+        assert_eq!(shown, [true, false, false, false, false, false, false]);
+        assert!(change(0, false, 1).is_ok());
+        assert!(matches!(change(1, true, 2), Err(AppError::Conflict(_))));
+        assert!(matches!(change(2, true, 0), Err(AppError::Conflict(_))));
     }
 }

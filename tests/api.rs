@@ -110,6 +110,46 @@ impl Client {
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         answer.body["id"].as_i64().expect("an id")
     }
+
+    /// The day as a page shows it now.
+    async fn day(&self, date: Date) -> Value {
+        let week = self.get(&format!("/api/week/{date}")).await;
+        let days = week.as_array().expect("days");
+        days.iter()
+            .find(|day| day["date"] == json!(date))
+            .cloned()
+            .expect("the day")
+    }
+
+    /// Changes a day from what the page shows, which may be out of date.
+    async fn set_day(&self, shown: &Value, who: &str, meal: Option<i64>, locked: bool) -> Answer {
+        let path = format!("/api/day/{}", shown["date"].as_str().expect("a date"));
+        let body = json!({
+            "who": who, "meal_id": meal, "locked": locked, "revision": shown["revision"]
+        });
+        self.call("PUT", &path, body).await
+    }
+
+    async fn plan_day(&self, date: Date, who: &str, meal: i64) {
+        let shown = self.day(date).await;
+        let answer = self.set_day(&shown, who, Some(meal), true).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    }
+
+    async fn item(&self, list: &str, name: &str) -> Value {
+        let items = self.get(list).await;
+        let items = items.as_array().expect("a list");
+        items
+            .iter()
+            .find(|item| item["name"] == name)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    async fn tick(&self, list: &str, shown: &Value) -> StatusCode {
+        let body = json!({ "key": shown["key"], "bought": true, "need": shown["need"] });
+        self.call("PUT", list, body).await.status
+    }
 }
 
 fn today() -> Date {
@@ -124,7 +164,7 @@ fn next_monday() -> Date {
 
 fn week_days(monday: Date, who: &str) -> Vec<Value> {
     (0..7)
-        .map(|n| json!({ "date": monday + n.days(), "who": who }))
+        .map(|n| json!({ "date": monday + n.days(), "who": who, "revision": 0 }))
         .collect()
 }
 
@@ -214,16 +254,10 @@ async fn fills_a_week_without_repeats_and_keeps_locked_days() {
     let locked = client.add_meal("Zamčené", true, "").await;
     let monday = next_monday();
     let friday = monday + 4.days();
-    let path = format!("/api/day/{friday}");
-    client
-        .call(
-            "PUT",
-            &path,
-            json!({ "who": "two", "meal_id": locked, "locked": true }),
-        )
-        .await;
+    client.plan_day(friday, "two", locked).await;
 
     let mut days = week_days(monday, "family");
+    days[4]["revision"] = json!(1);
     days[6]["who"] = json!("nobody");
     let request = json!({ "days": days, "workday_minutes": 45, "prefer_at_home": false });
     let week = client
@@ -256,14 +290,8 @@ async fn adds_up_the_shopping_for_the_people_who_eat() {
         .await;
     let monday = next_monday();
     for (offset, who, meal) in [(0, "two", soup), (1, "family", stew)] {
-        let path = format!("/api/day/{}", monday + i64::from(offset).days());
-        client
-            .call(
-                "PUT",
-                &path,
-                json!({ "who": who, "meal_id": meal, "locked": true }),
-            )
-            .await;
+        let date = monday + i64::from(offset).days();
+        client.plan_day(date, who, meal).await;
     }
 
     let path = format!("/api/shopping/{monday}");
@@ -282,8 +310,7 @@ async fn adds_up_the_shopping_for_the_people_who_eat() {
     assert_eq!(item("mrkev")["quantity"], "200 g");
     assert_eq!(item("sůl")["at_home"], true);
 
-    let bought = json!({ "key": item("cibule")["key"], "bought": true });
-    client.call("PUT", &path, bought).await;
+    assert_eq!(client.tick(&path, &item("cibule")).await, 204);
     let after = client
         .call("POST", &format!("{path}/stock"), Value::Null)
         .await
@@ -298,29 +325,267 @@ async fn adds_up_the_shopping_for_the_people_who_eat() {
 }
 
 #[tokio::test]
-async fn removed_meal_leaves_the_future_but_not_the_past() {
+async fn a_removed_meal_leaves_the_plan_and_does_not_come_back() {
     let client = Client::logged_in().await;
     let meal = client.add_meal("Rizoto", true, "").await;
-    let (past, future) = (today() - 7.days(), today() + 7.days());
-    for date in [past, future] {
-        let body = json!({ "who": "two", "meal_id": meal, "locked": true });
-        client.call("PUT", &format!("/api/day/{date}"), body).await;
-    }
+    let (planned, other) = (today() + 7.days(), today() + 8.days());
+    client.plan_day(planned, "two", meal).await;
+    let before = client.day(planned).await;
     client
         .call("DELETE", &format!("/api/meals/{meal}"), Value::Null)
         .await;
     assert_eq!(client.get("/api/meals").await, json!([]));
-    for (date, name) in [(past, json!("Rizoto")), (future, Value::Null)] {
-        let week = client.get(&format!("/api/week/{date}")).await;
-        let days = week.as_array().expect("days");
-        let day = days
-            .iter()
-            .find(|day| day["date"] == json!(date))
-            .expect("the day");
-        assert_eq!(day["meal"]["name"], name);
+    let after = client.day(planned).await;
+    assert_eq!(after["meal"], Value::Null);
+
+    // A page from before the removal, and one that only kept the meal.
+    for shown in [&before, &after, &client.day(other).await] {
+        let answer = client.set_day(shown, "two", Some(meal), true).await;
+        assert_eq!(answer.status, StatusCode::CONFLICT);
     }
+    assert_eq!(client.day(planned).await, after);
     // The name is free again.
     client.add_meal("Rizoto", true, "").await;
+}
+
+#[tokio::test]
+async fn a_stale_page_cannot_change_a_day() {
+    let client = Client::logged_in().await;
+    let stew = client.add_meal("Guláš", true, "").await;
+    let fish = client.add_meal("Losos", true, "").await;
+    let shown = client.day(today()).await;
+    assert_eq!(shown["revision"], 0);
+
+    // Two phones answer tonight's question at once.
+    let (first, second) = tokio::join!(
+        client.set_day(&shown, "family", Some(stew), true),
+        client.set_day(&shown, "family", Some(fish), true),
+    );
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(second.status, StatusCode::CONFLICT);
+    assert!(second.body["message"].is_string());
+    let stored = client.day(today()).await;
+    assert_eq!(stored, first.body);
+    assert_eq!(stored["meal"]["id"], stew);
+
+    // Then one of them changes it, and the other only taps the lock.
+    let changed = client.set_day(&stored, "two", Some(fish), true).await;
+    let tap = client.set_day(&stored, "family", Some(stew), false).await;
+    assert_eq!(tap.status, StatusCode::CONFLICT);
+    assert_eq!(client.day(today()).await, changed.body);
+    // A revision nobody has seen is wrong too.
+    let mut future = changed.body.clone();
+    future["revision"] = json!(99);
+    let answer = client.set_day(&future, "two", Some(stew), true).await;
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn past_days_do_not_change() {
+    let client = Client::logged_in().await;
+    let meal = client.add_meal("Guláš", true, "").await;
+    let yesterday = today() - 1.day();
+    let shown = client.day(yesterday).await;
+    let answer = client.set_day(&shown, "two", Some(meal), true).await;
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    let day = json!({ "date": yesterday, "who": "two", "revision": 0 });
+    let request = json!({ "days": [day], "workday_minutes": null, "prefer_at_home": false });
+    let answer = client
+        .call("POST", &format!("/api/week/{yesterday}"), request)
+        .await;
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    assert_eq!(client.day(yesterday).await, shown);
+}
+
+#[tokio::test]
+async fn a_week_is_planned_whole_or_not_at_all() {
+    let client = Client::logged_in().await;
+    for n in 0..8 {
+        client.add_meal(&format!("Jídlo {n}"), true, "").await;
+    }
+    let monday = next_monday();
+    let path = format!("/api/week/{monday}");
+    let request = |days: Vec<Value>| json!({ "days": days, "workday_minutes": null, "prefer_at_home": false });
+    let days = week_days(monday, "two");
+
+    // Two phones plan the same week at once.
+    let (first, second) = tokio::join!(
+        client.call("POST", &path, request(days.clone())),
+        client.call("POST", &path, request(days.clone())),
+    );
+    assert_eq!(first.status, StatusCode::OK);
+    assert_eq!(second.status, StatusCode::CONFLICT);
+    assert_eq!(client.get(&path).await, first.body);
+
+    // One day changed since: the other six stay too.
+    let mut days = days;
+    for day in &mut days {
+        day["revision"] = json!(1);
+    }
+    let sunday = client.day(monday + 6.days()).await;
+    client.set_day(&sunday, "nobody", None, true).await;
+    let before = client.get(&path).await;
+    let answer = client.call("POST", &path, request(days.clone())).await;
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    assert_eq!(client.get(&path).await, before);
+
+    // Nor can a request ask for a day twice, or for more than a week.
+    for wrong in [
+        vec![days[0].clone(), days[0].clone()],
+        vec![days[0].clone(); 1000],
+        week_days(monday + 1.day(), "two"),
+    ] {
+        let answer = client.call("POST", &path, request(wrong)).await;
+        assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
+#[tokio::test]
+async fn a_recipe_changed_by_somebody_else_is_not_overwritten() {
+    let client = Client::logged_in().await;
+    let id = client.add_meal("Čočka", true, "400 g čočka").await;
+    let path = format!("/api/meals/{id}");
+    let shown = client.get(&path).await;
+    let (mut first, mut second) = (shown.clone(), shown);
+    first["steps"] = json!("Uvařit čočku.");
+    second["ingredients"] = json!("400 g čočka\n1 cibule");
+    let saved = client.call("PUT", &path, first).await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT);
+    let refused = client.call("PUT", &path, second.clone()).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    let stored = client.get(&path).await;
+    assert_eq!(stored["steps"], "Uvařit čočku.");
+    assert_eq!(stored["ingredients"], "400 g čočka");
+
+    // After a look at the newer version it can be saved.
+    second["revision"] = stored["revision"].clone();
+    let saved = client.call("PUT", &path, second.clone()).await;
+    assert_eq!(saved.status, StatusCode::NO_CONTENT);
+    client.call("DELETE", &path, Value::Null).await;
+    let gone = client.call("PUT", &path, second).await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_tick_counts_while_enough_was_bought() {
+    let client = Client::logged_in().await;
+    let pancakes = client.add_meal("Palačinky", true, "300 g mouka").await;
+    let buns = client.add_meal("Buchty", true, "500 g mouka").await;
+    let monday = next_monday();
+    let list = format!("/api/shopping/{monday}");
+    client.plan_day(monday, "family", pancakes).await;
+    let shown = client.item(&list, "mouka").await;
+    assert_eq!(client.tick(&list, &shown).await, 204);
+    assert_eq!(client.item(&list, "mouka").await["bought"], true);
+
+    // Somebody plans one more dinner: 300 g is not enough for both.
+    let thursday = monday + 3.days();
+    client.plan_day(thursday, "family", buns).await;
+    let more = client.item(&list, "mouka").await;
+    assert_eq!(
+        (&more["quantity"], &more["bought"]),
+        (&json!("800 g"), &json!(false))
+    );
+    // A page that still shows 300 g cannot tick 800 g.
+    assert_eq!(client.tick(&list, &shown).await, 409);
+    assert_eq!(client.item(&list, "mouka").await["bought"], false);
+    // Without that dinner what was bought is enough again.
+    let day = client.day(thursday).await;
+    client.set_day(&day, "nobody", None, true).await;
+    assert_eq!(client.item(&list, "mouka").await["bought"], true);
+
+    // The same food in another unit: nobody can tell, so it is not bought.
+    let path = format!("/api/meals/{pancakes}");
+    let mut meal = client.get(&path).await;
+    meal["ingredients"] = json!("2 hrnky mouka");
+    client.call("PUT", &path, meal).await;
+    assert_eq!(client.item(&list, "mouka").await["bought"], false);
+}
+
+#[tokio::test]
+async fn a_late_tick_has_no_lasting_effect() {
+    let client = Client::logged_in().await;
+    let risotto = client.add_meal("Rizoto", true, "300 g rýže\nsůl").await;
+    let monday = next_monday();
+    let list = format!("/api/shopping/{monday}");
+    client.plan_day(monday, "family", risotto).await;
+    let rice = client.item(&list, "rýže").await;
+
+    // One phone buys the rice and puts it away, another ticks it only then.
+    assert_eq!(client.tick(&list, &rice).await, 204);
+    client
+        .call("POST", &format!("{list}/stock"), Value::Null)
+        .await;
+    assert_eq!(client.tick(&list, &rice).await, 409);
+
+    // The salt is ticked and also written down at home by hand.
+    let salt = client.item(&list, "sůl").await;
+    assert_eq!(client.tick(&list, &salt).await, 204);
+    client
+        .call("POST", "/api/pantry", json!({ "names": "sůl" }))
+        .await;
+
+    // Both are used up: they have to be bought again.
+    for food in client.get("/api/pantry").await.as_array().expect("foods") {
+        let path = format!("/api/pantry/{}", food["id"]);
+        client.call("DELETE", &path, Value::Null).await;
+    }
+    for name in ["rýže", "sůl"] {
+        let item = client.item(&list, name).await;
+        assert_eq!(
+            (&item["at_home"], &item["bought"]),
+            (&json!(false), &json!(false))
+        );
+    }
+
+    // And what is not on the list any more cannot be ticked.
+    let day = client.day(monday).await;
+    client.set_day(&day, "nobody", None, true).await;
+    assert_eq!(client.tick(&list, &rice).await, 409);
+    assert_eq!(client.get(&list).await, json!([]));
+}
+
+#[tokio::test]
+async fn strange_names_do_not_stop_the_move_to_the_pantry() {
+    let client = Client::logged_in().await;
+    let long = "kvalitní hovězí maso z přední části nebo ze zadní části podle toho, co zrovna mají";
+    let long = long.replace(',', " všechno a");
+    assert!(long.chars().count() > 80);
+    let endless = "a".repeat(100);
+    let ingredients = format!("1 kg {long}\n2 brambory\n???\n🍎\n{endless}");
+    let meal = client.add_meal("Dlouhé", true, &ingredients).await;
+    let monday = next_monday();
+    let list = format!("/api/shopping/{monday}");
+    client.plan_day(monday, "family", meal).await;
+    let shown = client.get(&list).await;
+    let shown = shown.as_array().expect("a list");
+    assert_eq!(shown.len(), 5);
+    for item in shown {
+        assert_eq!(client.tick(&list, item).await, 204, "{item}");
+    }
+    let answer = client
+        .call("POST", &format!("{list}/stock"), Value::Null)
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    for item in answer.body.as_array().expect("a list") {
+        let name = item["name"].as_str().expect("a name");
+        // What the pantry cannot hold stays ticked.
+        let kept = !["???", "🍎", &endless].contains(&name);
+        assert_eq!(item["at_home"], kept, "{name}");
+        assert_eq!(item["bought"], !kept, "{name}");
+    }
+    assert_eq!(
+        client.get("/api/pantry").await.as_array().map(Vec::len),
+        Some(2)
+    );
+}
+
+#[tokio::test]
+async fn a_long_login_is_refused_unread() {
+    let client = Client::new();
+    let body = json!({ "password": "a".repeat(5000) });
+    let answer = client.call("POST", "/api/login", body).await;
+    assert_eq!(answer.status, StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

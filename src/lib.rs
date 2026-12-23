@@ -9,6 +9,7 @@ mod ingredient;
 mod picker;
 mod planner;
 mod recipe;
+pub mod server;
 mod shopping;
 pub mod store;
 mod text;

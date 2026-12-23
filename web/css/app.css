@@ -115,6 +115,8 @@ textarea { resize: vertical; }
 form { display: grid; gap: 1rem; margin-top: 1rem; }
 form p { margin: 0; }
 .field { display: grid; gap: 0.35rem; align-content: end; }
+.conflict { display: grid; gap: 1rem; }
+.conflict:empty { display: none; }
 label { font-weight: 600; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 

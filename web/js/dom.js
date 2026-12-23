@@ -118,6 +118,17 @@ export function closeSheets() {
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
 }
 
+/** Is there a form or a sheet with something in it that is not saved yet? */
+export function hasUnsavedInput() {
+  return [...document.querySelectorAll('form, dialog[open]')].some((box) =>
+    [...box.querySelectorAll('input, textarea')].some((field) =>
+      field.value !== field.defaultValue || field.checked !== field.defaultChecked)
+    || [...box.querySelectorAll('select')].some((select) => {
+      const original = Math.max(0, [...select.options].findIndex((option) => option.defaultSelected));
+      return select.selectedIndex !== original;
+    }));
+}
+
 let noticeTimer = 0;
 
 /** A short message at the bottom of the screen. */
