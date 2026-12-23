@@ -60,6 +60,7 @@ export async function mealForm({ settings }, id) {
 
   const submit = async (event) => {
     event.preventDefault();
+    await picture.ready();
     const data = {
       name: name.value, servings: servings.valueAsNumber, minutes: time.value ? time.valueAsNumber : null,
       kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value,
@@ -68,15 +69,15 @@ export async function mealForm({ settings }, id) {
       ({ id: saved, revision } = saved
         ? await put(`/meals/${saved}`, { ...data, revision })
         : await post('/meals', data));
+      await picture.save(saved);
     } catch (error) {
       if (!(error instanceof Conflict)) throw error;
       const newer = await get(`/meals/${saved}`);
       revision = newer.revision;
-      redraw(conflict, newerVersion(newer, data));
+      redraw(conflict, newerVersion(newer, data, picture.newer(newer)));
       conflict.scrollIntoView({ block: 'start' });
       return;
     }
-    await picture.save(saved);
     notice('Uloženo.');
     location.replace(`#/jidla/${saved}`);
   };
@@ -98,8 +99,8 @@ export async function mealForm({ settings }, id) {
         h('a', { class: 'button', href: id ? `#/jidla/${id}` : '#/jidla' }, 'Zrušit'))));
 }
 
-/** What somebody else saved meanwhile, where it differs from `typed`. */
-function newerVersion(newer, typed) {
+/** What somebody else saved meanwhile, where it differs from `typed`; `picture` is about the photo. */
+function newerVersion(newer, typed, picture) {
   const shown = (key, value) => (key === 'kids_eat' ? (value ? 'ano' : 'ne') : String(value ?? ''));
   const fields = [
     ['name', 'Název'], ['minutes', 'Minut vaření'], ['servings', 'Recept je na porcí'],
@@ -110,7 +111,10 @@ function newerVersion(newer, typed) {
     h('p', {}, fields.length
       ? 'Tvoje úpravy zatím nejsou uložené, nahoře ale zůstaly. Níž je, v čem se liší to, co uložil někdo jiný. '
         + 'Co z toho chceš zachovat, přepiš nahoru a dej Uložit znovu.'
-      : 'Uložil to samé co ty, takže není co doplnit. Stačí dát Uložit znovu.'),
+      : picture
+        ? 'Text receptu se neliší, jen fotka.'
+        : 'Uložil to samé co ty, takže není co doplnit. Stačí dát Uložit znovu.'),
+    picture,
     ...fields.map(([key, label]) => {
       const text = shown(key, newer[key]);
       return field(`newer-${key}`, `${label} (uložil někdo jiný)`, key === 'ingredients' || key === 'steps'

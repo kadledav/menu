@@ -23,12 +23,21 @@ impl Size {
 }
 
 impl Store {
-    /// Gives a meal its photo in place of the one it has.
-    pub fn set_photo(&self, meal_id: i64, photo: &Photo<'_>) -> Result<String, AppError> {
+    /// Gives a meal its photo in place of the one it has, which must be the
+    /// one the change was made from. To be run atomically.
+    pub fn set_photo(
+        &self,
+        meal_id: i64,
+        shown: Option<&str>,
+        photo: &Photo<'_>,
+    ) -> Result<String, AppError> {
         if !self.offers_meal(meal_id)? {
             return Err(AppError::NotFound);
         }
         let version = photo.version();
+        if !self.may_change_photo(meal_id, shown, Some(&version))? {
+            return Ok(version);
+        }
         self.db.execute(
             "INSERT OR REPLACE INTO photo (meal_id, version, small, large)
              VALUES (?1, ?2, ?3, ?4)",
@@ -37,7 +46,40 @@ impl Store {
         Ok(version)
     }
 
-    pub fn remove_photo(&self, meal_id: i64) -> Result<(), AppError> {
+    /// Fails when the photo is not the one the page showed. To be run
+    /// atomically.
+    pub fn remove_photo(&self, meal_id: i64, shown: Option<&str>) -> Result<(), AppError> {
+        if self.may_change_photo(meal_id, shown, None)? {
+            self.forget_photo(meal_id)?;
+        }
+        Ok(())
+    }
+
+    /// Compares the photo with the one the page showed. Is there anything to
+    /// do? Not when somebody already did the same, perhaps this very request
+    /// whose answer got lost.
+    fn may_change_photo(
+        &self,
+        meal_id: i64,
+        shown: Option<&str>,
+        wanted: Option<&str>,
+    ) -> Result<bool, AppError> {
+        let stored = match self.photo(meal_id, Size::Small) {
+            Ok(photo) => Some(photo.version),
+            Err(AppError::NotFound) => None,
+            Err(error) => return Err(error),
+        };
+        if stored.as_deref() == wanted {
+            Ok(false)
+        } else if stored.as_deref() == shown {
+            Ok(true)
+        } else {
+            Err(AppError::conflict("Fotku mezitím změnil někdo jiný."))
+        }
+    }
+
+    /// For a meal that goes away.
+    pub(super) fn forget_photo(&self, meal_id: i64) -> Result<(), AppError> {
         self.db
             .execute("DELETE FROM photo WHERE meal_id = ?1", [meal_id])?;
         Ok(())

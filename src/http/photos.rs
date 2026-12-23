@@ -4,11 +4,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use axum::Json;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use hyper::body::{Body as HttpBody, Frame, SizeHint};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,11 +16,24 @@ use serde_json::{Value, json};
 use super::{Answer, App, Shared};
 use crate::error::AppError;
 use crate::photo::{MAX_UPLOAD, Photo, Size};
+use crate::server::Pace;
 
 /// Uploads are the largest bodies the app reads; more of them wait.
 pub const UPLOADS_AT_ONCE: usize = 2;
 /// How much of a photo is read from the database at once.
 const PART_BYTES: usize = 16 * 1024;
+
+/// The photo the page showed when it was changed: its version, or `none`.
+#[derive(Deserialize)]
+pub struct Shown {
+    shown: String,
+}
+
+impl Shown {
+    fn version(&self) -> Option<&str> {
+        Some(self.shown.as_str()).filter(|shown| *shown != "none")
+    }
+}
 
 #[derive(Deserialize)]
 pub struct Upload {
@@ -32,6 +45,8 @@ pub async fn upload(
     State(app): Shared,
     Path(meal_id): Path<i64>,
     Query(query): Query<Upload>,
+    Query(shown): Query<Shown>,
+    pace: Option<Extension<Pace>>,
     request: Request,
 ) -> Answer<Value> {
     let too_large = || AppError::invalid("Fotka je příliš velká nebo nedorazila celá.");
@@ -43,13 +58,17 @@ pub async fn upload(
         .acquire()
         .await
         .map_err(|error| AppError::Internal(error.to_string()))?;
+    // Only from now on: the wait was not the fault of this phone.
+    if let Some(Extension(pace)) = pace {
+        pace.receiving();
+    }
     let body = to_bytes(request.into_body(), MAX_UPLOAD)
         .await
         .map_err(|_| too_large())?;
     let photo = Photo::from_upload(&body, query.thumb)?;
     let version = app
         .store()?
-        .atomically(|store| store.set_photo(meal_id, &photo))?;
+        .atomically(|store| store.set_photo(meal_id, shown.version(), &photo))?;
     Ok(Json(json!({ "photo": version })))
 }
 
@@ -62,8 +81,13 @@ fn declared_length(headers: &HeaderMap) -> Option<usize> {
         .ok()
 }
 
-pub async fn remove(State(app): Shared, Path(meal_id): Path<i64>) -> Result<StatusCode, AppError> {
-    app.store()?.remove_photo(meal_id)?;
+pub async fn remove(
+    State(app): Shared,
+    Path(meal_id): Path<i64>,
+    Query(shown): Query<Shown>,
+) -> Result<StatusCode, AppError> {
+    app.store()?
+        .atomically(|store| store.remove_photo(meal_id, shown.version()))?;
     Ok(StatusCode::NO_CONTENT)
 }
 

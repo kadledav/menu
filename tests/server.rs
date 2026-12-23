@@ -26,6 +26,7 @@ fn patient() -> Limits {
         connections: 8,
         head: LONG,
         request: LONG,
+        stall: LONG,
         idle: LONG,
         shutdown: SHORT,
     }

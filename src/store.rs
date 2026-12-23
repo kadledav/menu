@@ -342,7 +342,7 @@ impl Store {
         if changed == 0 {
             return Err(AppError::NotFound);
         }
-        self.remove_photo(id)?;
+        self.forget_photo(id)?;
         self.db.execute(
             "UPDATE plan SET meal_id = NULL, locked = 0, revision = revision + 1
              WHERE meal_id = ?1 AND date >= ?2",

@@ -105,8 +105,11 @@ fn parse_line(line: &str) -> Option<Ingredient> {
             note,
         });
     }
-    // "rýže (basmati) 200 g"
-    if let Some((quantity, rest)) = trailing_quantity(line) {
+    // "rýže (basmati) 200 g", but not "brambory, krájené na 8": without a unit
+    // the number belongs to the note.
+    if line.trim_end_matches('.').ends_with(char::is_alphabetic)
+        && let Some((quantity, rest)) = trailing_quantity(line)
+    {
         return Some(named(Some(quantity), &rest));
     }
     Some(named(None, line))
@@ -220,7 +223,12 @@ fn number(text: &str) -> Option<f64> {
 
 /// The unit a word names and the factor to its base (kg → 1000 g).
 fn unit(word: &str) -> Option<(Unit, f64)> {
-    let word = fold(word.trim_end_matches('.'));
+    let word = word.trim_end_matches('.');
+    // Without the diacritics a teaspoon would be a centilitre.
+    if ["čl", "c\u{30c}l"].contains(&word.to_lowercase().as_str()) {
+        return Some((Unit::Counted(&COUNTED[1]), 1.0));
+    }
+    let word = fold(word);
     Some(match word.as_str() {
         "g" | "gramu" => (Unit::Gram, 1.0),
         "dkg" | "dag" | "deka" => (Unit::Gram, 10.0),
@@ -342,6 +350,16 @@ mod tests {
             ("½ citron", "0,5×", "citron"),
             ("5 stroužků česnek", "5 stroužků", "česnek"),
             ("- sůl", "", "sůl"),
+            ("1 ČL cukru", "1 lžička", "cukru"),
+            ("1ČL cukru", "1 lžička", "cukru"),
+            ("cukr 2 čl.", "2 lžičky", "cukr"),
+            ("cukr 2 c\u{30c}l", "2 lžičky", "cukr"),
+            ("2 cl rum", "20 ml", "rum"),
+            ("rum 4 CL", "40 ml", "rum"),
+            ("1 PL olej", "1 lžíce", "olej"),
+            ("olej 2 pl", "2 lžíce", "olej"),
+            ("1 lžička kmín", "1 lžička", "kmín"),
+            ("5 lžic olej", "5 lžic", "olej"),
         ];
         for (line, quantity, name) in cases {
             assert_eq!(show(line), (quantity.into(), name.into(), None), "{line}");
@@ -377,6 +395,8 @@ mod tests {
             ("mléko 250 ml, polotučné", "250 ml", "mléko", "polotučné"),
             ("mléko 1,5 l, čerstvé", "1,5 l", "mléko", "čerstvé"),
             ("rýže (basmati) 200 g", "200 g", "rýže", "basmati"),
+            ("vejce (velká) 3 ks.", "3×", "vejce", "velká"),
+            ("brambory, krájené na 8", "", "brambory", "krájené na 8"),
             (
                 "1,5 kg brambory, varný typ B",
                 "1,5 kg",
@@ -389,6 +409,7 @@ mod tests {
             assert_eq!(show(line), expected, "{line}");
         }
         assert_eq!(show("mléko 1,5 l"), ("1,5 l".into(), "mléko".into(), None));
+        assert_eq!(show("vejce 3"), ("3×".into(), "vejce".into(), None));
     }
 
     #[test]

@@ -676,8 +676,17 @@ fn picture(fill: u8, bytes: usize) -> Vec<u8> {
 }
 
 impl Client {
+    /// Changes the photo from what the page shows now.
     async fn put_photo(&self, meal: i64, small: &[u8], large: &[u8]) -> Answer {
-        let path = format!("/api/meals/{meal}/photo?thumb={}", small.len());
+        let path = format!("/api/meals/{meal}");
+        let shown = self.call("GET", &path, Value::Null).await.body;
+        let shown = shown["photo"].as_str().unwrap_or("none");
+        self.replace_photo(meal, shown, small, large).await
+    }
+
+    async fn replace_photo(&self, meal: i64, shown: &str, small: &[u8], large: &[u8]) -> Answer {
+        let thumb = small.len();
+        let path = format!("/api/meals/{meal}/photo?shown={shown}&thumb={thumb}");
         let request = Request::builder()
             .method("PUT")
             .uri(path)
@@ -756,12 +765,56 @@ async fn a_meal_has_one_photo_in_two_sizes() {
     let (_, headers, body) = client.picture(&format!("{path}/photo/{version}")).await;
     assert_eq!((headers[1].as_str(), body.len()), ("no-store", 500));
 
+    let shown = other.body["photo"].as_str().expect("a version");
     client
-        .call("DELETE", &format!("{path}/photo"), Value::Null)
+        .call(
+            "DELETE",
+            &format!("{path}/photo?shown={shown}"),
+            Value::Null,
+        )
         .await;
     assert_eq!(client.get(&path).await["photo"], Value::Null);
     let (status, _, _) = client.picture(&format!("{path}/photo/{version}")).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_photo_changed_by_somebody_else_is_not_overwritten() {
+    let client = Client::logged_in().await;
+    let id = client.add_meal("Buchty", true, "").await;
+    let path = format!("/api/meals/{id}");
+    let small = picture(0, 100);
+    let (first, second) = (picture(1, 1000), picture(2, 1000));
+    let version = |answer: &Answer| answer.body["photo"].as_str().map(str::to_owned);
+    let one = client.replace_photo(id, "none", &small, &first).await;
+    let one = version(&one).expect("saved");
+
+    // Another phone still shows the meal without a photo.
+    let late = client.replace_photo(id, "none", &small, &second).await;
+    assert_eq!(late.status, StatusCode::CONFLICT);
+    assert_eq!(client.get(&path).await["photo"], json!(one));
+    // The same request again, because its answer got lost, is no conflict.
+    let again = client.replace_photo(id, "none", &small, &first).await;
+    assert_eq!(version(&again).as_ref(), Some(&one));
+
+    // Once it knows the photo, it may replace it.
+    let two = client.replace_photo(id, &one, &small, &second).await;
+    let two = version(&two).expect("saved");
+    let remove = async |shown: &str| {
+        let path = format!("{path}/photo?shown={shown}");
+        client.call("DELETE", &path, Value::Null).await.status
+    };
+    assert_eq!(remove(&one).await, StatusCode::CONFLICT);
+    assert_eq!(client.get(&path).await["photo"], json!(two));
+    assert_eq!(remove(&two).await, StatusCode::NO_CONTENT);
+    assert_eq!(remove(&two).await, StatusCode::NO_CONTENT);
+    let late = client.replace_photo(id, &two, &small, &first).await;
+    assert_eq!(late.status, StatusCode::CONFLICT);
+    // A page must say what it showed.
+    let silent = client
+        .call("DELETE", &format!("{path}/photo"), Value::Null)
+        .await;
+    assert_eq!(silent.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

@@ -1,7 +1,7 @@
 //! Connections and their limits: how many, for how long, and how they end.
 //!
 //! Everything runs on one thread and no request waits for anything but its
-//! client, so an open connection that is not being served right now is only
+//! client (an upload also for the uploads before it), so an open connection that is not being served right now is only
 //! memory and a file descriptor. That makes the cap simple: when it is
 //! reached, a new connection replaces the one that has been quiet longest.
 //! Unfinished or silent connections therefore cannot keep anybody out.
@@ -37,6 +37,9 @@ pub struct Limits {
     /// From the first byte of a request until its answer is sent. An answer
     /// sent in parts has this long for each of them.
     pub request: Duration,
+    /// Without any data from a client that holds something others wait for,
+    /// see `Pace`.
+    pub stall: Duration,
     /// Between two requests. Longer than reverse proxies keep an idle
     /// connection (about 90 s), so that they never reuse a closed one.
     pub idle: Duration,
@@ -50,6 +53,7 @@ impl Default for Limits {
             connections: 64,
             head: Duration::from_secs(10),
             request: Duration::from_secs(30),
+            stall: Duration::from_secs(5),
             idle: Duration::from_secs(120),
             shutdown: Duration::from_secs(3),
         }
@@ -133,8 +137,9 @@ fn connection(
     };
     let app = TowerToHyperService::new(app);
     let activity = activity.clone();
-    let service = service_fn(move |request: Request<Incoming>| {
+    let service = service_fn(move |mut request: Request<Incoming>| {
         activity.head_complete();
+        request.extensions_mut().insert(Pace(activity.clone()));
         let answer = app.call(request);
         let activity = activity.clone();
         async move {
@@ -173,6 +178,18 @@ async fn within_limits(
     .await;
 }
 
+/// Comes with every request, for a handler that lets others wait for it.
+#[derive(Clone)]
+pub struct Pace(Arc<Activity>);
+
+impl Pace {
+    /// The body is wanted only from now on. The time of the request starts
+    /// again, and the connection ends when the body stops coming.
+    pub fn receiving(&self) {
+        self.0.receiving();
+    }
+}
+
 /// What a connection is doing, shared by its stream and its service, which
 /// report it, and by the timer and the cap, which act on it.
 struct Activity(Mutex<State>);
@@ -186,13 +203,16 @@ struct State {
     moved: Instant,
 }
 
-/// The instants are the first byte of the request.
+/// The instants are the first byte of the request, or when its time started
+/// again.
 #[derive(Clone, Copy)]
 enum Stage {
     /// For the next request, or for the first one.
     Waiting,
     Head(Instant),
     Handling(Instant),
+    /// Handling, and somebody waits for the end of the body.
+    Receiving(Instant),
     Answering(Instant),
 }
 
@@ -203,6 +223,9 @@ impl State {
             Stage::Waiting => self.moved + limits.head,
             Stage::Head(start) => start + limits.head,
             Stage::Handling(start) | Stage::Answering(start) => start + limits.request,
+            Stage::Receiving(start) => {
+                (start + limits.request).min(self.moved.max(start) + limits.stall)
+            }
         }
     }
 }
@@ -241,9 +264,16 @@ impl Activity {
         });
     }
 
+    fn receiving(&self) {
+        let mut state = self.lock();
+        if let Stage::Handling(_) = state.stage {
+            state.stage = Stage::Receiving(Instant::now());
+        }
+    }
+
     fn answering(&self) {
         let mut state = self.lock();
-        if let Stage::Handling(start) = state.stage {
+        if let Stage::Handling(start) | Stage::Receiving(start) = state.stage {
             state.stage = Stage::Answering(start);
         }
     }

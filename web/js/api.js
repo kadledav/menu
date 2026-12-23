@@ -32,6 +32,10 @@ export const get = (path) => call('GET', path);
 export const post = (path, body) => call('POST', path, body);
 export const put = (path, body) => call('PUT', path, body);
 export const remove = (path) => call('DELETE', path);
-/** One request for both pictures: the small one first, its length in the address. */
-export const putPhoto = (meal, { small, large }) =>
-  call('PUT', `/meals/${meal}/photo?thumb=${small.size}`, new Blob([small, large]));
+/**
+ * One request for both pictures: the small one first, its length in the address.
+ * `shown` is the version the change was made from, if there was a photo.
+ */
+export const putPhoto = (meal, shown, { small, large }) =>
+  call('PUT', `/meals/${meal}/photo?shown=${shown ?? 'none'}&thumb=${small.size}`, new Blob([small, large]));
+export const removePhoto = (meal, shown) => call('DELETE', `/meals/${meal}/photo?shown=${shown ?? 'none'}`);

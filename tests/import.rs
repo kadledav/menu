@@ -144,6 +144,45 @@ async fn imports_once_and_updates_only_when_asked() {
 }
 
 #[tokio::test]
+async fn a_name_does_not_stand_for_another_slug() {
+    for options in [&[][..], &["--update"]] {
+        let folder = Folder::new(&format!("import-names-{}", options.len()));
+        let server = start(&folder).await;
+        folder.write_meals(&json!([meal("gulas", "Segedín", None)]));
+        assert!(import(&folder.0, &server, &[]).await.0);
+        let id = stored(&folder)[0].id;
+
+        folder.write_photo("segedin.jpg", 5000);
+        folder.write_meals(&json!([
+            meal("segedin", "Segedín", Some("segedin.jpg")),
+            meal("gulas", "Guláš", None),
+        ]));
+        for run in 0..2 {
+            let (ok, said) = import(&folder.0, &server, options).await;
+            let meals = stored(&folder);
+            let gulas = meals.iter().find(|meal| meal.id == id).expect("kept");
+            assert_eq!(gulas.slug.as_deref(), Some("gulas"));
+            assert_eq!(gulas.photo, None, "the photo is of another meal");
+            if options.is_empty() {
+                // The stored meal keeps its name, so nobody else can have it.
+                assert!(!ok && said.contains("1 skipped"), "{said}");
+                assert!(said.contains("Jídlo „Segedín“ už v seznamu je."), "{said}");
+                assert_eq!(meals.len(), 1);
+            } else {
+                let done = ["1 added, 1 updated", "2 updated"][run];
+                assert!(ok && said.contains(done), "{said}");
+                assert_eq!(gulas.data.name, "Guláš");
+                assert!(meals.iter().any(|meal| {
+                    meal.slug.as_deref() == Some("segedin")
+                        && meal.data.name == "Segedín"
+                        && meal.photo.is_some()
+                }));
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn leaves_no_meal_half_done() {
     let folder = Folder::new("import-failures");
     let server = start(&folder).await;
@@ -151,6 +190,19 @@ async fn leaves_no_meal_half_done() {
     folder.write_photo("ok.jpg", 5000);
     folder.write("photos/text.jpg", b"no picture");
     folder.write("thumbs/text.jpg", b"no picture");
+    folder.write_photo("velka.jpg", 600 * 1024 + 1);
+    folder.write_photo("nahled.jpg", 41 * 1024);
+    std::fs::copy(
+        folder.0.join("photos/nahled.jpg"),
+        folder.0.join("thumbs/nahled.jpg"),
+    )
+    .expect("copied");
+    let with_photo = |photo: Value| {
+        let mut meal = meal("divna", "Divná fotka", None);
+        meal["photo"] = photo.clone();
+        meal["thumb"] = photo;
+        meal
+    };
     for wrong in [
         meal("text", "Text místo fotky", Some("text.jpg")),
         meal("chybi", "Chybějící fotka", Some("chybi.jpg")),
@@ -158,27 +210,35 @@ async fn leaves_no_meal_half_done() {
         meal("Špatný klíč", "Klíč", None),
         meal("ok", "Stejný klíč", None),
         meal("jiny", "dobre  jidlo", None),
+        meal("velka", "Velká fotka", Some("velka.jpg")),
+        meal("nahled", "Velký náhled", Some("nahled.jpg")),
+        with_photo(json!(5)),
+        with_photo(json!(["ok.jpg"])),
+        with_photo(json!("ok\u{0}.jpg")),
         json!({ "name": "Bez porcí", "kids_eat": true }),
         json!("text"),
     ] {
         folder.write_meals(&json!([meal("ok", "Dobré jídlo", Some("ok.jpg")), wrong]));
         let (ok, said) = import(&folder.0, &server, &[]).await;
         assert!(!ok && said.contains("nothing was sent"), "{said}");
+        assert!(!said.contains("Traceback"), "{said}");
+    }
+    for address in ["http://127.0.0.1:port", "http://[", "menu.example.com"] {
+        let (ok, said) = import(&folder.0, address, &[]).await;
+        assert!(!ok && !said.contains("Traceback"), "{said}");
     }
     assert!(stored(&folder).is_empty());
 
-    // The server refuses one photo and one meal: the others get through.
-    folder.write_photo("velka.jpg", 700_000);
+    // The server refuses one meal: the others get through.
     let mut too_many = meal("porce", "Moc porcí", None);
     too_many["servings"] = json!(500);
     folder.write_meals(&json!([
-        meal("velka", "Velká fotka", Some("velka.jpg")),
         too_many,
         meal("ok", "Dobré jídlo", Some("ok.jpg")),
     ]));
     let (ok, said) = import(&folder.0, &server, &[]).await;
     assert!(
-        !ok && said.contains("1 added") && said.contains("2 failed"),
+        !ok && said.contains("1 added") && said.contains("1 failed"),
         "{said}"
     );
     let names: Vec<String> = stored(&folder).into_iter().map(|m| m.data.name).collect();

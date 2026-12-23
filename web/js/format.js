@@ -36,6 +36,7 @@ export function lastEaten(days) {
 }
 
 /** A name as shown: a one-letter word does not end a line. Not for data. */
-export const tied = (name) => name.replace(/(?<=^|[\s(„])([aikosuvz]) +/gi, '$1\u00a0');
+export const tied = (name) => name.replace(/(^|[\s(„])((?:[aikosuvz] +)+)/gi,
+  (_, before, words) => before + words.replace(/ +/g, '\u00a0'));
 
 export const minutes = (value) => value && `${value}\u00a0min`;

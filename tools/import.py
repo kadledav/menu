@@ -41,8 +41,8 @@ from them first. One way to make a thumbnail (ImageMagick):
 
     magick photos/a.jpg -auto-orient -strip -resize 240x240 -quality 75 thumbs/a.jpg
 
-It is safe to run again. A meal is known by its slug or else by its name; a
-known one is left alone, it only gets a photo when it has none. With --update
+It is safe to run again. A meal is known by its slug or else, when it or the
+stored one has no slug, by its name; a known one is left alone, it only gets a photo when it has none. With --update
 it is overwritten with what recipes.json says, its photo too. A meal that was
 removed in the app is added again.
 
@@ -65,6 +65,9 @@ import unicodedata
 import urllib.parse
 
 JPEG = b"\xff\xd8\xff"
+# The most the server takes.
+PHOTO_KB = 600
+THUMB_KB = 40
 TIMEOUT_SECONDS = 30
 
 
@@ -83,15 +86,21 @@ def lines(value, field):
     raise Refused(f"{field} must be a text or an array of texts")
 
 
-def picture(folder, name):
+def picture(folder, name, most_kb):
     """The content of a JPEG in `folder`."""
+    if not isinstance(name, str):
+        raise Refused(f"the file name in {folder.name}/ must be a text")
     path = folder / name
-    if not path.resolve().is_relative_to(folder.resolve()):
-        raise Refused(f"{name} is outside {folder.name}/")
     try:
+        if not path.resolve().is_relative_to(folder.resolve()):
+            raise Refused(f"{name} is outside {folder.name}/")
         content = path.read_bytes()
     except OSError as error:
         raise Refused(f"{folder.name}/{name}: {error.strerror}") from None
+    except ValueError as error:
+        raise Refused(f"{folder.name}/{name!r}: {error}") from None
+    if len(content) > most_kb * 1024:
+        raise Refused(f"{folder.name}/{name} is larger than {most_kb} kB")
     if not content.startswith(JPEG):
         raise Refused(f"{folder.name}/{name} is not a JPEG")
     return content
@@ -108,7 +117,9 @@ class Meal:
                 raise Refused(f"{field} is missing or of a wrong type")
         self.name = raw["name"]
         self.slug = raw.get("slug")
-        if self.slug is not None and not re.fullmatch(r"[a-z0-9-]{1,100}", str(self.slug)):
+        if self.slug is not None and not (
+            isinstance(self.slug, str) and re.fullmatch(r"[a-z0-9-]{1,100}", self.slug)
+        ):
             raise Refused(f"slug {self.slug!r} may only have a-z, 0-9 and '-'")
         minutes = raw.get("minutes")
         if minutes is not None and type(minutes) is not int:
@@ -136,7 +147,7 @@ class Meal:
     def upload(self):
         """The thumbnail and the photo. Not kept: there may be hundreds."""
         thumbs, thumb, photos, photo = self.pictures
-        return picture(thumbs, thumb), picture(photos, photo)
+        return picture(thumbs, thumb, THUMB_KB), picture(photos, photo, PHOTO_KB)
 
 
 def fold(name):
@@ -177,12 +188,16 @@ class Server:
     """The API of the app, over one connection."""
 
     def __init__(self, address):
-        url = urllib.parse.urlsplit(address)
         kinds = {"http": http.client.HTTPConnection, "https": http.client.HTTPSConnection}
-        if url.scheme not in kinds or not url.hostname:
+        try:
+            url = urllib.parse.urlsplit(address)
+            kind, host, port = kinds[url.scheme], url.hostname, url.port
+        except (KeyError, ValueError):
+            host = None
+        if not host:
             raise Refused(f"{address} is not an address like https://menu.example.com")
         self.base = url.path.rstrip("/")
-        self.connection = kinds[url.scheme](url.hostname, url.port, timeout=TIMEOUT_SECONDS)
+        self.connection = kind(host, port, timeout=TIMEOUT_SECONDS)
         self.cookie = ""
 
     def call(self, method, path, body=None):
@@ -208,9 +223,11 @@ class Server:
             self.cookie = cookie.split(";")[0]
         return json.loads(content) if content else None
 
-    def put_photo(self, meal_id, meal):
+    def put_photo(self, meal_id, meal, shown=None):
+        """Replaces the photo of version `shown`; fails if it is not there now."""
         thumb, photo = meal.upload()
-        self.call("PUT", f"/meals/{meal_id}/photo?thumb={len(thumb)}", thumb + photo)
+        path = f"/meals/{meal_id}/photo?shown={shown or 'none'}&thumb={len(thumb)}"
+        self.call("PUT", path, thumb + photo)
 
 
 def send(server, meal, known, update):
@@ -232,7 +249,10 @@ def send(server, meal, known, update):
     if update:
         server.call("PUT", f"/meals/{known['id']}", meal.data | {"revision": known["revision"]})
         if meal.pictures:
-            server.put_photo(known["id"], meal)
+            try:
+                server.put_photo(known["id"], meal, known["photo"])
+            except Refused as problem:
+                raise Refused(f"updated, but not its photo: {problem}") from None
         return "updated"
     if meal.pictures and not known["photo"]:
         server.put_photo(known["id"], meal)
@@ -247,12 +267,19 @@ def run(arguments):
     server.call("POST", "/login", {"password": password})
     stored = server.call("GET", "/meals")
     by_slug = {meal["slug"]: meal for meal in stored if meal["slug"]}
-    by_name = {fold(meal["name"]): meal for meal in stored}
+    # A meal that recipes.json knows by its slug is not somebody else's namesake.
+    slugs = {meal.slug for meal in meals if meal.slug}
+    by_name = {fold(meal["name"]): meal for meal in stored if meal["slug"] not in slugs}
+    # Known slugs first: an update may give up a name that another meal takes.
+    meals.sort(key=lambda meal: meal.slug not in by_slug)
 
     counts = dict.fromkeys(("added", "updated", "given a photo", "skipped"), 0)
     problems = []
     for meal in meals:
         known = by_slug.get(meal.slug) or by_name.get(fold(meal.name))
+        if known and known["slug"] and meal.slug and known["slug"] != meal.slug:
+            # Another meal of the same name; the server will say so.
+            known = None
         try:
             counts[send(server, meal, known, arguments.update)] += 1
         except Refused as problem:
