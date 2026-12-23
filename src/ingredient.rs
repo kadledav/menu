@@ -99,6 +99,15 @@ pub fn parse_lines(text: &str) -> Vec<Ingredient> {
     text.lines().filter_map(parse_line).collect()
 }
 
+/// The foods a recipe needs, without water from the tap.
+pub fn needed_foods(text: &str) -> Vec<Food> {
+    parse_lines(text)
+        .iter()
+        .filter(|ingredient| ingredient.is_needed())
+        .filter_map(Ingredient::food)
+        .collect()
+}
+
 fn parse_line(line: &str) -> Option<Ingredient> {
     let line = line.trim().trim_start_matches(['-', '•', '*', '–']).trim();
     if line.is_empty() {

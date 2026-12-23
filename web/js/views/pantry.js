@@ -13,21 +13,36 @@ export async function pantry() {
     h('p', { class: 'meta' }, 'Bylo koupené na večeři, která už byla.'),
     goneList);
 
-  /** Runs a change of one food. What is being typed survives a conflict. */
-  const alter = (work) => keep(async () => {
+  // What the page shows.
+  let shown = [];
+  // Changes are saved one after another, so the last tap is the one that stays.
+  let earlier = Promise.resolve();
+  const inTurn = (work) => keep(() => {
+    const change = earlier.then(work);
+    earlier = change.catch(() => {});
+    return change;
+  });
+
+  /**
+   * Runs a change of one food as it is after the changes before this one.
+   * What is being typed survives a conflict.
+   */
+  const alter = ({ id }, work) => inTurn(async () => {
+    const item = shown.find((food) => food.id === id);
+    if (!item) return;
     try {
-      await work();
+      await work(item);
     } catch (error) {
       if (!(error instanceof Conflict)) throw error;
       draw(await get('/pantry'));
       notice(error.message);
     }
   });
-  const set = (item, change) => alter(async () => draw(
-    await put(`/pantry/${item.id}`, { revision: item.revision, ...change })));
-  const removal = (item) => h('button', {
-    class: 'icon-button', 'data-focus': `remove-${item.id}`, 'aria-label': `${item.name} došlo`,
-    onclick: () => alter(async () => {
+  const set = (food, change) => alter(food, async (item) => draw(
+    await put(`/pantry/${item.id}`, { revision: item.revision, ...change(item) })));
+  const removal = (food) => h('button', {
+    class: 'icon-button', 'data-focus': `remove-${food.id}`, 'aria-label': `${food.name} došlo`,
+    onclick: () => alter(food, async (item) => {
       await remove(`/pantry/${item.id}?revision=${item.revision}`);
       draw(await get('/pantry'));
     }),
@@ -36,7 +51,7 @@ export async function pantry() {
   const drawStock = keptRows((item) => item.id, (item) => h('li', {},
     h('button', {
       class: 'food', 'data-focus': `food-${item.id}`, 'aria-pressed': String(item.use_up),
-      onclick: () => set(item, { use_up: !item.use_up }),
+      onclick: () => set(item, (now) => ({ use_up: !now.use_up })),
     }, h('span', {}, item.name),
     item.use_up && h('small', { class: 'use-up' }, 'spotřebovat'),
     item.until && h('small', {}, `do ${shortDay(item.until)} ${dayMonth(item.until)}`)),
@@ -45,11 +60,12 @@ export async function pantry() {
     h('span', { class: 'food' }, item.name),
     h('button', {
       class: 'chip', 'data-focus': `keep-${item.id}`, 'aria-label': `${item.name}: ještě je`,
-      onclick: () => set(item, { still_there: true }),
+      onclick: () => set(item, () => ({ still_there: true })),
     }, 'Ještě je'),
     removal(item)));
 
   const draw = (items) => {
+    shown = items;
     const here = items.filter((item) => !item.likely_gone);
     const past = items.filter((item) => item.likely_gone);
     empty.hidden = items.length > 0;
@@ -60,23 +76,20 @@ export async function pantry() {
   };
 
   const input = h('input', { id: 'food', required: true, autocomplete: 'off', enterkeyhint: 'done', placeholder: 'rýže, vejce, smetana' });
-  // Saved one after another, while the next food is being typed.
-  let earlier = Promise.resolve();
-  const add = async () => {
+  // Does not wait for the food to be saved: the form would ignore the next one.
+  const submit = () => {
     const names = input.value;
     input.value = '';
     input.focus();
-    const saving = earlier.then(() => post('/pantry', { names }));
-    earlier = saving.catch(() => {});
-    try {
-      draw(await saving);
-    } catch (error) {
-      input.value = [names, input.value].filter(Boolean).join(', ');
-      throw error;
-    }
+    inTurn(async () => {
+      try {
+        draw(await post('/pantry', { names }));
+      } catch (error) {
+        input.value = [names, input.value].filter(Boolean).join(', ');
+        throw error;
+      }
+    });
   };
-  // Does not wait for `add`: the form would ignore the next food meanwhile.
-  const submit = () => { keep(add); };
 
   const content = h('section', {},
     h('h1', {}, 'Co je doma'),

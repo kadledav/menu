@@ -7,8 +7,7 @@ use jiff::{ToSpan, Unit};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
-use crate::food::Food;
-use crate::ingredient::{Ingredient, parse_lines};
+use crate::ingredient::needed_foods;
 use crate::picker::{Candidate, Wish, choice, pick};
 use crate::stock::Stock;
 use crate::store::{Meal, PlanDay, Store, Who};
@@ -191,7 +190,7 @@ pub fn suggest(
         .min();
     let meal = store.meal(id)?;
     let uses_up = if wish.use_up {
-        stock.used_up_by(&needed(&meal), request.date)
+        stock.used_up_by(&needed_foods(&meal.data.ingredients), request.date)
     } else {
         Vec::new()
     };
@@ -205,7 +204,8 @@ pub fn suggest(
 }
 
 /// Picks a meal for those of the given days of the week that have none, or for
-/// all of them when asked to `replan`. A day when nobody cooks stays so. When
+/// all of them when asked to `replan`; one that nothing else fits keeps its
+/// meal. A day when nobody cooks stays so. When
 /// any of the days changed since the request was made, none is planned. To be
 /// run atomically.
 pub fn fill(
@@ -224,7 +224,7 @@ pub fn fill(
     if days.iter().any(|day| monday_of(day.date) != monday) {
         return Err(AppError::invalid("Dny nepatří do tohoto týdne."));
     }
-    let mut plan = store.plan()?;
+    let plan = store.plan()?;
     for day in days {
         refuse_past(day.date, today)?;
         if day.revision != revision(find(&plan, day.date)) {
@@ -242,10 +242,11 @@ pub fn fill(
         .filter(|day| find(&plan, day.date).is_none_or(is_open))
         .collect();
     // The old picks of these days must not count as "planned nearby".
-    plan.retain(|day| !open.iter().any(|open| open.date == day.date));
+    let is_kept = |day: &PlanDay| !open.iter().any(|open| open.date == day.date);
+    let (mut plan, old): (Vec<PlanDay>, Vec<PlanDay>) = plan.into_iter().partition(is_kept);
 
     let meals = store.meals()?;
-    let stock = Stock::of(store)?;
+    let stock = Stock::planned(store, &plan)?;
     let mut wishes: Vec<(&FillDay, Wish)> = open
         .into_iter()
         .map(|day| (day, wish(day, request)))
@@ -256,13 +257,16 @@ pub fn fill(
         choice(&candidates(&meals, &plan, &stock, day.date), wish)
     });
     for (day, wish) in wishes {
+        // The meals picked so far use what is at home, too.
+        let stock = Stock::planned(store, &plan)?;
         let candidates = candidates(&meals, &plan, &stock, day.date);
         let day = PlanDay {
             date: day.date,
             who: day.who,
             meal_id: match day.who {
                 Who::Nobody => None,
-                Who::Two | Who::Family => pick(&candidates, &wish, &mut random),
+                Who::Two | Who::Family => pick(&candidates, &wish, &mut random)
+                    .or_else(|| find(&old, day.date).and_then(|day| day.meal_id)),
             },
             revision: day.revision,
         };
@@ -287,7 +291,7 @@ fn candidates(meals: &[Meal], plan: &[PlanDay], stock: &Stock, date: Date) -> Ve
     meals
         .iter()
         .map(|meal| {
-            let foods = needed(meal);
+            let foods = needed_foods(&meal.data.ingredients);
             Candidate {
                 meal_id: meal.id,
                 minutes: meal.data.minutes,
@@ -302,15 +306,6 @@ fn candidates(meals: &[Meal], plan: &[PlanDay], stock: &Stock, date: Date) -> Ve
                 uses_up: stock.used_up_by(&foods, date).len(),
             }
         })
-        .collect()
-}
-
-/// The foods a meal needs, without water from the tap.
-fn needed(meal: &Meal) -> Vec<Food> {
-    parse_lines(&meal.data.ingredients)
-        .iter()
-        .filter(|ingredient| ingredient.is_needed())
-        .filter_map(Ingredient::food)
         .collect()
 }
 

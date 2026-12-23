@@ -14,10 +14,13 @@ impl Store {
     pub(super) fn migrate_from_1(&self) -> Result<(), AppError> {
         self.db.execute_batch(
             "ALTER TABLE plan DROP COLUMN locked;
+             ALTER TABLE pantry ADD COLUMN since TEXT;
+             ALTER TABLE pantry ADD COLUMN dinners INTEGER;
              ALTER TABLE pantry ADD COLUMN until TEXT;
              ALTER TABLE pantry ADD COLUMN use_up INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE pantry ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
-             ALTER TABLE bought ADD COLUMN last_dinner TEXT;",
+             ALTER TABLE bought ADD COLUMN last_dinner TEXT;
+             ALTER TABLE bought ADD COLUMN dinners INTEGER;",
         )?;
         self.rename_pantry_keys()?;
         self.rename_tick_keys()
@@ -161,12 +164,14 @@ mod tests {
         let names: Vec<&str> = foods.iter().map(|food| food.name.as_str()).collect();
         assert_eq!(names, ["mrkve", "rýže", "hladká mouka"]);
         for food in &foods {
-            assert_eq!((food.until, food.use_up, food.revision), (None, false, 1));
+            assert_eq!(
+                (food.bought_for, food.use_up, food.revision),
+                (None, false, 1)
+            );
             assert_eq!(Food::named(&food.name).as_ref(), Some(&food.food));
         }
         // An id is never used again.
-        let monday = date("2026-12-28");
-        store.add_to_pantry("okurka", monday).expect("added");
+        store.add_to_pantry("okurka", false).expect("added");
         let newest = store.pantry().expect("a pantry");
         assert_eq!(newest.iter().map(|food| food.id).max(), Some(6));
     }
@@ -190,7 +195,11 @@ mod tests {
         let tomatoes = pantry
             .iter()
             .find(|item| Some(&item.food) == Food::named("rajče").as_ref());
-        assert_eq!(tomatoes.expect("tomatoes").until, Some(date("2026-12-29")));
+        let bought_for = tomatoes.expect("tomatoes").bought_for.expect("a date");
+        assert_eq!(
+            (bought_for.dinners, bought_for.until),
+            (2, date("2026-12-29"))
+        );
     }
 
     #[test]

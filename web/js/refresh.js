@@ -27,6 +27,7 @@ export function keepFresh(element, load, draw) {
   let running = 0;
   let asked = 0;
   let drawn = 0;
+  let loggedOut = false;
 
   const refresh = async () => {
     if (!element.isConnected) {
@@ -41,10 +42,13 @@ export function keepFresh(element, load, draw) {
       fresh = await load();
     } catch (error) {
       // Without a connection the last known state stays; the next try is near.
-      if (!(error instanceof LoginNeeded)) return;
-      stop();
+      // So it is without a login, which is asked for only once: the screen
+      // stays and goes on when somebody logs in over it.
+      if (!(error instanceof LoginNeeded) || loggedOut) return;
+      loggedOut = true;
       throw error;
     }
+    loggedOut = false;
     if (before !== changes || turn < drawn || !element.isConnected) return;
     drawn = turn;
     inPlace(element, () => draw(fresh));

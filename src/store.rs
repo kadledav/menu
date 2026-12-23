@@ -89,6 +89,18 @@ pub struct Tick {
     pub since: Date,
     /// The last of those dinners; not known for ticks from version 0.1.
     pub last_dinner: Option<Date>,
+    /// How many they were; not known for ticks from version 0.1.
+    pub dinners: Option<u32>,
+}
+
+/// The dinners a food at home was bought for, as they were planned then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BoughtFor {
+    /// It is at home for the dinners from this day on.
+    pub since: Date,
+    pub dinners: u32,
+    /// The day of the last one.
+    pub until: Date,
 }
 
 /// A food at home.
@@ -98,9 +110,8 @@ pub struct PantryItem {
     pub revision: i64,
     pub name: String,
     pub food: Food,
-    /// The last dinner it was bought for. Without it the food is there until
-    /// somebody removes it.
-    pub until: Option<Date>,
+    /// Without it the food is there until somebody removes it.
+    pub bought_for: Option<BoughtFor>,
     pub use_up: bool,
 }
 
@@ -421,16 +432,26 @@ impl Store {
     pub fn pantry(&self) -> Result<Vec<PantryItem>, AppError> {
         Ok(self
             .db
-            .prepare_cached("SELECT id, revision, name, name_key, until, use_up FROM pantry")?
+            .prepare_cached(
+                "SELECT id, revision, name, name_key, use_up, since, dinners, until FROM pantry",
+            )?
             .query_map([], |row| {
                 let key: String = row.get(3)?;
+                let bought_for = match read_optional_date(row, 7)? {
+                    Some(until) => Some(BoughtFor {
+                        since: read_date(row, 5)?,
+                        dinners: row.get(6)?,
+                        until,
+                    }),
+                    None => None,
+                };
                 Ok(PantryItem {
                     id: row.get(0)?,
                     revision: row.get(1)?,
                     name: row.get(2)?,
                     food: Food::from_key(&key),
-                    until: read_optional_date(row, 4)?,
-                    use_up: row.get(5)?,
+                    bought_for,
+                    use_up: row.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -438,7 +459,8 @@ impl Store {
 
     /// Writes down a food that is at home until somebody removes it. One that
     /// is there with a date loses the date; other than that nothing changes.
-    pub fn add_to_pantry(&self, name: &str, today: Date) -> Result<(), AppError> {
+    /// For `same` see `stock`.
+    pub fn add_to_pantry(&self, name: &str, same: bool) -> Result<(), AppError> {
         let name = name.trim();
         let food = Food::named(name).filter(|_| name.chars().count() <= PANTRY_NAME_CHARS);
         let Some(food) = food else {
@@ -446,41 +468,48 @@ impl Store {
                 "Název suroviny musí mít 1 až {PANTRY_NAME_CHARS} znaků."
             )));
         };
-        self.stock(name, &food, None, today)
-    }
-
-    /// Writes down a food bought for the dinners up to `until`. One that is
-    /// there without a date stays without it, one with a date keeps the later.
-    pub fn stock_until(
-        &self,
-        name: &str,
-        food: &Food,
-        until: Date,
-        today: Date,
-    ) -> Result<(), AppError> {
-        self.stock(name, food, Some(until), today)
-    }
-
-    fn stock(
-        &self,
-        name: &str,
-        food: &Food,
-        until: Option<Date>,
-        today: Date,
-    ) -> Result<(), AppError> {
-        // What was to be used up and is most likely gone was another purchase.
         self.db.execute(
-            "INSERT INTO pantry (name, name_key, until) VALUES (?1, ?2, ?3)
+            "INSERT INTO pantry (name, name_key) VALUES (?1, ?2)
              ON CONFLICT (name_key) DO UPDATE
-             SET until = excluded.until,
-                 use_up = use_up AND until >= ?4,
+             SET since = NULL,
+                 dinners = NULL,
+                 until = NULL,
+                 use_up = use_up AND ?3,
                  revision = revision + 1
-             WHERE until < excluded.until OR (until IS NOT NULL AND excluded.until IS NULL)",
+             WHERE until IS NOT NULL",
+            params![name, food.key(), same],
+        )?;
+        Ok(())
+    }
+
+    /// Writes down a food bought for some dinners, in place of what was known
+    /// about it. One that is there without a date stays without it. `same`
+    /// tells that a part of what was there still is; otherwise it is another
+    /// purchase and is not marked to be used up.
+    pub fn stock(
+        &self,
+        name: &str,
+        food: &Food,
+        bought_for: BoughtFor,
+        same: bool,
+    ) -> Result<(), AppError> {
+        self.db.execute(
+            "INSERT INTO pantry (name, name_key, since, dinners, until)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (name_key) DO UPDATE
+             SET since = excluded.since,
+                 dinners = excluded.dinners,
+                 until = excluded.until,
+                 use_up = use_up AND ?6,
+                 revision = revision + 1
+             WHERE until IS NOT NULL",
             params![
                 name,
                 food.key(),
-                until.map(|date| date.to_string()),
-                today.to_string()
+                bought_for.since.to_string(),
+                bought_for.dinners,
+                bought_for.until.to_string(),
+                same
             ],
         )?;
         Ok(())
@@ -498,6 +527,8 @@ impl Store {
     ) -> Result<(), AppError> {
         let changed = self.db.execute(
             "UPDATE pantry SET use_up = ifnull(?3, use_up),
+                               since = CASE WHEN ?4 THEN NULL ELSE since END,
+                               dinners = CASE WHEN ?4 THEN NULL ELSE dinners END,
                                until = CASE WHEN ?4 THEN NULL ELSE until END,
                                revision = revision + 1
              WHERE id = ?1 AND revision = ?2",
@@ -540,7 +571,9 @@ impl Store {
     pub fn ticks(&self) -> Result<Vec<Tick>, AppError> {
         Ok(self
             .db
-            .prepare_cached("SELECT week, item_key, name, amounts, since, last_dinner FROM bought")?
+            .prepare_cached(
+                "SELECT week, item_key, name, amounts, since, last_dinner, dinners FROM bought",
+            )?
             .query_map([], |row| {
                 let amounts: String = row.get(3)?;
                 Ok(Tick {
@@ -551,6 +584,7 @@ impl Store {
                         .map_err(|error| unreadable(3, Box::new(error)))?,
                     since: read_date(row, 4)?,
                     last_dinner: read_optional_date(row, 5)?,
+                    dinners: row.get(6)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -560,15 +594,17 @@ impl Store {
         let amounts = serde_json::to_string(&tick.amounts)
             .map_err(|error| AppError::Internal(error.to_string()))?;
         self.db.execute(
-            "INSERT OR REPLACE INTO bought (week, item_key, name, amounts, since, last_dinner)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO bought
+                 (week, item_key, name, amounts, since, last_dinner, dinners)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 tick.week.to_string(),
                 tick.key,
                 tick.name,
                 amounts,
                 tick.since.to_string(),
-                tick.last_dinner.map(|date| date.to_string())
+                tick.last_dinner.map(|date| date.to_string()),
+                tick.dinners
             ],
         )?;
         Ok(())

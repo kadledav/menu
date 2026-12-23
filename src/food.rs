@@ -22,34 +22,135 @@ const IGNORED: &[&str] = &[
     "zral",
 ];
 /// Ignored words that do matter next to this food: fresh cheese is a kind of
-/// cheese and a grated roll is breadcrumbs.
-const NOT_IGNORED_WITH: &[(&str, &str)] = &[("cerstv", "syr"), ("strouhan", "housk")];
+/// cheese, a grated roll is breadcrumbs and grated coconut is no coconut.
+const NOT_IGNORED_WITH: &[(&str, &str)] = &[
+    ("cerstv", "syr"),
+    ("strouhan", "housk"),
+    ("strouhan", "kokos"),
+];
 /// Words ignored only next to this food.
 const IGNORED_WITH: &[(&str, &str)] = &[("cern", "pepr"), ("mlet", "kmin"), ("mlet", "pepr")];
 
-/// Words that make another food out of the one they stand by. So do all words
-/// that say what it is made of (kokosové, olivový) and what it is for (na
-/// sushi); see `makes_another`.
-const OTHER_KINDS: &[&str] = &[
-    "cerstv", "chips", "cinsk", "cukr", "dash", "dzem", "dzus", "jatr", "koreni", "krajen",
-    "kridl", "kysan", "kysel", "loupan", "mlet", "nakladan", "omack", "paliv", "past", "pit",
-    "prasek", "prs", "rapikat", "rimsk", "sirup", "sklenen", "sladk", "smazen", "stehn", "susen",
-    "taven", "uzen", "zakysan",
+/// The kinds of a food that do where just the food is asked for: its key and
+/// the words that may be added to it. Closed on purpose. What is not here is
+/// another food: "drcená rajčata", "ovesné mléko", "strouhaná houska", also a
+/// kind that would do only sometimes, such as "červená čočka".
+const KINDS: &[(&str, &[&str])] = &[
+    ("bil vin", &["such"]),
+    ("bil zel", &["hlavkov"]),
+    ("brambor", &["nov", "ran"]),
+    (
+        "bujon",
+        &["drubez", "hovez", "kostk", "kurec", "masov", "zeleninov"],
+    ),
+    ("celer", &["bulvov"]),
+    ("cerven vin", &["such"]),
+    ("cerven zel", &["hlavkov"]),
+    ("cesnk", &["cesk", "kuchynsk"]),
+    ("chleb", &["konzumn", "krajen", "selsk"]),
+    ("cibul", &["bil", "cerven", "kuchynsk", "zlut"]),
+    ("cock", &["hned", "velkozrnn"]),
+    (
+        "cukr",
+        &["bil", "krupic", "krupicov", "krystal", "krystalov"],
+    ),
+    ("drozd", &["pekarsk"]),
+    ("dyn", &["hokkaid"]),
+    ("eidam", &["syr"]),
+    ("fet", &["syr"]),
+    ("hladk mouk", &["psenicn"]),
+    ("horcic", &["plnotucn"]),
+    ("hovez", &["mas"]),
+    ("hovez mlet", &["mas"]),
+    ("hrask", &["mrazen"]),
+    ("hrub mouk", &["psenicn"]),
+    ("jablk", &["cerven", "zelen", "zlut"]),
+    ("jogurt", &["bil"]),
+    ("kapust", &["hlavkov"]),
+    ("kar", &["koreni"]),
+    ("kes", &["orech"]),
+    ("kmin", &["drcen"]),
+    ("kroup", &["jecn"]),
+    ("krupic", &["detsk", "hrub", "psenicn"]),
+    ("kysan zel", &["bil"]),
+    ("losos", &["atlantsk", "norsk"]),
+    ("mas mlet", &["hovez", "michan", "veprov"]),
+    ("masl", &["nesolen"]),
+    ("med", &["kvetov", "lesn", "vcel"]),
+    ("mlek", &["kravsk", "plnotucn", "polotucn", "trvanliv"]),
+    ("mlet veprov", &["mas"]),
+    ("mouk", &["hladk", "polohrub", "psenicn", "univerzaln"]),
+    ("mouk polohrub", &["psenicn"]),
+    ("mozzarell", &["syr"]),
+    ("muskatov orisk", &["mlet"]),
+    ("niv", &["syr"]),
+    ("ocet", &["kvasn", "lihov"]),
+    ("olej", &["repkov", "rostlinn", "slunecnicov"]),
+    ("paprik", &["bil", "cerven", "oranzov", "zelen", "zlut"]),
+    ("parmazan", &["syr"]),
+    ("piv", &["svetl"]),
+    ("protlak", &["rajcatov"]),
+    ("rajce", &["cherr", "kerikov", "koktejlov"]),
+    ("rep", &["cerven"]),
+    (
+        "ryz",
+        &["basmat", "bil", "dlouhozrnn", "jasminov", "parboiled"],
+    ),
+    ("salat", &["hlavkov", "listov"]),
+    ("skoric", &["mlet"]),
+    ("skrob", &["bramborov", "kukuricn"]),
+    (
+        "sul",
+        &["himalajsk", "jedl", "jemn", "jodidovan", "kamenn", "morsk"],
+    ),
+    ("sunk", &["dusen", "krajen", "veprov"]),
+    ("syr", &["eidam", "goud", "tvrd"]),
+    ("syr tvrd", &["eidam", "goud"]),
+    (
+        "testovin",
+        &[
+            "casarecc",
+            "farfall",
+            "fusill",
+            "kolink",
+            "lungh",
+            "penn",
+            "semolinov",
+            "spaget",
+            "vreten",
+        ],
+    ),
+    ("tvaroh", &["mekk", "polotucn", "tucn"]),
+    ("vejce", &["slepic"]),
+    ("veprov", &["mas"]),
+    ("vlock", &["ovesn"]),
+    ("vyvar", &["drubez", "hovez", "kurec", "masov", "zeleninov"]),
+    ("zel", &["bil", "hlavkov"]),
 ];
+/// Stands between two foods on one line: "sůl a pepř".
+const AND: &str = "a";
 const PREPOSITIONS: &[&str] = &[
     "bez", "dle", "do", "k", "ke", "na", "od", "po", "podle", "pro", "s", "se", "v", "ve", "z",
     "ze",
 ];
 
-/// Forms that the endings alone would not bring together, and one that they
-/// would confuse with another word (koření and kořen).
+/// Forms that the endings alone would not bring together, and those that they
+/// would confuse with another word (koření and kořen, filé and filo).
 const IRREGULAR: &[(&str, &[&str])] = &[
+    ("file", &["file"]),
     ("houb", &["hub"]),
+    ("jatr", &["jater"]),
     ("koreni", &["koreni", "korenim"]),
+    ("kridl", &["kridel"]),
+    ("kroup", &["krup"]),
     ("kure", &["kure", "kurete", "kurat", "kurata"]),
     ("ocet", &["octa", "octu", "octem"]),
+    ("pork", &["por", "poru", "porem"]),
+    ("povidl", &["povidel"]),
     ("rajce", &["rajce", "rajcete", "rajcat", "rajcata"]),
+    ("stehn", &["stehen"]),
     ("sul", &["soli"]),
+    ("tresn", &["tresen"]),
     (
         "vejce",
         &[
@@ -115,14 +216,36 @@ impl Food {
     }
 
     /// Does this food at home do where `needed` is asked for? The same food
-    /// and a more specific one do: "hladká mouka" for "mouka". A general one
-    /// does not, nor does another kind: "mléko" and "kokosové mléko".
+    /// does and so do the harmless kinds of it: "hladká mouka" for "mouka".
+    /// Two foods written together do for each of them.
     pub fn does_for(&self, needed: &Self) -> bool {
+        self == needed || self.parts().iter().any(|part| part.is_kind_of(needed))
+    }
+
+    /// The foods written together as one, "sůl a pepř", or just this one.
+    pub fn parts(&self) -> Vec<Self> {
+        let mut words = self.words.clone();
+        words.retain(|word| word != AND);
+        if words.len() == self.words.len() || words.is_empty() {
+            return vec![self.clone()];
+        }
+        words
+            .into_iter()
+            .map(|word| Self { words: vec![word] })
+            .collect()
+    }
+
+    fn is_kind_of(&self, needed: &Self) -> bool {
+        let key = needed.key();
+        let kinds = KINDS
+            .iter()
+            .find(|(food, _)| *food == key)
+            .map_or(&[][..], |(_, kinds)| kinds);
         needed.words.iter().all(|word| self.words.contains(word))
-            && !self
+            && self
                 .words
                 .iter()
-                .any(|word| !needed.words.contains(word) && makes_another(word))
+                .all(|word| needed.words.contains(word) || kinds.contains(&word.as_str()))
     }
 }
 
@@ -189,11 +312,6 @@ fn deciding_words(name: &str) -> Vec<String> {
         .map(|(word, _)| word.clone())
         .collect();
     if deciding.is_empty() { all } else { deciding }
-}
-
-fn makes_another(stem: &str) -> bool {
-    // -ový, -ová, -ové: made of something else.
-    stem.ends_with("ov") || OTHER_KINDS.contains(&stem) || PREPOSITIONS.contains(&stem)
 }
 
 /// The same for the usual forms of a folded word.
@@ -281,6 +399,13 @@ mod tests {
             &["kuřecí prsa", "kuřecích prsou"],
             &["hovězí", "hovězího"],
             &["smetana ke šlehání", "smetany ke šlehání"],
+            &["kuřecí stehna", "kuřecích stehen"],
+            &["kuřecí křídla", "kuřecích křídel"],
+            &["kuřecí játra", "kuřecích jater"],
+            &["kroupy", "krup"],
+            &["povidla", "povidel"],
+            &["třešně", "třešní", "třešeň"],
+            &["pórek", "pórku", "pór"],
         ] {
             for name in same {
                 assert_eq!(food(name), food(same[0]), "{name}");
@@ -304,46 +429,102 @@ mod tests {
             ("celer", "celá řepa"),
             ("krém", "křen"),
             ("houby", "sušené houby"),
+            ("filé", "filo"),
+            ("kokos", "strouhaný kokos"),
         ] {
             assert_ne!(food(one), food(other), "{one}, {other}");
         }
     }
 
     #[test]
-    fn only_the_same_food_or_a_more_specific_one_does() {
+    fn the_lists_are_written_in_stems() {
+        let kinds = KINDS.iter().flat_map(|(food, kinds)| {
+            assert_eq!(Food::from_key(food), self::food(food), "{food}");
+            kinds.iter().chain(std::iter::once(food))
+        });
+        let pairs = NOT_IGNORED_WITH.iter().chain(IGNORED_WITH);
+        for word in kinds
+            .flat_map(|words| words.split(' '))
+            .chain(IGNORED.iter().copied())
+            .chain(TAP_WATER.iter().copied())
+            .chain(pairs.flat_map(|(word, food)| [*word, *food]))
+            .chain(IRREGULAR.iter().map(|(word, _)| *word))
+            .chain([WATER, AND])
+        {
+            assert_eq!(stem(word), word);
+        }
+        for foods in KINDS.windows(2) {
+            assert!(foods[0].0 < foods[1].0, "{} twice or late", foods[1].0);
+        }
+    }
+
+    #[test]
+    fn only_the_same_food_or_a_harmless_kind_of_it_does() {
         for (home, needed) in [
             ("hladká mouka", "mouka"),
-            ("mouka hladká", "mouka"),
+            ("mouka polohrubá", "mouka"),
+            ("hladká pšeničná mouka", "hladká mouka"),
             ("rýže basmati", "rýže"),
+            ("jasmínová rýže", "rýže"),
             ("cherry rajčata", "rajče"),
             ("červená paprika", "papriky"),
+            ("červená cibule", "cibule"),
             ("bílý jogurt", "jogurt"),
-            ("rajčata", "velké rajče"),
             ("polotučné mléko", "mléka"),
+            ("mleté hovězí maso", "mleté maso"),
+            ("mleté hovězí maso", "mleté hovězí"),
+            ("slunečnicový olej", "olej"),
+            ("ovesné vločky", "vločky"),
+            ("mořská sůl", "sůl"),
+            ("sůl a pepř", "sůl"),
+            ("sůl a pepř", "mletý pepř"),
         ] {
             assert!(food(home).does_for(&food(needed)), "{home}, {needed}");
-            // The other way round only when it is the same.
-            let same = food(home) == food(needed);
-            assert_eq!(food(needed).does_for(&food(home)), same, "{home}, {needed}");
+            assert!(!food(needed).does_for(&food(home)), "{needed}, {home}");
         }
+        assert!(food("rajčata").does_for(&food("velké rajče")));
         for (one, other) in [
             ("mléko", "kokosové mléko"),
+            ("mléko", "kondenzované mléko"),
+            ("mléko", "ovesné mléko"),
             ("olej", "olivový olej"),
             ("olej", "sezamový olej"),
             ("paprika", "mletá paprika"),
             ("paprika", "sladká paprika"),
+            ("paprika", "sterilovaná paprika"),
             ("petržel", "kořenová petržel"),
             ("kmín", "římský kmín"),
             ("kmín", "mletý římský kmín"),
+            ("kmín", "černý kmín"),
+            ("pepř", "kajenský pepř"),
             ("chléb", "pita chléb"),
             ("chléb", "toastový chléb"),
             ("rýže", "rýže na sushi"),
             ("rýže", "rýže na rizoto"),
             ("sýr", "čerstvý sýr"),
+            ("sýr", "kozí sýr"),
             ("tvrdý sýr", "čerstvý sýr"),
             ("smetana", "zakysaná smetana"),
+            ("smetana", "rostlinná smetana"),
             ("rajčata", "rajčata krájená"),
+            ("rajčata", "drcená rajčata"),
+            ("rajčata", "rajčata pelati"),
+            ("okurka", "sterilované okurky"),
+            ("česnek", "granulovaný česnek"),
+            ("hovězí", "hovězí vývar"),
+            ("vepřové", "vepřové sádlo"),
+            ("mouka", "kukuřičná mouka"),
+            ("mouka", "žitná mouka"),
+            ("houska", "strouhaná houska"),
+            ("salát", "ovocný salát"),
+            ("vejce", "křepelčí vejce"),
+            ("vločky", "chilli vločky"),
+            ("chilli", "chilli vločky"),
+            ("kari", "kari listy"),
             ("kari", "kari pasta"),
+            ("čočka", "červená čočka"),
+            ("fazole", "bílé fazole"),
+            ("uzené", "uzená makrela"),
             ("celer", "řapíkatý celer"),
             ("krůta", "krůtí prsa"),
             ("hladká mouka", "hrubá mouka"),

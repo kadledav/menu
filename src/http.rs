@@ -458,7 +458,7 @@ async fn add_to_pantry(State(app): Shared, Json(food): Json<Food>) -> Answer<Vec
             .split([',', '\n'])
             .filter(|name| !name.trim().is_empty())
         {
-            store.add_to_pantry(name, today)?;
+            stock::add(store, name, today)?;
         }
         shopping::forget_stocked(store)?;
         stock::foods(store, today)

@@ -83,17 +83,21 @@ jen ze zálohy. Zámky dnů v jídelníčku zmizí, plánování naplánované d
 
 ## Co je doma
 
-- Nakoupené suroviny si pamatují poslední večeři, na kterou se kupovaly. Počítají
-  se jen do ní, na pozdější večeři se koupí znovu. Pak se přesunou do části „Asi už
-  došlo“ a po 14 dnech samy zmizí. Tlačítkem „Ještě je“ zůstanou natrvalo.
+- Nakoupené suroviny vystačí na tolik večeří, na kolik se kupovaly, na další se koupí
+  znovu. Když se večeře prohodí nebo zruší, co se nesnědlo, počká na další večeři,
+  nejdéle 14 dní po té původní.
+- Co se snědlo, se přesune do části „Asi už došlo“ a po 14 dnech samo zmizí.
+  Tlačítkem „Ještě je“ zůstane natrvalo.
 - Co napíšete ručně, zůstane, dokud to neodeberete.
 - Klepnutím označíte, co je potřeba spotřebovat. Výběr večeře to pak nabídne.
-- Různé tvary slova jsou jedna surovina (`mrkev`, `2 mrkve`). Konkrétnější surovina
-  doma stačí na obecnější (červená cibule na cibuli), naopak ne.
+- Různé tvary slova jsou jedna surovina (`mrkev`, `2 mrkve`). Místo obecné
+  suroviny stačí doma její běžný druh (červená cibule místo cibule, hladká mouka
+  místo mouky). Kde si aplikace není jistá, surovinu radši napíše do nákupu.
 - Obyčejná voda se nekupuje a mezi chybějící suroviny se nepočítá.
 
 Nákupní seznam zaokrouhluje nahoru na to, co se dá koupit: kusy na celé, gramy
-a mililitry na desítky. Lžíce a špetky v něm množství nemají. Recept ukazuje
+a mililitry na desítky. Lžíce a špetky v něm množství nemají, vedle jiného množství je z nich
+„trochu“. Recept ukazuje
 množství přesně.
 
 ## Zápis ingrediencí

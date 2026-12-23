@@ -44,8 +44,11 @@ CREATE TABLE pantry (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     name     TEXT NOT NULL,
     name_key TEXT NOT NULL UNIQUE,
-    -- The last dinner it was bought for. Without it the food is there until
-    -- somebody removes it.
+    -- The dinners it was bought for: it is at home from the first day on, for
+    -- so many of them, and the last one was planned for `until`. Without these
+    -- the food is there until somebody removes it.
+    since    TEXT,
+    dinners  INTEGER,
     until    TEXT,
     -- To be used up soon.
     use_up   INTEGER NOT NULL DEFAULT 0,
@@ -66,6 +69,8 @@ CREATE TABLE bought (
     since    TEXT NOT NULL,
     -- The last of those dinners; not known for ticks from version 0.1.
     last_dinner TEXT,
+    -- How many of them there were; not known for such ticks either.
+    dinners  INTEGER,
     PRIMARY KEY (week, item_key)
 ) STRICT;
 

@@ -658,7 +658,7 @@ async fn food_in_two_units_is_listed_and_ticked_with_both() {
     client.plan_day(monday, "family", buns).await;
     client.plan_day(monday + 1.day(), "family", sauce).await;
     let flour = client.item(&list, "hladká mouka").await;
-    assert_eq!(flour["quantity"], "500 g");
+    assert_eq!(flour["quantity"], "500 g + trochu");
     assert_eq!(client.tick(&list, &flour).await, 204);
     assert_eq!(client.item(&list, "hladká mouka").await["bought"], true);
 
@@ -1044,6 +1044,53 @@ async fn planning_a_week_never_wipes_it() {
         assert!(again[day]["meal"].is_object(), "{day}");
         assert_eq!(again[day]["revision"], 2, "{day}");
     }
+}
+
+#[tokio::test]
+async fn planning_again_keeps_a_meal_that_nothing_else_replaces() {
+    let client = Client::logged_in().await;
+    let goulash = client.add_meal("Guláš", false, "").await;
+    let monday = next_monday();
+    client.plan_day(monday, "two", goulash).await;
+    let shown = client.day(monday).await;
+    // Children do not eat it and there is no other meal.
+    let request = json!({
+        "days": [{ "date": monday, "who": "family", "revision": shown["revision"] }],
+        "workday_minutes": null, "prefer_at_home": false, "replan": true
+    });
+    let path = format!("/api/week/{monday}");
+    let planned = client.call("POST", &path, request).await;
+    assert_eq!(planned.status, StatusCode::OK);
+    assert_eq!(planned.body[0]["meal"]["id"], goulash);
+}
+
+#[tokio::test]
+async fn dinners_that_change_places_do_not_ask_to_buy_again() {
+    let client = Client::logged_in().await;
+    let gratin = client
+        .add_meal("Zapékaná brokolice", true, "2 brokolice")
+        .await;
+    let soup = client.add_meal("Polévka", true, "1 mrkev").await;
+    let monday = next_monday();
+    let friday = monday + 4.days();
+    let list = format!("/api/shopping/{monday}");
+    client.plan_day(monday, "two", gratin).await;
+    client.plan_day(friday, "two", soup).await;
+    let broccoli = client.item(&list, "brokolice").await;
+    client.tick(&list, &broccoli).await;
+    client.stock(&list, &["brokolice"]).await;
+    assert_eq!(client.pantry().await[0]["until"], json!(monday));
+
+    client.plan_day(monday, "two", soup).await;
+    // Between the two edits no dinner needs it.
+    let waiting = client.pantry().await[0].clone();
+    assert_eq!(
+        (&waiting["until"], &waiting["likely_gone"]),
+        (&Value::Null, &json!(false))
+    );
+    client.plan_day(friday, "two", gratin).await;
+    assert_eq!(client.item(&list, "brokolice").await["at_home"], true);
+    assert_eq!(client.pantry().await[0]["until"], json!(friday));
 }
 
 #[tokio::test]
