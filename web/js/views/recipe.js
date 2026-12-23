@@ -5,8 +5,9 @@ import { photo } from '../photo.js';
 
 const portions = (count) => plural(count, 'porce', 'porce', 'porcí');
 
-export async function recipe(_start, id, who) {
-  const meal = await get(`/meals/${id}${who ? `?who=${who}` : ''}`);
+/** Of a planned dinner when `who` and `date` are given. */
+export async function recipe({ today }, id, who, date) {
+  const meal = await get(`/meals/${id}${who ? `?who=${who}&date=${date ?? today}` : ''}`);
   const drop = async () => {
     if (!confirm(`Odebrat „${meal.name}“ ze seznamu? Zmizí i z naplánovaných dnů.`)) return;
     await remove(`/meals/${id}`);

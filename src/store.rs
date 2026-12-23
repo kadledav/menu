@@ -1,5 +1,6 @@
 //! Everything the app remembers, in one SQLite file. The only module with SQL.
 
+mod migration;
 mod photos;
 
 use std::collections::BTreeMap;
@@ -7,14 +8,15 @@ use std::path::Path;
 use std::time::Duration;
 
 use jiff::civil::Date;
-use rusqlite::types::Type;
+use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
-use crate::text::{fold, stems};
+use crate::food::Food;
+use crate::text::fold;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 /// How long to wait for another process that has the database locked. Short,
 /// because the only thread waits with it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
@@ -68,7 +70,6 @@ pub struct PlanDay {
     pub date: Date,
     pub who: Who,
     pub meal_id: Option<i64>,
-    pub locked: bool,
     /// Grows with every change of the day; 0 when nothing is stored for it.
     pub revision: i64,
 }
@@ -86,12 +87,21 @@ pub struct Tick {
     /// What was bought, for the dinners from `since` on.
     pub amounts: Amounts,
     pub since: Date,
+    /// The last of those dinners; not known for ticks from version 0.1.
+    pub last_dinner: Option<Date>,
 }
 
-#[derive(Debug, Serialize)]
+/// A food at home.
+#[derive(Debug)]
 pub struct PantryItem {
     pub id: i64,
+    pub revision: i64,
     pub name: String,
+    pub food: Food,
+    /// The last dinner it was bought for. Without it the food is there until
+    /// somebody removes it.
+    pub until: Option<Date>,
+    pub use_up: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -174,11 +184,13 @@ impl Store {
              PRAGMA cache_size = -512;",
         )?;
         let store = Self { db };
-        store.atomically(Self::create_schema)?;
+        store.atomically(Self::prepare_schema)?;
         Ok(store)
     }
 
-    fn create_schema(&self) -> Result<(), AppError> {
+    /// Creates the tables, or brings the ones of an older version up to date.
+    /// To be run atomically.
+    fn prepare_schema(&self) -> Result<(), AppError> {
         let version: i64 = self
             .db
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -187,6 +199,12 @@ impl Store {
                 "{} PRAGMA user_version = {SCHEMA_VERSION};",
                 include_str!("schema.sql")
             ))?),
+            1 => {
+                self.migrate_from_1()?;
+                Ok(self
+                    .db
+                    .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?)
+            }
             SCHEMA_VERSION => Ok(()),
             newer => Err(AppError::Internal(format!(
                 "database version {newer} is newer than this app"
@@ -344,7 +362,7 @@ impl Store {
         }
         self.forget_photo(id)?;
         self.db.execute(
-            "UPDATE plan SET meal_id = NULL, locked = 0, revision = revision + 1
+            "UPDATE plan SET meal_id = NULL, revision = revision + 1
              WHERE meal_id = ?1 AND date >= ?2",
             params![id, today.to_string()],
         )?;
@@ -357,15 +375,14 @@ impl Store {
     pub fn plan(&self) -> Result<Vec<PlanDay>, AppError> {
         Ok(self
             .db
-            .prepare_cached("SELECT date, who, meal_id, locked, revision FROM plan ORDER BY date")?
+            .prepare_cached("SELECT date, who, meal_id, revision FROM plan ORDER BY date")?
             .query_map([], |row| {
                 let who: String = row.get(1)?;
                 Ok(PlanDay {
                     date: read_date(row, 0)?,
                     who: Who::from_column(&who),
                     meal_id: row.get(2)?,
-                    locked: row.get(3)?,
-                    revision: row.get(4)?,
+                    revision: row.get(3)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -375,11 +392,11 @@ impl Store {
     /// change was made from.
     pub fn set_day(&self, day: &PlanDay) -> Result<(), AppError> {
         let sql = if day.revision == 0 {
-            "INSERT INTO plan (date, who, meal_id, locked, revision)
-             VALUES (?1, ?2, ?3, ?4, ?5 + 1) ON CONFLICT DO NOTHING"
+            "INSERT INTO plan (date, who, meal_id, revision)
+             VALUES (?1, ?2, ?3, ?4 + 1) ON CONFLICT DO NOTHING"
         } else {
-            "UPDATE plan SET who = ?2, meal_id = ?3, locked = ?4, revision = revision + 1
-             WHERE date = ?1 AND revision = ?5"
+            "UPDATE plan SET who = ?2, meal_id = ?3, revision = revision + 1
+             WHERE date = ?1 AND revision = ?4"
         };
         let changed = self.db.execute(
             sql,
@@ -387,7 +404,6 @@ impl Store {
                 day.date.to_string(),
                 day.who.as_str(),
                 day.meal_id,
-                day.locked,
                 day.revision
             ],
         )?;
@@ -405,34 +421,116 @@ impl Store {
     pub fn pantry(&self) -> Result<Vec<PantryItem>, AppError> {
         Ok(self
             .db
-            .prepare_cached("SELECT id, name FROM pantry ORDER BY name_key")?
+            .prepare_cached("SELECT id, revision, name, name_key, until, use_up FROM pantry")?
             .query_map([], |row| {
+                let key: String = row.get(3)?;
                 Ok(PantryItem {
                     id: row.get(0)?,
-                    name: row.get(1)?,
+                    revision: row.get(1)?,
+                    name: row.get(2)?,
+                    food: Food::from_key(&key),
+                    until: read_optional_date(row, 4)?,
+                    use_up: row.get(5)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
     }
 
-    /// Adding something that is already there changes nothing.
-    pub fn add_to_pantry(&self, name: &str) -> Result<(), AppError> {
+    /// Writes down a food that is at home until somebody removes it. One that
+    /// is there with a date loses the date; other than that nothing changes.
+    pub fn add_to_pantry(&self, name: &str, today: Date) -> Result<(), AppError> {
         let name = name.trim();
-        let key = stems(name).join(" ");
-        if key.is_empty() || name.chars().count() > PANTRY_NAME_CHARS {
+        let food = Food::named(name).filter(|_| name.chars().count() <= PANTRY_NAME_CHARS);
+        let Some(food) = food else {
             return Err(AppError::invalid(format!(
                 "Název suroviny musí mít 1 až {PANTRY_NAME_CHARS} znaků."
             )));
-        }
+        };
+        self.stock(name, &food, None, today)
+    }
+
+    /// Writes down a food bought for the dinners up to `until`. One that is
+    /// there without a date stays without it, one with a date keeps the later.
+    pub fn stock_until(
+        &self,
+        name: &str,
+        food: &Food,
+        until: Date,
+        today: Date,
+    ) -> Result<(), AppError> {
+        self.stock(name, food, Some(until), today)
+    }
+
+    fn stock(
+        &self,
+        name: &str,
+        food: &Food,
+        until: Option<Date>,
+        today: Date,
+    ) -> Result<(), AppError> {
+        // What was to be used up and is most likely gone was another purchase.
         self.db.execute(
-            "INSERT INTO pantry (name, name_key) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
-            params![name, key],
+            "INSERT INTO pantry (name, name_key, until) VALUES (?1, ?2, ?3)
+             ON CONFLICT (name_key) DO UPDATE
+             SET until = excluded.until,
+                 use_up = use_up AND until >= ?4,
+                 revision = revision + 1
+             WHERE until < excluded.until OR (until IS NOT NULL AND excluded.until IS NULL)",
+            params![
+                name,
+                food.key(),
+                until.map(|date| date.to_string()),
+                today.to_string()
+            ],
         )?;
         Ok(())
     }
 
-    pub fn remove_from_pantry(&self, id: i64) -> Result<(), AppError> {
-        self.db.execute("DELETE FROM pantry WHERE id = ?1", [id])?;
+    /// Changes whether a food is to be used up, or clears its date because it
+    /// is still there. Fails when it is no longer at `revision`, the one the
+    /// change was made from.
+    pub fn change_pantry(
+        &self,
+        id: i64,
+        revision: i64,
+        use_up: Option<bool>,
+        still_there: bool,
+    ) -> Result<(), AppError> {
+        let changed = self.db.execute(
+            "UPDATE pantry SET use_up = ifnull(?3, use_up),
+                               until = CASE WHEN ?4 THEN NULL ELSE until END,
+                               revision = revision + 1
+             WHERE id = ?1 AND revision = ?2",
+            params![id, revision, use_up, still_there],
+        )?;
+        if changed == 0 {
+            return Err(pantry_changed());
+        }
+        Ok(())
+    }
+
+    /// Fails when the food is no longer at `revision`, the one the page showed.
+    /// One that is not there at all is fine.
+    pub fn remove_from_pantry(&self, id: i64, revision: i64) -> Result<(), AppError> {
+        let removed = self.db.execute(
+            "DELETE FROM pantry WHERE id = ?1 AND revision = ?2",
+            [id, revision],
+        )?;
+        let is_there = || {
+            self.db
+                .prepare_cached("SELECT 1 FROM pantry WHERE id = ?1")?
+                .exists([id])
+        };
+        if removed == 0 && is_there()? {
+            return Err(pantry_changed());
+        }
+        Ok(())
+    }
+
+    /// Forgets the food bought for dinners before `date` only.
+    pub fn forget_pantry_before(&self, date: Date) -> Result<(), AppError> {
+        self.db
+            .execute("DELETE FROM pantry WHERE until < ?1", [date.to_string()])?;
         Ok(())
     }
 
@@ -442,7 +540,7 @@ impl Store {
     pub fn ticks(&self) -> Result<Vec<Tick>, AppError> {
         Ok(self
             .db
-            .prepare_cached("SELECT week, item_key, name, amounts, since FROM bought")?
+            .prepare_cached("SELECT week, item_key, name, amounts, since, last_dinner FROM bought")?
             .query_map([], |row| {
                 let amounts: String = row.get(3)?;
                 Ok(Tick {
@@ -452,6 +550,7 @@ impl Store {
                     amounts: serde_json::from_str(&amounts)
                         .map_err(|error| unreadable(3, Box::new(error)))?,
                     since: read_date(row, 4)?,
+                    last_dinner: read_optional_date(row, 5)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -461,14 +560,15 @@ impl Store {
         let amounts = serde_json::to_string(&tick.amounts)
             .map_err(|error| AppError::Internal(error.to_string()))?;
         self.db.execute(
-            "INSERT OR REPLACE INTO bought (week, item_key, name, amounts, since)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO bought (week, item_key, name, amounts, since, last_dinner)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 tick.week.to_string(),
                 tick.key,
                 tick.name,
                 amounts,
-                tick.since.to_string()
+                tick.since.to_string(),
+                tick.last_dinner.map(|date| date.to_string())
             ],
         )?;
         Ok(())
@@ -559,6 +659,17 @@ fn read_date(row: &Row<'_>, column: usize) -> rusqlite::Result<Date> {
     let text: String = row.get(column)?;
     text.parse()
         .map_err(|error| unreadable(column, Box::new(error)))
+}
+
+fn read_optional_date(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<Date>> {
+    match row.get_ref(column)? {
+        ValueRef::Null => Ok(None),
+        _ => read_date(row, column).map(Some),
+    }
+}
+
+fn pantry_changed() -> AppError {
+    AppError::conflict("Seznam Doma mezitím změnil někdo jiný. Teď vidíš, co v něm je.")
 }
 
 fn unreadable(column: usize, error: Box<dyn std::error::Error + Send + Sync>) -> rusqlite::Error {

@@ -7,10 +7,14 @@ use jiff::{ToSpan, Unit};
 use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
-use crate::ingredient::parse_lines;
+use crate::food::Food;
+use crate::ingredient::{Ingredient, parse_lines};
 use crate::picker::{Candidate, Wish, choice, pick};
+use crate::stock::Stock;
 use crate::store::{Meal, PlanDay, Store, Who};
-use crate::text::stems;
+
+/// How many weeks back to look for who usually eats on a day.
+const USUAL_WEEKS: i64 = 4;
 
 #[derive(Debug, Serialize)]
 pub struct MealBrief {
@@ -25,7 +29,6 @@ pub struct MealBrief {
 pub struct DayView {
     pub date: Date,
     pub who: Who,
-    pub locked: bool,
     pub meal: Option<MealBrief>,
     /// To be sent back with a change of the day.
     pub revision: i64,
@@ -37,6 +40,9 @@ pub struct SuggestRequest {
     pub who: Who,
     pub max_minutes: Option<u32>,
     pub prefer_at_home: bool,
+    /// Mainly use up the food marked for it.
+    #[serde(default)]
+    pub use_up: bool,
     #[serde(default)]
     pub exclude: HashSet<i64>,
 }
@@ -46,8 +52,11 @@ pub struct Suggestion {
     pub meal: MealBrief,
     /// Days since it was last eaten before the asked date.
     pub days_since: Option<i32>,
+    /// How many of its `ingredients` are at home on that date.
     pub at_home: usize,
     pub ingredients: usize,
+    /// Names of the food it would use up, when that was asked for.
+    pub uses_up: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -56,6 +65,9 @@ pub struct FillRequest {
     /// Time limit from Monday to Friday.
     pub workday_minutes: Option<u32>,
     pub prefer_at_home: bool,
+    /// Pick another meal for the days that have one, too.
+    #[serde(default)]
+    pub replan: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,7 +82,6 @@ pub struct FillDay {
 pub struct DayChange {
     pub who: Who,
     pub meal_id: Option<i64>,
-    pub locked: bool,
     /// The revision of the day the change was made from.
     pub revision: i64,
 }
@@ -87,15 +98,20 @@ pub fn week(store: &Store, monday: Date) -> Result<Vec<DayView>, AppError> {
         .collect()
 }
 
-/// A day not planned yet expects the same people as the same day a week
-/// earlier.
+/// A day not planned yet expects the same people as the same day of the last
+/// few weeks. One evening without cooking is no habit, so it is passed over.
 fn view(store: &Store, plan: &[PlanDay], date: Date) -> Result<DayView, AppError> {
     let day = find(plan, date);
-    let usual = || find(plan, date.saturating_sub(7.days())).map_or(Who::Two, |day| day.who);
+    let usual = || {
+        (1..=USUAL_WEEKS)
+            .filter_map(|weeks| find(plan, date.saturating_sub((7 * weeks).days())))
+            .map(|day| day.who)
+            .find(|who| *who != Who::Nobody)
+            .unwrap_or(Who::Two)
+    };
     Ok(DayView {
         date,
         who: day.map_or_else(usual, |day| day.who),
-        locked: day.is_some_and(|day| day.locked),
         meal: match day.and_then(|day| day.meal_id) {
             Some(id) => Some(brief(&store.meal(id)?)),
             None => None,
@@ -133,7 +149,6 @@ pub fn change_day(
         date,
         who: change.who,
         meal_id,
-        locked: change.locked,
         revision: change.revision,
     })?;
     view(store, &store.plan()?, date)
@@ -156,11 +171,13 @@ pub fn suggest(
 ) -> Result<Option<Suggestion>, AppError> {
     let meals = store.meals()?;
     let plan = store.plan()?;
-    let candidates = candidates(&meals, &plan, &stocked(store)?, request.date);
+    let stock = Stock::of(store)?;
+    let candidates = candidates(&meals, &plan, &stock, request.date);
     let wish = Wish {
         for_kids: request.who == Who::Family,
         max_minutes: request.max_minutes,
         prefer_at_home: request.prefer_at_home,
+        use_up: request.use_up,
         exclude: request.exclude,
     };
     let Some(id) = pick(&candidates, &wish, random) else {
@@ -172,15 +189,23 @@ pub fn suggest(
         .filter(|day| day.meal_id == Some(id) && day.date < request.date)
         .map(|day| days_between(day.date, request.date))
         .min();
+    let meal = store.meal(id)?;
+    let uses_up = if wish.use_up {
+        stock.used_up_by(&needed(&meal), request.date)
+    } else {
+        Vec::new()
+    };
     Ok(Some(Suggestion {
-        meal: brief(&store.meal(id)?),
+        meal: brief(&meal),
         days_since,
         at_home: chosen.map_or(0, |candidate| candidate.at_home),
         ingredients: chosen.map_or(0, |candidate| candidate.ingredients),
+        uses_up,
     }))
 }
 
-/// Plans the given days of the week anew; locked days stay as they are. When
+/// Picks a meal for those of the given days of the week that have none, or for
+/// all of them when asked to `replan`. A day when nobody cooks stays so. When
 /// any of the days changed since the request was made, none is planned. To be
 /// run atomically.
 pub fn fill(
@@ -208,15 +233,19 @@ pub fn fill(
             ));
         }
     }
+    let is_open = |day: &PlanDay| match day.meal_id {
+        Some(_) => request.replan,
+        None => day.who != Who::Nobody,
+    };
     let open: Vec<&FillDay> = days
         .iter()
-        .filter(|day| !find(&plan, day.date).is_some_and(|day| day.locked))
+        .filter(|day| find(&plan, day.date).is_none_or(is_open))
         .collect();
     // The old picks of these days must not count as "planned nearby".
     plan.retain(|day| !open.iter().any(|open| open.date == day.date));
 
     let meals = store.meals()?;
-    let stocked = stocked(store)?;
+    let stock = Stock::of(store)?;
     let mut wishes: Vec<(&FillDay, Wish)> = open
         .into_iter()
         .map(|day| (day, wish(day, request)))
@@ -224,10 +253,10 @@ pub fn fill(
     // The days with the least choice go first. Otherwise a day that can have
     // anything might take the only meal that suits another one.
     wishes.sort_by_cached_key(|(day, wish)| {
-        choice(&candidates(&meals, &plan, &stocked, day.date), wish)
+        choice(&candidates(&meals, &plan, &stock, day.date), wish)
     });
     for (day, wish) in wishes {
-        let candidates = candidates(&meals, &plan, &stocked, day.date);
+        let candidates = candidates(&meals, &plan, &stock, day.date);
         let day = PlanDay {
             date: day.date,
             who: day.who,
@@ -235,7 +264,6 @@ pub fn fill(
                 Who::Nobody => None,
                 Who::Two | Who::Family => pick(&candidates, &wish, &mut random),
             },
-            locked: false,
             revision: day.revision,
         };
         store.set_day(&day)?;
@@ -250,29 +278,16 @@ fn wish(day: &FillDay, request: &FillRequest) -> Wish {
         for_kids: day.who == Who::Family,
         max_minutes: request.workday_minutes.filter(|_| !weekend),
         prefer_at_home: request.prefer_at_home,
+        use_up: false,
         exclude: HashSet::new(),
     }
 }
 
-/// Names of the food at home, ready for `Ingredient::is_covered_by`.
-pub fn stocked(store: &Store) -> Result<Vec<Vec<String>>, AppError> {
-    Ok(store
-        .pantry()?
-        .iter()
-        .map(|item| stems(&item.name))
-        .collect())
-}
-
-fn candidates(
-    meals: &[Meal],
-    plan: &[PlanDay],
-    stocked: &[Vec<String>],
-    date: Date,
-) -> Vec<Candidate> {
+fn candidates(meals: &[Meal], plan: &[PlanDay], stock: &Stock, date: Date) -> Vec<Candidate> {
     meals
         .iter()
         .map(|meal| {
-            let ingredients = parse_lines(&meal.data.ingredients);
+            let foods = needed(meal);
             Candidate {
                 meal_id: meal.id,
                 minutes: meal.data.minutes,
@@ -282,13 +297,20 @@ fn candidates(
                     .filter(|day| day.meal_id == Some(meal.id) && day.date != date)
                     .map(|day| days_between(day.date, date).abs())
                     .min(),
-                at_home: ingredients
-                    .iter()
-                    .filter(|i| i.is_covered_by(stocked))
-                    .count(),
-                ingredients: ingredients.len(),
+                at_home: foods.iter().filter(|food| stock.covers(food, date)).count(),
+                ingredients: foods.len(),
+                uses_up: stock.used_up_by(&foods, date).len(),
             }
         })
+        .collect()
+}
+
+/// The foods a meal needs, without water from the tap.
+fn needed(meal: &Meal) -> Vec<Food> {
+    parse_lines(&meal.data.ingredients)
+        .iter()
+        .filter(|ingredient| ingredient.is_needed())
+        .filter_map(Ingredient::food)
         .collect()
 }
 
@@ -340,6 +362,7 @@ mod tests {
             days: (0..7).map(day).collect(),
             workday_minutes: None,
             prefer_at_home: false,
+            replan: false,
         };
         let random = || {
             seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
@@ -378,17 +401,16 @@ mod tests {
         };
         let id = store.add_meal(&meal).expect("added");
         let monday: Date = "2026-12-21".parse().expect("a date");
-        let change = |offset: i32, locked, revision| {
+        let change = |offset: i32, revision| {
             let change = DayChange {
                 who: Who::Two,
                 meal_id: Some(id),
-                locked,
                 revision,
             };
             change_day(&store, monday + offset.days(), &change, monday)
         };
-        change(0, true, 0).expect("planned");
-        change(1, true, 0).expect("planned");
+        change(0, 0).expect("planned");
+        change(1, 0).expect("planned");
         let tuesday = monday + 1.day();
         store.remove_meal(id, tuesday).expect("removed");
 
@@ -398,8 +420,33 @@ mod tests {
             .map(|day| day.meal.is_some())
             .collect();
         assert_eq!(shown, [true, false, false, false, false, false, false]);
-        assert!(change(0, false, 1).is_ok());
-        assert!(matches!(change(1, true, 2), Err(AppError::Conflict(_))));
-        assert!(matches!(change(2, true, 0), Err(AppError::Conflict(_))));
+        assert!(change(0, 1).is_ok());
+        assert!(matches!(change(1, 2), Err(AppError::Conflict(_))));
+        assert!(matches!(change(2, 0), Err(AppError::Conflict(_))));
+    }
+
+    #[test]
+    fn one_evening_without_cooking_is_no_habit() {
+        let store = Store::in_memory().expect("in-memory database");
+        let monday: Date = "2026-12-21".parse().expect("a date");
+        let set = |offset: i32, who| {
+            let day = PlanDay {
+                date: monday + offset.days(),
+                who,
+                meal_id: None,
+                revision: 0,
+            };
+            store.set_day(&day).expect("set");
+        };
+        set(0, Who::Family);
+        set(1, Who::Nobody);
+        set(7, Who::Nobody);
+        let expected = |weeks: i64| -> Vec<Who> {
+            let week = week(&store, monday + (7 * weeks).days()).expect("a week");
+            week.iter().map(|day| day.who).take(3).collect()
+        };
+        assert_eq!(expected(1), [Who::Nobody, Who::Two, Who::Two]);
+        assert_eq!(expected(2), [Who::Family, Who::Two, Who::Two]);
+        assert_eq!(expected(5), [Who::Two; 3]);
     }
 }

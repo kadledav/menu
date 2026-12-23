@@ -35,7 +35,6 @@ CREATE TABLE plan (
     date     TEXT PRIMARY KEY,
     who      TEXT NOT NULL,
     meal_id  INTEGER REFERENCES meal (id),
-    locked   INTEGER NOT NULL,
     revision INTEGER NOT NULL
 ) STRICT;
 
@@ -44,7 +43,15 @@ CREATE TABLE plan (
 CREATE TABLE pantry (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     name     TEXT NOT NULL,
-    name_key TEXT NOT NULL UNIQUE
+    name_key TEXT NOT NULL UNIQUE,
+    -- The last dinner it was bought for. Without it the food is there until
+    -- somebody removes it.
+    until    TEXT,
+    -- To be used up soon.
+    use_up   INTEGER NOT NULL DEFAULT 0,
+    -- Grows with every change, so that a stale page cannot remove food that
+    -- was bought again meanwhile.
+    revision INTEGER NOT NULL DEFAULT 1
 ) STRICT;
 
 -- What was ticked in the shopping list of a week.
@@ -54,8 +61,11 @@ CREATE TABLE bought (
     name     TEXT NOT NULL,
     -- The bought amounts, a JSON object from unit to number.
     amounts  TEXT NOT NULL,
-    -- The day of the tick: the amounts are for the dinners from this day on.
+    -- The amounts are for the dinners from this day on: the day of the tick,
+    -- or the first one the food at home does not last for.
     since    TEXT NOT NULL,
+    -- The last of those dinners; not known for ticks from version 0.1.
+    last_dinner TEXT,
     PRIMARY KEY (week, item_key)
 ) STRICT;
 

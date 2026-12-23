@@ -10,7 +10,7 @@ use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use jiff::Timestamp;
 use jiff::civil::Date;
@@ -26,7 +26,8 @@ use crate::error::AppError;
 use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest, monday_of};
 use crate::recipe::{Recipe, recipe};
 use crate::shopping;
-use crate::store::{Amounts, MealData, PantryItem, Settings, Store, Who};
+use crate::stock::{self, Stock, StockedFood};
+use crate::store::{Amounts, MealData, Settings, Store, Who};
 use crate::{assets, text};
 
 const COOKIE: &str = "menu_session";
@@ -117,7 +118,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/week/{monday}", get(week).post(fill_week))
         .route("/day/{date}", put(set_day))
         .route("/pantry", get(pantry).post(add_to_pantry))
-        .route("/pantry/{id}", delete(remove_from_pantry))
+        .route("/pantry/{id}", put(change_food).delete(remove_from_pantry))
         .route("/shopping/{monday}", get(shopping_list).put(set_bought))
         .route("/shopping/{monday}/stock", post(stock_bought))
         .route_layer(from_fn_with_state(app.clone(), require_login));
@@ -257,22 +258,26 @@ async fn meals(State(app): Shared) -> Answer<Value> {
 }
 
 #[derive(Deserialize)]
-struct Portions {
+struct Dinner {
     who: Option<Who>,
+    /// Its day, today when not given.
+    date: Option<Date>,
 }
 
 async fn show_meal(
     State(app): Shared,
     Path(id): Path<i64>,
-    Query(query): Query<Portions>,
+    Query(dinner): Query<Dinner>,
 ) -> Answer<Recipe> {
+    let today = app.today();
     let store = app.store()?;
     let settings = store.settings()?;
-    let portions = query.who.map(|who| settings.portions(who));
+    let portions = dinner.who.map(|who| settings.portions(who));
     Ok(Json(recipe(
         store.meal(id)?,
         portions,
-        &planner::stocked(&store)?,
+        &Stock::of(&store)?,
+        dinner.date.map_or(today, |date| date.max(today)),
     )))
 }
 
@@ -433,8 +438,9 @@ async fn set_day(
 
 // ── food at home ───────────────────────────────────────────────────────────
 
-async fn pantry(State(app): Shared) -> Answer<Vec<PantryItem>> {
-    Ok(Json(app.store()?.pantry()?))
+async fn pantry(State(app): Shared) -> Answer<Vec<StockedFood>> {
+    let today = app.today();
+    Ok(Json(stock::foods(&*app.store()?, today)?))
 }
 
 #[derive(Deserialize)]
@@ -443,35 +449,68 @@ struct Food {
     names: String,
 }
 
-async fn add_to_pantry(State(app): Shared, Json(food): Json<Food>) -> Answer<Vec<PantryItem>> {
+async fn add_to_pantry(State(app): Shared, Json(food): Json<Food>) -> Answer<Vec<StockedFood>> {
+    let today = app.today();
     let items = app.store()?.atomically(|store| {
+        stock::forget_gone(store, today)?;
         for name in food
             .names
             .split([',', '\n'])
             .filter(|name| !name.trim().is_empty())
         {
-            store.add_to_pantry(name)?;
+            store.add_to_pantry(name, today)?;
         }
         shopping::forget_stocked(store)?;
-        store.pantry()
+        stock::foods(store, today)
     })?;
     Ok(Json(items))
+}
+
+#[derive(Deserialize)]
+struct FoodChange {
+    /// The revision of the food the change was made from.
+    revision: i64,
+    use_up: Option<bool>,
+    /// It was most likely gone, but it is not.
+    #[serde(default)]
+    still_there: bool,
+}
+
+async fn change_food(
+    State(app): Shared,
+    Path(id): Path<i64>,
+    Json(change): Json<FoodChange>,
+) -> Answer<Vec<StockedFood>> {
+    let today = app.today();
+    let items = app.store()?.atomically(|store| {
+        store.change_pantry(id, change.revision, change.use_up, change.still_there)?;
+        if change.still_there {
+            shopping::forget_stocked(store)?;
+        }
+        stock::foods(store, today)
+    })?;
+    Ok(Json(items))
+}
+
+#[derive(Deserialize)]
+struct Shown {
+    /// The revision the page showed.
+    revision: i64,
 }
 
 async fn remove_from_pantry(
     State(app): Shared,
     Path(id): Path<i64>,
+    Query(shown): Query<Shown>,
 ) -> Result<StatusCode, AppError> {
-    app.store()?.remove_from_pantry(id)?;
+    app.store()?
+        .atomically(|store| store.remove_from_pantry(id, shown.revision))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 // ── shopping ───────────────────────────────────────────────────────────────
 
-async fn shopping_list(
-    State(app): Shared,
-    Path(monday): Path<Date>,
-) -> Answer<Vec<shopping::Item>> {
+async fn shopping_list(State(app): Shared, Path(monday): Path<Date>) -> Answer<shopping::List> {
     let today = app.today();
     Ok(Json(shopping::list(
         &*app.store()?,
@@ -516,12 +555,12 @@ async fn stock_bought(
     State(app): Shared,
     Path(monday): Path<Date>,
     Json(ticked): Json<Ticked>,
-) -> Answer<Vec<shopping::Item>> {
+) -> Answer<shopping::List> {
     let today = app.today();
     let monday = monday_of(monday);
-    let items = app.store()?.atomically(|store| {
+    let list = app.store()?.atomically(|store| {
         shopping::stock_bought(store, monday, today, &ticked.keys)?;
         shopping::list(store, monday, today)
     })?;
-    Ok(Json(items))
+    Ok(Json(list))
 }

@@ -28,20 +28,6 @@ pub fn fold(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Word stems of a food name, so that "mléko" and "mléka" are the same food.
-/// Only trailing vowels go: enough for the usual endings, and "maso" still
-/// differs from "máslo".
-pub fn stems(name: &str) -> Vec<String> {
-    fold(name)
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(|word| {
-            let stem = word.trim_end_matches(['a', 'e', 'i', 'o', 'u', 'y']);
-            if stem.len() < 2 { word } else { stem }.to_owned()
-        })
-        .collect()
-}
-
 /// As many whole words from the start as fit in `limit` characters.
 pub fn whole_words(text: &str, limit: usize) -> String {
     let mut out = String::new();
@@ -74,12 +60,5 @@ mod tests {
     fn folds_case_diacritics_and_spaces() {
         assert_eq!(fold("  Svíčková   na SMETANĚ "), "svickova na smetane");
         assert_eq!(fold("ry\u{30c}z\u{30c}e"), "ryze");
-    }
-
-    #[test]
-    fn stems_join_inflected_forms_only() {
-        assert_eq!(stems("mléka"), stems("Mléko"));
-        assert_eq!(stems("cibuli"), stems("cibule"));
-        assert_ne!(stems("maso"), stems("máslo"));
     }
 }

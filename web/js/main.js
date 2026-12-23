@@ -30,7 +30,7 @@ const ROUTES = [
   [/^jidla\/nove$/, 'jidla', mealForm],
   [/^jidla\/seznam$/, 'jidla', namesForm],
   [/^jidla\/(\d+)\/upravit$/, 'jidla', mealForm],
-  [/^jidla\/(\d+)(?:\/(two|family))?$/, 'jidla', recipe],
+  [/^jidla\/(\d+)(?:\/(two|family)(?:\/([\d-]+))?)?$/, 'jidla', recipe],
   [/^nastaveni$/, 'jidla', settings],
 ];
 
@@ -110,6 +110,16 @@ async function checkDay() {
 }
 document.addEventListener('visibilitychange', checkDay);
 addEventListener('online', checkDay);
+
+// Safari on iOS 26 may leave the tab bar shifted once the keyboard is gone; any
+// scrolling puts it back.
+globalThis.visualViewport?.addEventListener('resize', () => {
+  const { height, offsetTop, scale } = visualViewport;
+  if (scale === 1 && offsetTop > 0 && height >= innerHeight - 1) {
+    scrollBy(0, -1);
+    scrollBy(0, 1);
+  }
+});
 
 tabs.append(...TABS.map(([address, label, image]) =>
   h('a', { href: `#/${address}`, 'data-tab': address }, icon(image), h('span', {}, label))));

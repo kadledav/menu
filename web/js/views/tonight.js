@@ -2,7 +2,7 @@
 
 import { get, post, put } from '../api.js';
 import { dotted, h, redraw } from '../dom.js';
-import { TIME_LIMITS, dayMonth, forWhom, lastEaten, minutes, tied, weekday } from '../format.js';
+import { TIME_LIMITS, dayMonth, fewNames, forWhom, lastEaten, minutes, tied, weekday } from '../format.js';
 import { photo } from '../photo.js';
 import { recipeBody } from './recipe.js';
 
@@ -12,7 +12,7 @@ const QUESTIONS = [
   { key: 'home', ask: 'Vařit hlavně z toho, co je doma?', options: [['yes', 'Ano'], ['no', 'Nemusí být']] },
 ];
 
-const CHIPS = { time: { '': 'Na čase nezáleží' }, home: { yes: 'Z toho, co je doma', no: 'Klidně dokoupit' } };
+const CHIPS = { time: { '': 'Na čase nezáleží' }, home: { use_up: 'Hlavně spotřebovat', yes: 'Z toho, co je doma', no: 'Klidně dokoupit' } };
 
 export async function tonight({ today, monday, meal_count: count }) {
   let day = (await get(`/week/${monday}`)).find((item) => item.date === today);
@@ -37,7 +37,7 @@ export async function tonight({ today, monday, meal_count: count }) {
     h('button', { onclick: restart }, 'Přece jen něco vybrat'));
 
   const save = async (who, meal) => {
-    day = await put(`/day/${today}`, { who, meal_id: meal, locked: true, revision: day.revision });
+    day = await put(`/day/${today}`, { who, meal_id: meal, revision: day.revision });
   };
 
   const answer = async (key, value) => {
@@ -59,20 +59,23 @@ export async function tonight({ today, monday, meal_count: count }) {
 
   /** Answers given so far; tapping one asks it again. */
   const given = () => h('p', { class: 'given' }, QUESTIONS
-    .filter(({ key }) => key in answers)
+    .filter(({ key }) => answers[key] != null)
     .map(({ key, ask, options }) => {
-      const label = options.find(([value]) => value === answers[key])[1];
       // "Ano" or "Je to jedno" say nothing once the question is gone.
-      const text = CHIPS[key]?.[answers[key]] ?? label;
-      return h('button', { class: 'chip', 'aria-label': `${ask} ${label}. Změnit`, onclick: () => reopen(key) }, text);
+      const chip = CHIPS[key]?.[answers[key]];
+      const label = options.find(([value]) => value === answers[key])?.[1] ?? chip;
+      return h('button', { class: 'chip', 'aria-label': `${ask} ${label}. Změnit`, onclick: () => reopen(key) }, chip ?? label);
     }));
 
   const step = async () => {
     const question = QUESTIONS.find(({ key }) => !(key in answers));
-    if (question) {
+    const options = question?.key === 'home' ? await homeOptions() : question?.options;
+    // With nothing at home there is nothing to ask about.
+    if (question && !options.length) answers[question.key] = null;
+    else if (question) {
       redraw(body, given(),
-        h('h1', {}, question.ask),
-        h('div', { class: 'answers' }, question.options.map(([value, label], index) =>
+        h('h1', {}, tied(question.ask)),
+        h('div', { class: 'answers' }, options.map(([value, label], index) =>
           h('button', { 'data-autofocus': index === 0, onclick: () => answer(question.key, value) }, label))));
       return;
     }
@@ -81,17 +84,20 @@ export async function tonight({ today, monday, meal_count: count }) {
       who: answers.who,
       max_minutes: answers.time ? Number(answers.time) : null,
       prefer_at_home: answers.home === 'yes',
+      use_up: answers.home === 'use_up',
       exclude: refused,
     });
     redraw(body, given(), suggestion ? offer(suggestion) : nothingLeft());
   };
 
-  const offer = ({ meal, days_since: days, at_home: home, ingredients }) => h('div', {},
+  const offer = ({ meal, days_since: days, at_home: home, ingredients, uses_up: usesUp }) => h('div', {},
     h('div', { class: meal.photo ? 'plate offer served' : 'plate offer', 'aria-live': 'polite' },
       photo(meal),
       h('h1', {}, tied(meal.name)),
       h('p', { class: 'meta' }, dotted(minutes(meal.minutes) ?? 'doba neuvedena', lastEaten(days))),
-      ingredients > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`)),
+      usesUp.length
+        ? h('p', { class: 'meta' }, `Spotřebuje se: ${fewNames(usesUp)}`)
+        : ingredients > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`)),
     h('div', { class: 'actions' },
       h('button', {
         class: 'primary', 'data-focus': 'accept', 'data-autofocus': true,
@@ -105,7 +111,7 @@ export async function tonight({ today, monday, meal_count: count }) {
 
   const nothingLeft = () => h('div', {},
     h('div', { class: 'plate' },
-      h('h1', {}, refused.length ? 'Víc jídel nevyhovuje' : 'Nic takového v seznamu není'),
+      h('h1', {}, refused.length ? 'Další takové jídlo už v seznamu není.' : 'Nic takového v seznamu není'),
       h('p', { class: 'meta' }, 'Klepnutím nahoře změníš odpověď.')),
     refused.length > 0 && h('button', { onclick: () => { refused = []; return step(); } }, 'Projít je znovu'));
 
@@ -116,11 +122,22 @@ export async function tonight({ today, monday, meal_count: count }) {
   };
 
   if (day.meal) await showPlanned(day.meal.id, day.who);
-  else if (day.locked && day.who === 'nobody') showNobody();
+  else if (day.who === 'nobody') showNobody();
   else if (count === 0) redraw(body, firstSteps());
   else await step();
 
   return h('section', {}, h('p', { class: 'date' }, `${weekday(today)} ${dayMonth(today)}`), body);
+}
+
+/** Answers to the question about food at home; none when there is no food. */
+async function homeOptions() {
+  const foods = (await get('/pantry')).filter((food) => !food.likely_gone);
+  const marked = foods.filter((food) => food.use_up).map((food) => food.name);
+  if (!foods.length) return [];
+  return [
+    ...(marked.length ? [['use_up', `Hlavně spotřebovat: ${fewNames(marked, 3)}`]] : []),
+    ['yes', 'Ano'], ['no', 'Nemusí být'],
+  ];
 }
 
 const firstSteps = () => h('div', {},

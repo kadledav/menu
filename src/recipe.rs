@@ -1,8 +1,10 @@
 //! A recipe counted for the people who will eat it.
 
+use jiff::civil::Date;
 use serde::Serialize;
 
 use crate::ingredient::parse_lines;
+use crate::stock::Stock;
 use crate::store::Meal;
 
 #[derive(Debug, Serialize)]
@@ -22,7 +24,8 @@ pub struct Line {
     pub at_home: bool,
 }
 
-pub fn recipe(meal: Meal, portions: Option<u32>, stocked: &[Vec<String>]) -> Recipe {
+/// `date` is the day of the dinner, for what is at home then.
+pub fn recipe(meal: Meal, portions: Option<u32>, stock: &Stock, date: Date) -> Recipe {
     let portions = portions
         .filter(|portions| *portions > 0)
         .unwrap_or(meal.data.servings);
@@ -30,7 +33,9 @@ pub fn recipe(meal: Meal, portions: Option<u32>, stocked: &[Vec<String>]) -> Rec
     let scaled = parse_lines(&meal.data.ingredients)
         .into_iter()
         .map(|ingredient| {
-            let at_home = ingredient.is_covered_by(stocked);
+            let at_home = ingredient
+                .food()
+                .is_some_and(|food| stock.covers(&food, date));
             let ingredient = ingredient.scaled(factor);
             Line {
                 quantity: ingredient.quantity.map(|quantity| quantity.to_string()),

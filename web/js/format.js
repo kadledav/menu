@@ -29,6 +29,13 @@ export function plural(count, one, few, many) {
   return count >= 2 && count <= 4 ? `${count} ${few}` : `${count} ${many}`;
 }
 
+/** "a, b, c" cut after `most` names: "a, b a 5 dalších". */
+export function fewNames(names, most = 2) {
+  const rest = names.length - most;
+  if (rest <= 0) return names.join(', ');
+  return `${names.slice(0, most).join(', ')} a\u00a0${plural(rest, 'další', 'další', 'dalších').replace(' ', '\u00a0')}`;
+}
+
 export function lastEaten(days) {
   if (days == null) return 'ještě nebylo';
   if (days === 1) return 'naposledy včera';

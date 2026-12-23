@@ -17,6 +17,8 @@ pub struct Candidate {
     pub nearest_days: Option<i32>,
     pub at_home: usize,
     pub ingredients: usize,
+    /// How many foods that are to be used up it needs.
+    pub uses_up: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -24,6 +26,8 @@ pub struct Wish {
     pub for_kids: bool,
     pub max_minutes: Option<u32>,
     pub prefer_at_home: bool,
+    /// Food at home that is to be used up decides before anything else.
+    pub use_up: bool,
     /// Meals already turned down.
     pub exclude: HashSet<i64>,
 }
@@ -86,7 +90,13 @@ fn weight(candidate: &Candidate, wish: &Wish) -> f64 {
     } else {
         1.0
     };
-    rest * time * at_home
+    let use_up = match candidate.uses_up {
+        _ if !wish.use_up => 1.0,
+        // Still possible, once the others are turned down.
+        0 => 0.000_001,
+        foods => (foods * foods) as f64,
+    };
+    rest * time * at_home * use_up
 }
 
 #[cfg(test)]
@@ -101,6 +111,7 @@ mod tests {
             nearest_days: None,
             at_home: 0,
             ingredients: 4,
+            uses_up: 0,
         }
     }
 
@@ -166,6 +177,33 @@ mod tests {
             })
             .count();
         assert!(wins > 95, "{wins}");
+    }
+
+    #[test]
+    fn food_to_be_used_up_wins_over_many_other_meals() {
+        let using = Candidate {
+            uses_up: 1,
+            minutes: None,
+            nearest_days: Some(REPEAT_GAP_DAYS),
+            ..meal(200)
+        };
+        let mut candidates: Vec<Candidate> = (1..200).map(meal).collect();
+        candidates.push(using);
+        let wish = Wish {
+            use_up: true,
+            max_minutes: Some(30),
+            ..Wish::default()
+        };
+        let wins = (0..100)
+            .filter(|step| pick(&candidates, &wish, || f64::from(*step) / 100.0) == Some(200))
+            .count();
+        assert!(wins >= 99, "{wins}");
+        // Turned down, it leaves the others.
+        let refused = Wish {
+            exclude: HashSet::from([200]),
+            ..wish
+        };
+        assert_eq!(reachable(&candidates, &refused).len(), 199);
     }
 
     #[test]

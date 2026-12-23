@@ -1,12 +1,13 @@
 import { Conflict, get, post, put } from '../api.js';
-import { h, notice } from '../dom.js';
-import { tied } from '../format.js';
+import { h, keptRows, notice } from '../dom.js';
+import { fewNames, tied } from '../format.js';
+import { keepFresh } from '../refresh.js';
 import { weekHeader } from './week.js';
 
 export async function shopping({ monday: current }, asked) {
   const monday = asked ?? current;
   const path = `/shopping/${monday}`;
-  const body = h('div', {});
+  let needed = [];
   // Ticks are saved one after another, so the last tap is the one that stays.
   let saving = Promise.resolve();
   const save = (item) => {
@@ -15,11 +16,11 @@ export async function shopping({ monday: current }, asked) {
     return saving;
   };
 
-  const row = (item, update) => {
+  const toBuy = keptRows((item) => item.key, (item) => {
     // What the server knows; the box shows it again when a tap fails.
     let saved = item.bought;
     let taps = 0;
-    const tick = async ({ target }) => {
+    const tick = ({ target }) => change(async () => {
       const tap = ++taps;
       const wanted = target.checked;
       item.bought = wanted;
@@ -39,49 +40,59 @@ export async function shopping({ monday: current }, asked) {
           update();
         }
       }
-    };
+    });
     return h('li', {},
       h('label', { class: 'check' },
-        h('input', { type: 'checkbox', checked: item.bought, onchange: tick }),
-        h('span', {}, item.name, h('small', {}, item.meals.map(tied).join(', ') || 'koupeno dřív')),
+        h('input', { type: 'checkbox', checked: item.bought, 'data-focus': item.key, onchange: tick }),
+        h('span', {}, item.name, h('small', {}, fewNames(item.meals.map(tied)) || 'koupeno dřív')),
         h('span', { class: 'quantity' }, item.quantity ?? '')));
-  };
+  });
+  const atHome = keptRows((item) => item.key, (item) =>
+    h('li', {}, h('span', { class: 'quantity' }, item.quantity ?? ''), h('span', {}, item.name)));
+  const incomplete = keptRows((meal) => meal.id, (meal) =>
+    h('li', {}, h('a', { href: `#/jidla/${meal.id}/upravit` }, tied(meal.name))));
 
-  const draw = (items) => {
-    const needed = items.filter((item) => !item.at_home);
-    const home = items.filter((item) => item.at_home);
-    const stock = h('button', {
-      onclick: async () => {
-        await saving.catch(() => {});
-        const keys = needed.filter((item) => item.bought).map((item) => item.key);
-        const rest = await post(`${path}/stock`, { keys });
-        draw(rest);
-        notice(rest.some((item) => item.bought && keys.includes(item.key))
-          ? 'Přesunuto. Co zůstalo zaškrtnuté, se do seznamu Doma zapsat nedá.'
-          : 'Koupené suroviny jsou teď v seznamu Doma.');
-      },
-    }, 'Koupené přesunout do Doma');
-    const update = () => { stock.hidden = !needed.some((item) => item.bought); };
+  const move = () => change(async () => {
+    await saving.catch(() => {});
+    const keys = needed.filter((item) => item.bought).map((item) => item.key);
+    const rest = await post(`${path}/stock`, { keys });
+    draw(rest);
+    notice(rest.items.some((item) => item.bought && keys.includes(item.key))
+      ? 'Přesunuto. Co zůstalo zaškrtnuté, se do seznamu Doma zapsat nedá.'
+      : 'Koupené suroviny jsou teď v seznamu Doma.');
+  });
+
+  const list = h('ul', { class: 'shopping' });
+  const stock = h('button', { onclick: move }, 'Koupené přesunout do Doma');
+  const nothing = h('div', {},
+    h('p', {}, 'Seznam se skládá ze surovin naplánovaných jídel. Zatím v něm nic není.'),
+    h('a', { class: 'button', href: `#/tyden/${monday}` }, 'Otevřít jídelníček'));
+  const complete = h('p', {}, 'Všechno potřebné je doma.');
+  const homeList = h('ul', { class: 'ingredients' });
+  const home = h('div', {},
+    h('h2', {}, 'Doma už je'),
+    h('p', { class: 'meta' }, 'Jen zkontroluj, jestli to bude stačit.'),
+    homeList);
+  const missingList = h('ul', { class: 'names' });
+  const missing = h('div', { class: 'missing' }, h('span', {}, 'U těchto jídel chybí suroviny: '), missingList);
+
+  const update = () => { stock.hidden = !needed.some((item) => item.bought); };
+  const draw = ({ items, without_ingredients: without }) => {
+    needed = toBuy(list, items.filter((item) => !item.at_home));
+    const stocked = items.filter((item) => item.at_home);
+    atHome(homeList, stocked);
+    incomplete(missingList, without);
+    list.hidden = !needed.length;
+    home.hidden = !stocked.length;
+    missing.hidden = !without.length;
+    complete.hidden = !stocked.length || needed.length > 0;
+    nothing.hidden = items.length > 0 || without.length > 0;
     update();
-    if (!items.length) {
-      body.replaceChildren(
-        h('p', {}, 'Seznam se skládá ze surovin naplánovaných jídel. Zatím v něm nic není.'),
-        h('a', { class: 'button', href: `#/tyden/${monday}` }, 'Otevřít jídelníček'));
-      return;
-    }
-    body.replaceChildren(...[
-      needed.length > 0
-        ? h('ul', { class: 'shopping' }, needed.map((item) => row(item, update)))
-        : h('p', {}, 'Všechno potřebné je doma.'),
-      stock,
-      home.length > 0 && h('div', {},
-        h('h2', {}, 'Doma už je'),
-        h('p', { class: 'meta' }, 'Jen zkontroluj, jestli to bude stačit.'),
-        h('ul', { class: 'ingredients' }, home.map((item) => h('li', {},
-          h('span', { class: 'quantity' }, item.quantity ?? ''), h('span', {}, item.name))))),
-    ].filter(Boolean));
   };
 
+  const content = h('section', {}, weekHeader('Nákup', 'nakup', monday, current),
+    nothing, complete, list, stock, missing, home);
+  const change = keepFresh(content, () => get(path), draw);
   draw(await get(path));
-  return h('section', {}, weekHeader('Nákup', 'nakup', monday, current), body);
+  return content;
 }

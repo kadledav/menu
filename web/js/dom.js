@@ -58,6 +58,35 @@ export function redraw(parent, ...children) {
   (same || parent.querySelector('[data-autofocus]') || parent.querySelector('button, a, input, select'))?.focus();
 }
 
+/**
+ * Rows of a list that is drawn again and again: `draw(list, items)` keeps the
+ * element of every item that did not change, and with it the focus, the scroll
+ * position and a tap that is just happening. `keyOf` tells the items apart.
+ * Returns the items as their rows know them.
+ */
+export function keptRows(keyOf, row) {
+  let kept = new Map();
+  return (list, items) => {
+    const active = document.activeElement;
+    const focus = list.contains(active) ? active.dataset.focus : undefined;
+    const next = new Map(items.map((item) => {
+      const old = kept.get(keyOf(item));
+      const same = old && JSON.stringify(old.item) === JSON.stringify(item);
+      return [keyOf(item), same ? old : { item, element: row(item) }];
+    }));
+    kept = next;
+    const wanted = [...next.values()].map(({ element }) => element);
+    for (const element of [...list.children]) if (!wanted.includes(element)) element.remove();
+    wanted.forEach((element, index) => {
+      if (list.children[index] !== element) list.insertBefore(element, list.children[index] ?? null);
+    });
+    if (focus && !list.contains(document.activeElement)) {
+      list.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
+    }
+    return [...next.values()].map(({ item }) => item);
+  };
+}
+
 // The dots of a line that does not fit would hang at an end of a row, so its
 // parts then go one below the other, without them.
 const fitted = new ResizeObserver((entries) => requestAnimationFrame(() => {
@@ -82,8 +111,6 @@ const ICONS = {
   pantry: 'M6 3.5h12v17H6zM6 10h12M9 6v1.5M9 13v3',
   meals: 'M5 6h14M5 12h14M5 18h9',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
-  locked: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
-  unlocked: 'M6 11h12v9H6zM8.5 11V7a3.5 3.5 0 0 1 6.8-1.2',
   previous: 'M14.5 5.5 8 12l6.5 6.5',
   next: 'M9.5 5.5 16 12l-6.5 6.5',
   edit: 'M5 19l.8-3.8L15.5 5.5l3 3L8.8 18.2zM13.5 7.5l3 3',

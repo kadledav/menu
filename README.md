@@ -7,9 +7,11 @@ in Czech. MIT licensed.*
 
 Co k večeři? Malá aplikace pro jednu domácnost, která běží na vlastním serveru.
 
-- Vybere večeři na dnešek nebo na celý týden z vašeho seznamu jídel.
-- Umí počítat s tím, kdo jí (dva nebo rodina), s časem na vaření a s tím, co je doma.
+- Vybere večeři na dnešek nebo doplní prázdné dny v týdnu z vašeho seznamu jídel.
+- Umí počítat s tím, kdo jí (dva nebo rodina), s časem na vaření, s tím, co je doma,
+  a s tím, co je potřeba spotřebovat.
 - Sestaví nákupní seznam a ukáže recept přepočtený na počet porcí.
+- Nákup a Doma se na všech telefonech samy obnovují, takže nakupovat můžou dva najednou.
 - Ke každému jídlu může mít fotku. Zmenší ji už telefon a údaje o místě z ní odstraní.
 - Ovládá se z mobilu; přihlašuje se jedním společným heslem.
 
@@ -76,6 +78,23 @@ udělat i za běhu.
 
 Zálohujte data, v compose souboru změňte tag i digest a spusťte
 `docker compose up -d`. Starší verze neotevře databázi, kterou už převedla novější.
+Verze 0.2.0 databázi z 0.1 převede při prvním spuštění, zpátky na 0.1 se dá vrátit
+jen ze zálohy. Zámky dnů v jídelníčku zmizí, plánování naplánované dny samo nemění.
+
+## Co je doma
+
+- Nakoupené suroviny si pamatují poslední večeři, na kterou se kupovaly. Počítají
+  se jen do ní, na pozdější večeři se koupí znovu. Pak se přesunou do části „Asi už
+  došlo“ a po 14 dnech samy zmizí. Tlačítkem „Ještě je“ zůstanou natrvalo.
+- Co napíšete ručně, zůstane, dokud to neodeberete.
+- Klepnutím označíte, co je potřeba spotřebovat. Výběr večeře to pak nabídne.
+- Různé tvary slova jsou jedna surovina (`mrkev`, `2 mrkve`). Konkrétnější surovina
+  doma stačí na obecnější (červená cibule na cibuli), naopak ne.
+- Obyčejná voda se nekupuje a mezi chybějící suroviny se nepočítá.
+
+Nákupní seznam zaokrouhluje nahoru na to, co se dá koupit: kusy na celé, gramy
+a mililitry na desítky. Lžíce a špetky v něm množství nemají. Recept ukazuje
+množství přesně.
 
 ## Zápis ingrediencí
 

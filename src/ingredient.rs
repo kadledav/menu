@@ -1,47 +1,61 @@
 //! Ingredient lines as people write them: "500 g mleté hovězí", "cibule 2 ks",
 //! "2 stroužky česneku, nadrobno", "sůl".
 
-use crate::text::{fold, stems};
+use crate::food::{Food, is_tap_water, key_of};
+use crate::text::fold;
 
 /// A unit that is counted, with its Czech forms: 1, 2–4, 5+, and a fraction.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Counted {
     forms: [&'static str; 4],
+    /// A spoon or a pinch: nobody buys food by it.
+    spoon: bool,
 }
 
 const COUNTED: &[Counted] = &[
     Counted {
         forms: ["lžíce", "lžíce", "lžic", "lžíce"],
+        spoon: true,
     },
     Counted {
         forms: ["lžička", "lžičky", "lžiček", "lžičky"],
+        spoon: true,
     },
     Counted {
         forms: ["hrnek", "hrnky", "hrnků", "hrnku"],
+        spoon: false,
     },
     Counted {
         forms: ["stroužek", "stroužky", "stroužků", "stroužku"],
+        spoon: false,
     },
     Counted {
         forms: ["plechovka", "plechovky", "plechovek", "plechovky"],
+        spoon: false,
     },
     Counted {
         forms: ["konzerva", "konzervy", "konzerv", "konzervy"],
+        spoon: false,
     },
     Counted {
         forms: ["balení", "balení", "balení", "balení"],
+        spoon: false,
     },
     Counted {
         forms: ["svazek", "svazky", "svazků", "svazku"],
+        spoon: false,
     },
     Counted {
         forms: ["plátek", "plátky", "plátků", "plátku"],
+        spoon: false,
     },
     Counted {
         forms: ["kostka", "kostky", "kostek", "kostky"],
+        spoon: false,
     },
     Counted {
         forms: ["špetka", "špetky", "špetek", "špetky"],
+        spoon: true,
     },
 ];
 
@@ -258,21 +272,17 @@ fn unit(word: &str) -> Option<(Unit, f64)> {
 impl Ingredient {
     /// Equal for the same food in different recipes.
     pub fn key(&self) -> String {
-        let stems = stems(&self.name);
-        if stems.is_empty() {
-            // Nothing but signs, such as an emoji.
-            return fold(&self.name);
-        }
-        stems.join(" ")
+        key_of(&self.name)
     }
 
-    /// Is the food covered by something at home? Every word of the stocked
-    /// name must be in the ingredient: "rýže" covers "rýže basmati".
-    pub fn is_covered_by(&self, stocked: &[Vec<String>]) -> bool {
-        let words = stems(&self.name);
-        stocked
-            .iter()
-            .any(|item| !item.is_empty() && item.iter().all(|word| words.contains(word)))
+    /// `None` when the name has no word in it.
+    pub fn food(&self) -> Option<Food> {
+        Food::named(&self.name)
+    }
+
+    /// Does it have to be bought or be at home?
+    pub fn is_needed(&self) -> bool {
+        !is_tap_water(&self.name)
     }
 
     pub fn scaled(mut self, factor: f64) -> Self {
@@ -283,10 +293,29 @@ impl Ingredient {
     }
 }
 
+impl Quantity {
+    /// How much to buy, in words: whole pieces and tens of grams. `None` for
+    /// spoons and pinches.
+    pub fn to_buy(self) -> Option<String> {
+        let up_to = |step: f64| {
+            // A sum may be a hair above the number it stands for.
+            (self.amount / step - 1e-6).ceil().max(1.0) * step
+        };
+        let amount = match self.unit {
+            Unit::Counted(Counted { spoon: true, .. }) => return None,
+            Unit::Piece | Unit::Counted(_) => up_to(1.0),
+            Unit::Gram | Unit::Millilitre if self.amount < 10.0 => self.amount,
+            Unit::Gram | Unit::Millilitre => up_to(10.0),
+        };
+        Some(Self { amount, ..self }.to_string())
+    }
+}
+
+/// As exact as a cook can read it.
 impl std::fmt::Display for Quantity {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.unit {
-            Unit::Piece => write!(f, "{}×", decimal(self.amount)),
+            Unit::Piece => write!(f, "{}×", fraction(self.amount)),
             Unit::Gram => metric(f, self.amount, "g", "kg"),
             Unit::Millilitre => metric(f, self.amount, "ml", "l"),
             Unit::Counted(counted) => {
@@ -300,9 +329,28 @@ impl std::fmt::Display for Quantity {
                 } else {
                     2
                 };
-                write!(f, "{} {}", decimal(self.amount), counted.forms[form])
+                write!(f, "{} {}", fraction(self.amount), counted.forms[form])
             }
         }
+    }
+}
+
+/// "1½" where there is such a sign, otherwise a decimal number.
+fn fraction(value: f64) -> String {
+    const SIGNS: [(f64, char); 5] = [
+        (0.25, '¼'),
+        (1.0 / 3.0, '⅓'),
+        (0.5, '½'),
+        (2.0 / 3.0, '⅔'),
+        (0.75, '¾'),
+    ];
+    let sign = SIGNS
+        .iter()
+        .find(|(part, _)| (value.fract() - part).abs() < 0.005);
+    match sign {
+        Some((_, sign)) if value < 1.0 => sign.to_string(),
+        Some((_, sign)) => format!("{}{sign}", value.trunc()),
+        None => decimal(value),
     }
 }
 
@@ -350,9 +398,9 @@ mod tests {
             ("mléko 2 l", "2 l", "mléko"),
             ("cibule 2 ks", "2×", "cibule"),
             ("3 vejce", "3×", "vejce"),
-            ("1/2 lžičky kmín", "0,5 lžičky", "kmín"),
-            ("1 1/2 hrnku rýže", "1,5 hrnku", "rýže"),
-            ("½ citron", "0,5×", "citron"),
+            ("1/2 lžičky kmín", "½ lžičky", "kmín"),
+            ("1 1/2 hrnku rýže", "1½ hrnku", "rýže"),
+            ("½ citron", "½×", "citron"),
             ("5 stroužků česnek", "5 stroužků", "česnek"),
             ("- sůl", "", "sůl"),
             ("1 ČL cukru", "1 lžička", "cukru"),
@@ -387,7 +435,7 @@ mod tests {
             ("cibule 2 ks (nadrobno)", "2×", "cibule", "nadrobno"),
             ("mléko 1,5 l, plnotučné", "1,5 l", "mléko", "plnotučné"),
             ("mléko 1,5 l (plnotučné)", "1,5 l", "mléko", "plnotučné"),
-            ("máslo 1 1/2 lžíce, změklé", "1,5 lžíce", "máslo", "změklé"),
+            ("máslo 1 1/2 lžíce, změklé", "1½ lžíce", "máslo", "změklé"),
             ("vejce 3, velká", "3×", "vejce", "velká"),
             (
                 "brambory 4 ks, krájené na 8",
@@ -437,13 +485,55 @@ mod tests {
         assert_eq!(scaled(0.5).as_deref(), Some("1 stroužek"));
         assert_eq!(scaled(2.0).as_deref(), Some("4 stroužky"));
         assert_eq!(scaled(3.0).as_deref(), Some("6 stroužků"));
-        assert_eq!(scaled(0.75).as_deref(), Some("1,5 stroužku"));
+        assert_eq!(scaled(0.75).as_deref(), Some("1½ stroužku"));
     }
 
     #[test]
-    fn stocked_food_covers_its_variants() {
-        let rice = parse_line("200 g rýže basmati").expect("parsed");
-        assert!(rice.is_covered_by(&[stems("rýži")]));
-        assert!(!rice.is_covered_by(&[stems("rýže jasmínová")]));
+    fn the_shop_gets_whole_pieces_and_tens_of_grams() {
+        let cases = [
+            ("1/2 brokolice", Some("1×")),
+            ("1,2 citron", Some("2×")),
+            ("3 vejce", Some("3×")),
+            ("1/4 svazek pažitka", Some("1 svazek")),
+            ("1,5 plechovky cizrna", Some("2 plechovky")),
+            ("4,5 stroužku česnek", Some("5 stroužků")),
+            ("1,5 hrnku rýže", Some("2 hrnky")),
+            ("2 lžíce olej", None),
+            ("1/2 lžičky kmín", None),
+            ("1 špetka sůl", None),
+            ("333,3 g mouka", Some("340 g")),
+            ("500 g mouka", Some("500 g")),
+            ("12,5 g droždí", Some("20 g")),
+            ("7,5 g droždí", Some("7,5 g")),
+            ("991 ml mléko", Some("1 l")),
+            ("1,333 l mléko", Some("1,34 l")),
+        ];
+        for (line, expected) in cases {
+            let quantity = parse_line(line).and_then(|i| i.quantity).expect(line);
+            assert_eq!(quantity.to_buy().as_deref(), expected, "{line}");
+        }
+        // Three times 0.1 is more than 0.3 for a computer.
+        let sum = Quantity {
+            amount: (0.1 + 0.2) * 10.0,
+            unit: Unit::Piece,
+        };
+        assert_eq!(sum.to_buy().as_deref(), Some("3×"));
+    }
+
+    #[test]
+    fn a_recipe_shows_usual_fractions() {
+        for (amount, shown) in [
+            (0.25, "¼×"),
+            (0.5, "½×"),
+            (1.75, "1¾×"),
+            (4.0 / 6.0, "⅔×"),
+            (2.0 + 1.0 / 3.0, "2⅓×"),
+            (0.1, "0,1×"),
+            (0.999, "1×"),
+            (3.0, "3×"),
+        ] {
+            let unit = Unit::Piece;
+            assert_eq!(Quantity { amount, unit }.to_string(), shown);
+        }
     }
 }

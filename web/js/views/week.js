@@ -22,26 +22,21 @@ export async function week({ today, monday: current, meal_count: count }, asked)
   const monday = asked ?? current;
   const list = h('ol', { class: 'week' });
   const save = (day, change) => put(`/day/${day.date}`, {
-    who: day.who, meal_id: day.meal?.id ?? null, locked: day.locked, revision: day.revision, ...change,
+    who: day.who, revision: day.revision, ...change,
   });
   const reload = async () => draw(await get(`/week/${monday}`));
   let days = await get(`/week/${monday}`);
 
   const row = (day) => {
     const past = day.date < today;
-    const lockLabel = day.locked ? 'Zamčeno, odemknout' : 'Zamknout jídlo';
     const name = day.meal
-      ? h('a', { href: `#/jidla/${day.meal.id}/${day.who}` }, tied(day.meal.name))
+      ? h('a', { href: `#/jidla/${day.meal.id}/${day.who}/${day.date}` }, tied(day.meal.name))
       : h('span', { class: 'empty' }, day.who === 'nobody' ? 'Nevaříme' : past ? 'Nic zapsaného' : 'Zatím nic');
     return h('li', { class: [past && 'past', day.date === today && 'today'].filter(Boolean).join(' ') },
       h('span', { class: 'day', 'aria-label': weekday(day.date) }, shortDay(day.date), h('small', {}, dayMonth(day.date))),
       day.meal ? thumb(day.meal) : h('span', { class: 'thumb none' }),
       h('div', { class: 'dish' }, name,
         day.meal && h('small', {}, dotted(forWhom(day.who), minutes(day.meal.minutes)))),
-      !past && day.meal && h('button', {
-        class: 'icon-button', 'data-focus': `lock-${day.date}`, 'aria-label': `${lockLabel}: ${weekday(day.date)}`, 'aria-pressed': String(day.locked),
-        onclick: async () => { await save(day, { locked: !day.locked }); await reload(); },
-      }, icon(day.locked ? 'locked' : 'unlocked')),
       !past && h('button', { class: 'icon-button', 'data-focus': `edit-${day.date}`, 'aria-label': `Změnit ${weekday(day.date)}`, onclick: () => editDay(day) }, icon('edit')));
   };
 
@@ -83,7 +78,7 @@ export async function week({ today, monday: current, meal_count: count }, asked)
       const submit = async (event) => {
         event.preventDefault();
         const meal = pick.value && who !== 'nobody' ? Number(pick.value) : null;
-        await save(day, { who, meal_id: meal, locked: meal !== null || who === 'nobody' });
+        await save(day, { who, meal_id: meal });
         close();
       };
       return h('form', { onsubmit: submit },
@@ -97,32 +92,51 @@ export async function week({ today, monday: current, meal_count: count }, asked)
     await reload();
   };
 
-  const open = () => days.filter((day) => day.date >= today && !day.locked);
-
   const planWeek = async () => {
     await sheet('Naplánovat týden', (close) => {
-      const asked = open().map((day) => ({ date: day.date, who: day.who, revision: day.revision }));
+      // A day when nobody cooks is decided too, only a change of the day can undo it.
+      const ahead = days.filter((day) => day.date >= today && (day.meal || day.who !== 'nobody'))
+        .map((day) => ({ date: day.date, who: day.who, revision: day.revision, planned: Boolean(day.meal) }));
+      const asked = () => ahead.filter((day) => !day.planned || replan.checked);
       let limit = '60';
+      const replan = h('input', { type: 'checkbox', onchange: () => update() });
       const home = h('input', { type: 'checkbox' });
-      const submit = async (event) => {
-        event.preventDefault();
-        draw(await post(`/week/${monday}`, {
-          days: asked, workday_minutes: limit ? Number(limit) : null, prefer_at_home: home.checked,
-        }));
-        close();
-      };
-      return h('form', { onsubmit: submit },
-        h('p', {}, 'Kdo bude večeřet? Zamčené dny zůstanou, ostatní dostanou nové jídlo.'),
-        asked.map((day) => choices({
-          name: `who-${day.date}`, legend: weekday(day.date), options: WHO, value: day.who,
-          onpick: (value) => { day.who = value; },
-        })),
+      const rows = new Map(ahead.map((day) => [day, choices({
+        name: `who-${day.date}`, legend: weekday(day.date), options: WHO, value: day.who,
+        onpick: (value) => { day.who = value; },
+      })]));
+      const promise = h('p', {});
+      const full = h('p', {}, 'Všechny dny už jsou naplánované.');
+      const people = h('p', {}, 'Kdo bude večeřet?');
+      const details = h('div', { class: 'fields' },
         choices({
           name: 'limit', legend: 'Kolik času je ve všední dny?', options: TIME_LIMITS, value: limit,
           onpick: (value) => { limit = value; },
         }),
         h('label', { class: 'check' }, home, h('span', {}, 'Vařit hlavně z toho, co je doma')),
         h('div', { class: 'actions' }, h('button', { class: 'primary' }, 'Naplánovat')));
+      const update = () => {
+        const shown = asked();
+        for (const [day, row] of rows) row.hidden = !shown.includes(day);
+        promise.textContent = replan.checked ? 'Dny, kdy se nevaří, zůstanou.' : 'Doplní se jen prázdné dny.';
+        full.hidden = shown.length > 0;
+        people.hidden = !shown.length;
+        details.hidden = !shown.length;
+      };
+      update();
+      const submit = async (event) => {
+        event.preventDefault();
+        const chosen = asked().map(({ date, who, revision }) => ({ date, who, revision }));
+        draw(await post(`/week/${monday}`, {
+          days: chosen, workday_minutes: limit ? Number(limit) : null, prefer_at_home: home.checked, replan: replan.checked,
+        }));
+        close();
+      };
+      return h('form', { onsubmit: submit },
+        promise,
+        ahead.some((day) => day.planned)
+          && h('label', { class: 'check' }, replan, h('span', {}, 'Vybrat znovu i naplánovaná jídla')),
+        full, people, [...rows.values()], details);
     });
   };
 
