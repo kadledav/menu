@@ -1,7 +1,7 @@
 // Routes, the tab bar and what happens when a screen fails to load.
 
 import { ApiError, LoginNeeded, get } from './api.js';
-import { h, icon, notice } from './dom.js';
+import { closeSheets, h, icon, notice } from './dom.js';
 import { login } from './views/login.js';
 import { mealForm, meals, namesForm } from './views/meals.js';
 import { pantry } from './views/pantry.js';
@@ -27,7 +27,7 @@ const ROUTES = [
   [/^nakup(?:\/([\d-]+))?$/, 'nakup', shopping],
   [/^doma$/, 'doma', pantry],
   [/^jidla$/, 'jidla', meals],
-  [/^jidla\/nove$/, 'jidla', () => mealForm()],
+  [/^jidla\/nove$/, 'jidla', mealForm],
   [/^jidla\/seznam$/, 'jidla', namesForm],
   [/^jidla\/(\d+)\/upravit$/, 'jidla', mealForm],
   [/^jidla\/(\d+)(?:\/(two|family))?$/, 'jidla', recipe],
@@ -52,6 +52,7 @@ async function show() {
   }
   // Another screen was opened meanwhile.
   if (turn !== latest) return;
+  closeSheets();
   tabs.hidden = content.classList.contains('login');
   for (const link of tabs.children) {
     if (link.dataset.tab === tab) link.setAttribute('aria-current', 'page');

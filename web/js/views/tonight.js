@@ -1,7 +1,7 @@
 // Tonight: a few questions, then one meal at a time until somebody agrees.
 
 import { get, post, put } from '../api.js';
-import { h } from '../dom.js';
+import { h, redraw } from '../dom.js';
 import { TIME_LIMITS, dayMonth, forWhom, joined, lastEaten, minutes, weekday } from '../format.js';
 import { recipeBody } from './recipe.js';
 
@@ -11,6 +11,8 @@ const QUESTIONS = [
   { key: 'home', ask: 'Vařit hlavně z toho, co je doma?', options: [['yes', 'Ano'], ['no', 'Nemusí být']] },
 ];
 
+const CHIPS = { time: { '': 'Na čase nezáleží' }, home: { yes: 'Z toho, co je doma', no: 'Klidně dokoupit' } };
+
 export async function tonight({ today, monday, meal_count: count }) {
   const day = (await get(`/week/${monday}`)).find((item) => item.date === today);
   const body = h('div', { class: 'tonight' });
@@ -19,7 +21,7 @@ export async function tonight({ today, monday, meal_count: count }) {
 
   const showPlanned = async (id, who) => {
     const recipe = await get(`/meals/${id}?who=${who}`);
-    body.replaceChildren(
+    redraw(body,
       h('div', { class: 'plate' },
         h('h1', {}, recipe.name),
         h('p', { class: 'meta' }, joined(minutes(recipe.minutes), forWhom(who)))),
@@ -27,8 +29,8 @@ export async function tonight({ today, monday, meal_count: count }) {
       h('button', { onclick: restart }, 'Vybrat něco jiného'));
   };
 
-  const showNobody = () => body.replaceChildren(
-    h('div', { class: 'plate' }, h('h1', {}, 'Dnes se nevaří'), h('p', { class: 'meta' }, 'Dobrou chuť jinde.')),
+  const showNobody = () => redraw(body,
+    h('div', { class: 'plate' }, h('h1', {}, 'Dnes se nevaří'), h('p', { class: 'meta' }, 'Dnes má kuchyň volno.')),
     h('button', { onclick: restart }, 'Přece jen něco vybrat'));
 
   const save = (who, meal) => put(`/day/${today}`, { who, meal_id: meal, locked: true });
@@ -55,17 +57,18 @@ export async function tonight({ today, monday, meal_count: count }) {
     .filter(({ key }) => key in answers)
     .map(({ key, ask, options }) => {
       const label = options.find(([value]) => value === answers[key])[1];
-      const text = key === 'home' ? (answers.home === 'yes' ? 'Z toho, co je doma' : 'Klidně dokoupit') : label;
+      // "Ano" or "Je to jedno" say nothing once the question is gone.
+      const text = CHIPS[key]?.[answers[key]] ?? label;
       return h('button', { class: 'chip', 'aria-label': `${ask} ${label}. Změnit`, onclick: () => reopen(key) }, text);
     }));
 
   const step = async () => {
     const question = QUESTIONS.find(({ key }) => !(key in answers));
     if (question) {
-      body.replaceChildren(given(),
+      redraw(body, given(),
         h('h1', {}, question.ask),
-        h('div', { class: 'answers' }, question.options.map(([value, label]) =>
-          h('button', { onclick: () => answer(question.key, value) }, label))));
+        h('div', { class: 'answers' }, question.options.map(([value, label], index) =>
+          h('button', { 'data-autofocus': index === 0, onclick: () => answer(question.key, value) }, label))));
       return;
     }
     const { suggestion } = await post('/suggest', {
@@ -75,7 +78,7 @@ export async function tonight({ today, monday, meal_count: count }) {
       prefer_at_home: answers.home === 'yes',
       exclude: refused,
     });
-    body.replaceChildren(given(), suggestion ? offer(suggestion) : nothingLeft());
+    redraw(body, given(), suggestion ? offer(suggestion) : nothingLeft());
   };
 
   const offer = ({ meal, days_since: days, at_home: home, ingredients }) => h('div', {},
@@ -85,13 +88,13 @@ export async function tonight({ today, monday, meal_count: count }) {
       ingredients > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`)),
     h('div', { class: 'actions' },
       h('button', {
-        class: 'primary',
+        class: 'primary', 'data-focus': 'accept', 'data-autofocus': true,
         onclick: async () => {
           await save(answers.who, meal.id);
           await showPlanned(meal.id, answers.who);
         },
       }, 'Dáme si to'),
-      h('button', { onclick: () => { refused.push(meal.id); return step(); } }, 'Něco jiného')));
+      h('button', { 'data-focus': 'accept-other', onclick: () => { refused.push(meal.id); return step(); } }, 'Něco jiného')));
 
   const nothingLeft = () => h('div', {},
     h('div', { class: 'plate' },
@@ -107,7 +110,7 @@ export async function tonight({ today, monday, meal_count: count }) {
 
   if (day.meal) await showPlanned(day.meal.id, day.who);
   else if (day.locked && day.who === 'nobody') showNobody();
-  else if (count === 0) body.replaceChildren(firstSteps());
+  else if (count === 0) redraw(body, firstSteps());
   else await step();
 
   return h('section', {}, h('p', { class: 'date' }, `${weekday(today)} ${dayMonth(today)}`), body);

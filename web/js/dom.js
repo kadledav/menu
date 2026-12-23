@@ -2,6 +2,25 @@
 // nothing typed by a person can become markup.
 
 /**
+ * One action per tap: a listener that is still running ignores further clicks
+ * and submits, and so does the second click of a double click, which would
+ * otherwise land on whatever the first one has just drawn there.
+ */
+function once(listener) {
+  let running = false;
+  return async (event) => {
+    if (event.type === 'submit') event.preventDefault();
+    if (running || (event.type === 'click' && event.detail > 1)) return;
+    running = true;
+    try {
+      await listener(event);
+    } finally {
+      running = false;
+    }
+  };
+}
+
+/**
  * An element. `on…` attributes take listeners, `true` sets a bare attribute,
  * `false`, null and undefined leave it out. Empty children are skipped.
  */
@@ -11,7 +30,10 @@ export function h(tag, attrs = {}, ...children) {
 
 function build(element, attrs, children) {
   for (const [name, value] of Object.entries(attrs)) {
-    if (typeof value === 'function') element.addEventListener(name.slice(2).toLowerCase(), value);
+    if (typeof value === 'function') {
+      const type = name.slice(2).toLowerCase();
+      element.addEventListener(type, type === 'click' || type === 'submit' ? once(value) : value);
+    }
     else if (value === true) element.setAttribute(name, '');
     else if (value !== false && value != null) element.setAttribute(name, String(value));
   }
@@ -19,6 +41,21 @@ function build(element, attrs, children) {
     if (child != null && child !== false) element.append(child);
   }
   return element;
+}
+
+/**
+ * Replaces the content of `parent`. When the keyboard focus was inside, it moves
+ * to the control with the same `data-focus`, or else to the one marked
+ * `data-autofocus`, or else to the first one.
+ */
+export function redraw(parent, ...children) {
+  const active = document.activeElement;
+  const held = parent.contains(active);
+  const key = active?.dataset?.focus;
+  parent.replaceChildren(...children.flat().filter(Boolean));
+  if (!held) return;
+  const same = key && parent.querySelector(`[data-focus="${CSS.escape(key)}"]`);
+  (same || parent.querySelector('[data-autofocus]') || parent.querySelector('button, a, input, select'))?.focus();
 }
 
 const ICONS = {
@@ -65,6 +102,9 @@ export function sheet(title, fill) {
       if (event.target === dialog) dialog.close();
     });
     dialog.addEventListener('close', () => {
+      // A notice shown over the sheet outlives it.
+      const shown = dialog.querySelector('#notice');
+      if (shown) document.body.append(shown);
       dialog.remove();
       resolve();
     });
@@ -73,11 +113,19 @@ export function sheet(title, fill) {
   });
 }
 
+/** Closes any open sheet, when the screen under it goes away. */
+export function closeSheets() {
+  for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+}
+
 let noticeTimer = 0;
 
 /** A short message at the bottom of the screen. */
 export function notice(text) {
   const element = document.getElementById('notice');
+  // An open sheet covers the rest of the page, so the notice has to be in it.
+  const home = document.querySelector('dialog[open]') ?? document.body;
+  if (element.parentElement !== home) home.append(element);
   element.textContent = text;
   element.classList.add('shown');
   clearTimeout(noticeTimer);

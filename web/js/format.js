@@ -37,4 +37,4 @@ export function lastEaten(days) {
 
 /** "30 min · pro dva", without the empty parts. */
 export const joined = (...parts) => parts.filter(Boolean).join(' · ');
-export const minutes = (value) => value && `${value} min`;
+export const minutes = (value) => value && `${value}\u00a0min`;

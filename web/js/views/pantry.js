@@ -1,5 +1,5 @@
 import { get, post, remove } from '../api.js';
-import { h, icon } from '../dom.js';
+import { h, icon, redraw } from '../dom.js';
 
 export async function pantry() {
   const list = h('ul', { class: 'stock' });
@@ -7,7 +7,7 @@ export async function pantry() {
 
   const draw = (items) => {
     empty.hidden = items.length > 0;
-    list.replaceChildren(...items.map((item) => h('li', {},
+    redraw(list, items.map((item) => h('li', {},
       h('span', {}, item.name),
       h('button', {
         class: 'icon-button', 'aria-label': `${item.name} došlo`,

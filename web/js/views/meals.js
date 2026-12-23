@@ -39,9 +39,9 @@ const field = (id, label, input, hint) => {
     hint && h('small', { id: `${id}-hint` }, hint));
 };
 
-export async function mealForm(start, id) {
+export async function mealForm({ settings }, id) {
   const meal = id ? await get(`/meals/${id}`) : {
-    name: '', servings: 4, minutes: null, kids_eat: true, ingredients: '', steps: '',
+    name: '', servings: settings.portions_family, minutes: null, kids_eat: true, ingredients: '', steps: '',
   };
   const name = h('input', { required: true, maxlength: 120, value: meal.name, autocomplete: 'off' });
   const time = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 1440, value: meal.minutes });

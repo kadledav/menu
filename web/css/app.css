@@ -40,15 +40,16 @@ body {
   min-height: 100dvh;
   background: var(--ground);
   color: var(--ink);
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 main {
   max-width: 38rem;
   margin: 0 auto;
   padding: calc(1.25rem + env(safe-area-inset-top)) 1rem calc(6.5rem + env(safe-area-inset-bottom));
-  outline: none;
 }
+/* Focused by the script after every screen change, not a control. */
+main:focus { outline: none; }
 
 h1, h2 { font-family: var(--round); line-height: 1.15; text-wrap: balance; margin: 0; }
 h1 { font-size: 1.9rem; font-weight: 700; }
@@ -95,7 +96,7 @@ button:active, .button:active { transform: translateY(1px); }
 .icon-button[aria-pressed="false"] { color: var(--muted); }
 
 .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.5rem 0 1rem; }
-.actions > * { flex: 1 1 9rem; }
+.actions > * { flex: 1 1 9rem; padding-inline: 0.5rem; }
 
 input:not([type="checkbox"], [type="radio"]), select, textarea {
   width: 100%;
@@ -183,6 +184,8 @@ form.plate h1 { text-align: center; }
 .answers { display: grid; gap: 0.75rem; margin-top: 1.5rem; }
 .answers button { min-height: 4.25rem; border-radius: 1.25rem; background: var(--enamel); font-size: 1.2rem; }
 .tonight > button { width: 100%; margin-top: 1.5rem; }
+.tonight .plate + button { width: 100%; margin-top: 1rem; }
+h2 + button { margin-top: 0.75rem; }
 
 /* ── lists ────────────────────────────────────────────────────────────── */
 
@@ -201,7 +204,7 @@ form.plate h1 { text-align: center; }
 .dish { flex: 1; min-width: 0; display: grid; }
 .dish a { color: var(--ink); font-weight: 600; text-decoration: none; padding: 0.2rem 0; }
 .today { box-shadow: inset 6px 0 0 var(--mustard); }
-.past .dish, .past .day { opacity: 0.65; }
+.past, .past .dish a { color: var(--muted); }
 
 .meals a { display: grid; padding: 0.7rem 1rem; color: var(--ink); font-weight: 600; text-decoration: none; }
 .meals small { font-weight: 400; }
@@ -253,6 +256,7 @@ form.plate h1 { text-align: center; }
   background: var(--ink);
   color: var(--ground);
   text-align: center;
+  pointer-events: none;
   visibility: hidden;
 }
 #notice.shown { visibility: visible; }

@@ -1,17 +1,18 @@
 // The week as a menu: seven days, each with its meal.
 
 import { get, post, put } from '../api.js';
-import { choices, h, icon, sheet } from '../dom.js';
+import { choices, h, icon, notice, redraw, sheet } from '../dom.js';
 import { TIME_LIMITS, WHO, addDays, dayMonth, forWhom, joined, minutes, shortDay, weekday } from '../format.js';
 
 /** Heading with arrows to the neighbouring weeks. */
-export function weekHeader(title, address, monday) {
+export function weekHeader(title, address, monday, current) {
   const arrow = (days, label, image) =>
     h('a', { class: 'icon-button', href: `#/${address}/${addDays(monday, days)}`, 'aria-label': label }, icon(image));
   return h('header', { class: 'week-header' },
     h('div', {},
       h('h1', {}, title),
-      h('p', { class: 'meta' }, `${dayMonth(monday)} – ${dayMonth(addDays(monday, 6))}`)),
+      h('p', { class: 'meta' }, `${dayMonth(monday)} – ${dayMonth(addDays(monday, 6))}`,
+        monday !== current && [' · ', h('a', { href: `#/${address}` }, 'Tento týden')])),
     arrow(-7, 'Předchozí týden', 'previous'),
     arrow(7, 'Další týden', 'next'));
 }
@@ -30,21 +31,21 @@ export async function week({ today, monday: current, meal_count: count }, asked)
     const lockLabel = day.locked ? 'Zamčeno, odemknout' : 'Zamknout jídlo';
     const name = day.meal
       ? h('a', { href: `#/jidla/${day.meal.id}/${day.who}` }, day.meal.name)
-      : h('span', { class: 'empty' }, day.who === 'nobody' ? 'Nevaříme' : 'Zatím nic');
+      : h('span', { class: 'empty' }, day.who === 'nobody' ? 'Nevaříme' : past ? 'Nic zapsaného' : 'Zatím nic');
     return h('li', { class: joined(past && 'past', day.date === today && 'today').replace(' · ', ' ') },
       h('span', { class: 'day', 'aria-label': weekday(day.date) }, shortDay(day.date), h('small', {}, dayMonth(day.date))),
       h('div', { class: 'dish' }, name,
         day.meal && h('small', {}, joined(forWhom(day.who), minutes(day.meal.minutes)))),
       !past && day.meal && h('button', {
-        class: 'icon-button', 'aria-label': `${lockLabel}: ${weekday(day.date)}`, 'aria-pressed': String(day.locked),
+        class: 'icon-button', 'data-focus': `lock-${day.date}`, 'aria-label': `${lockLabel}: ${weekday(day.date)}`, 'aria-pressed': String(day.locked),
         onclick: async () => { await save(day, { locked: !day.locked }); await reload(); },
       }, icon(day.locked ? 'locked' : 'unlocked')),
-      !past && h('button', { class: 'small', 'aria-label': `Změnit ${weekday(day.date)}`, onclick: () => editDay(day) }, 'Změnit'));
+      !past && h('button', { class: 'small', 'data-focus': `edit-${day.date}`, 'aria-label': `Změnit ${weekday(day.date)}`, onclick: () => editDay(day) }, 'Změnit'));
   };
 
   const draw = (fresh) => {
     days = fresh;
-    list.replaceChildren(...days.map(row));
+    redraw(list, days.map(row));
   };
 
   const editDay = async (day) => {
@@ -54,13 +55,28 @@ export async function week({ today, monday: current, meal_count: count }, asked)
       const pick = h('select', { id: 'pick' },
         h('option', { value: '' }, 'Zatím nic'),
         all.map((meal) => h('option', { value: meal.id, selected: meal.id === day.meal?.id }, meal.name)));
+      // Meals already offered in this sheet, so that each tap brings a new one.
+      let offered = [];
       const suggest = async () => {
-        if (who === 'nobody') return;
-        const { suggestion } = await post('/suggest', {
+        if (who === 'nobody') {
+          notice('Když se nevaří, není co navrhovat.');
+          return;
+        }
+        const ask = async () => (await post('/suggest', {
           date: day.date, who, max_minutes: null, prefer_at_home: false,
-          exclude: pick.value ? [Number(pick.value)] : [],
-        });
-        if (suggestion) pick.value = String(suggestion.meal.id);
+          exclude: pick.value ? [...offered, Number(pick.value)] : offered,
+        })).suggestion;
+        let suggestion = await ask();
+        if (!suggestion && offered.length) {
+          offered = [];
+          suggestion = await ask();
+        }
+        if (!suggestion) {
+          notice('Jiné jídlo, které by se hodilo, v seznamu není.');
+          return;
+        }
+        if (pick.value) offered.push(Number(pick.value));
+        pick.value = String(suggestion.meal.id);
       };
       const submit = async (event) => {
         event.preventDefault();
@@ -111,7 +127,7 @@ export async function week({ today, monday: current, meal_count: count }, asked)
   draw(days);
   const over = addDays(monday, 6) < today;
   return h('section', {},
-    weekHeader('Jídelníček', 'tyden', monday),
+    weekHeader('Jídelníček', 'tyden', monday, current),
     list,
     count === 0 && h('p', {}, 'V seznamu zatím nejsou žádná jídla. ', h('a', { href: '#/jidla/seznam' }, 'Zapsat jídla')),
     !over && count > 0 && h('div', { class: 'actions' },
