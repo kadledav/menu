@@ -395,7 +395,13 @@ h2 + button { margin-top: 0.75rem; }
 .bought .thing, .bought .quantity { color: var(--muted); font-weight: 400; text-decoration: line-through; }
 .basket { margin-top: 1.25rem; }
 .basket .shopping { border-color: var(--line); }
-.basket > button { width: 100%; margin-top: 0.75rem; }
+.basket h2 { padding: 0; }
+.basket h2 button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 3.25rem; padding: 0.4rem 0.75rem 0.4rem 0.5rem; border: 0; border-radius: 0; background: none; color: inherit; font-size: 1.05rem; text-align: left; }
+.basket h2 .icon { transition: transform 0.15s; }
+.basket [aria-expanded=true] .icon { transform: rotate(90deg); }
+.basket > button { width: 100%; margin-top: 0.25rem; }
+.basket > .meta { margin: 0.5rem 0 0; }
+.basket > .shopping { margin-top: 0.75rem; }
 .shop > .plain { width: 100%; }
 
 /* The way back from a wrong tap. */

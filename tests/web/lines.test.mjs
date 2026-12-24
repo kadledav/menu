@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { asText, completed, divided, linesOf, newlyBought, offers, sorted, tickOf } from '../../web/js/lines.js';
+import { asText, completed, divided, isTooLong, linesOf, newlyBought, offers, sorted, tickOf } from '../../web/js/lines.js';
 
 const WEEK = '2026-12-28';
 const item = (name, more = {}) => ({
@@ -34,6 +34,31 @@ test('a tick, and a tick taken back', () => {
   // Somebody else has it too, so it stays.
   const both = page(item('rýže', { bought: true, marks: ['other', 't'] }));
   assert.deepEqual(split(linesOf(both, [entry('u', { kind: 'untick', key: 'rýže', marks: ['x'] })])), [[], ['rýže']]);
+});
+
+test('both phones have it until both take it back', () => {
+  const kept = page(item('rýže', { bought: true, marks: ['other'] }));
+  const ticked = entry('t', tickOf(item('rýže'), kept), item('rýže'));
+  const back = (...marks) => entry('u', { kind: 'untick', key: 'rýže', marks });
+  assert.deepEqual(linesOf(kept, [ticked])[0].marks, ['other', 't']);
+  assert.deepEqual(split(linesOf(kept, [ticked, back('t')])), [[], ['rýže']]);
+  assert.deepEqual(split(linesOf(kept, [ticked, back('other', 't')])), [['rýže'], []]);
+  // The kept page itself stays as the server sent it.
+  assert.deepEqual(kept.items[0].marks, ['other']);
+});
+
+test('a wish changed into another thing leaves its line and is bought as that thing', () => {
+  const now = page(item('mléko', { own: [wish('m', 'mléko 2 l')] }));
+  const edited = entry('e', { kind: 'edit', ids: ['m'], text: 'žárovky' });
+  const lines = linesOf(now, [edited]);
+  assert.deepEqual(split(lines), [['mléko', 'žárovky'], []]);
+  assert.deepEqual(lines[0].own, []);
+  const change = tickOf(lines[1], now);
+  assert.deepEqual([change.key, change.own], ['', [{ ids: ['m'], amounts: null, text: 'žárovky' }]]);
+  assert.deepEqual(split(linesOf(now, [edited, entry('t', change, lines[1])])), [['mléko'], ['žárovky']]);
+  // More of the same thing is still that line.
+  const more = entry('e', { kind: 'edit', ids: ['m'], text: 'Mléko 3 l' });
+  assert.equal(linesOf(now, [more]).length, 1);
 });
 
 test('what was ticked and is not on the list any more is still in the basket', () => {
@@ -110,6 +135,13 @@ test('several things in one line', () => {
     ['mléko 1,5 l', 'chleba', 'rohlíky 10 ks', 'pytle do koše', 'vejce']);
   assert.deepEqual(divided('máslo,2 l mléko'), ['máslo', '2 l mléko']);
   assert.deepEqual(divided(' , '), []);
+  assert.deepEqual(divided('jogurt (bílý, řecký), mléko'), ['jogurt (bílý, řecký)', 'mléko']);
+  assert.deepEqual(divided('jogurt (bílý, mléko'), ['jogurt (bílý', 'mléko']);
+});
+
+test('a thing the server would not take', () => {
+  assert.equal(isTooLong('ě'.repeat(80)), false);
+  assert.equal(isTooLong('ě'.repeat(81)), true);
 });
 
 test('names are offered for what is being typed', () => {

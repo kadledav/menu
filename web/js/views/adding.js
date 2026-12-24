@@ -1,7 +1,7 @@
 // The field for things of one's own, always at hand over the shopping list.
 
-import { h } from '../dom.js';
-import { completed, divided, offers } from '../lines.js';
+import { h, notice } from '../dom.js';
+import { completed, divided, isTooLong, offers } from '../lines.js';
 
 /**
  * `add` gets the things somebody typed, `known` gives the page and the lines to
@@ -26,6 +26,10 @@ export function addingForm({ add, known }) {
   };
   const save = (text) => {
     const things = divided(text);
+    if (things.some(isTooLong)) {
+      notice('Jedna věc může mít nejvýš 80 znaků. Víc věcí odděl čárkou.');
+      return;
+    }
     if (things.length) add(things);
     field.value = '';
     field.focus();

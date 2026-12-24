@@ -13,10 +13,17 @@ export const isSame = (one, other) => (Boolean(one.key) && one.key === other.key
 
 const place = (item) => (item.at_home ? 'home' : item.bought ? 'basket' : 'buy');
 
-/** "mléko 1,5 l, chleba" as two things: a comma inside a number divides nothing. */
-export const divided = (text) => text.split(/[;\n]|,(?!\d)|(?<!\d),/)
+/**
+ * "mléko 1,5 l, chleba" as two things: a comma inside a number divides nothing,
+ * and neither does one in brackets.
+ */
+export const divided = (text) => text.split(/(?:[;\n]|,(?!\d)|(?<!\d),)(?![^(\n]*\))/)
   .map((part) => part.trim().replace(/\s+/g, ' '))
   .filter(Boolean);
+
+/** The server takes no longer ones, `PANTRY_NAME_CHARS`. */
+const MOST_CHARS = 80;
+export const isTooLong = (thing) => [...thing].length > MOST_CHARS;
 
 /** What the change of a line looks like when somebody ticks it. */
 export const tickOf = (line, page) => ({
@@ -28,33 +35,46 @@ export const tickOf = (line, page) => ({
   need: line.need,
   days: line.days,
   already: line.already,
-  own: line.own.map(({ ids, amounts }) => ({ ids, amounts })),
+  own: line.own.map(({ ids, amounts, text }) => ({ ids, amounts, text })),
 });
+
+/** "Mléko 2 l" without the amount, to be compared. */
+const nameIn = (text) => fold(text.replace(/\s+\d.*$/, ''));
+
+/** A line of something written here. What it is and how much, only the server can read. */
+const written = (ids, text, page) => ({
+  id: `own|${ids[0]}`, key: '', name: text, quantity: null,
+  department: page.offered.find(({ name }) => fold(name) === nameIn(text))?.department ?? 'other',
+  need: {}, days: [], meals: [], for_dinners: false, already: null, marks: [], at_home: false, bought: false,
+  own: [{ ids, text, amounts: null }],
+});
+
+const isEmpty = (line) => !line.at_home && !line.bought && !line.own.length && !line.for_dinners;
 
 const MAKE = {
   add(lines, { id, change }, page) {
-    const known = page.offered.find(({ name }) => fold(name) === fold(change.text.replace(/\s+\d.*$/, '')));
-    lines.push({
-      id: `own|${id}`, key: '', name: change.text, quantity: null, department: known?.department ?? 'other',
-      need: {}, days: [], meals: [], for_dinners: false, already: null, marks: [], at_home: false, bought: false,
-      // How much it is, only the server can read.
-      own: [{ ids: [id], text: change.text, amounts: null }],
-    });
+    lines.push(written([id], change.text, page));
   },
 
-  edit(lines, { change }) {
-    const line = lines.find((other) => !other.bought && wishIds(other).some((id) => change.ids.includes(id)));
-    if (!line) return;
-    line.own = line.own.map((wish) => (wish.ids.some((id) => change.ids.includes(id))
-      ? { ...wish, text: change.text, amounts: null } : wish));
+  edit(lines, { change }, page) {
+    const isIt = (wish) => wish.ids.some((id) => change.ids.includes(id));
+    const line = lines.find((other) => !other.bought && other.own.some(isIt));
+    if (!line) return lines;
+    const before = line.own.find(isIt);
+    if (nameIn(before.text) !== nameIn(change.text)) {
+      // Another thing has nothing to do with the line any more.
+      line.own = line.own.filter((wish) => !isIt(wish));
+      return [...lines.filter((other) => !isEmpty(other)), written(before.ids, change.text, page)];
+    }
+    line.own = line.own.map((wish) => (isIt(wish) ? { ...wish, text: change.text, amounts: null } : wish));
     if (!line.for_dinners && line.own.length === 1) Object.assign(line, { name: change.text, quantity: null });
+    return lines;
   },
 
   remove(lines, { change }) {
     for (const line of lines.filter((other) => !other.bought)) {
       line.own = line.own.filter((wish) => !wish.ids.some((id) => change.ids.includes(id)));
     }
-    const isEmpty = (line) => !line.at_home && !line.bought && !line.own.length && !line.for_dinners;
     return lines.filter((line) => !isEmpty(line));
   },
 
@@ -62,11 +82,14 @@ const MAKE = {
     const bought = { ...change, own: change.own ?? [] };
     // What is bought for the dinners of one week does not matter in another one.
     const isHere = change.week === page.monday;
-    const line = lines.find((other) => !other.bought && !other.at_home && isSame(other, bought)
+    const same = lines.filter((other) => !other.at_home && isSame(other, bought)
       && (isHere || (!other.for_dinners && bought.own.length)));
+    const line = same.find((other) => !other.bought);
     if (line) Object.assign(line, { id: `change|${id}`, bought: true, marks: [id] });
+    // Both phones have it. It stays in the basket until both take it back.
+    else if (same.length) same[0].marks = [...same[0].marks, id];
     // It left the list meanwhile. Somebody has it in the basket all the same.
-    else if (isHere && shown && !lines.some((other) => other.bought && isSame(other, bought))) {
+    else if (isHere && shown) {
       lines.push({ ...shown, id: `change|${id}`, bought: true, marks: [id] });
     }
   },
@@ -75,6 +98,11 @@ const MAKE = {
     for (const line of lines.filter((other) => other.bought && other.marks.some((mark) => change.marks.includes(mark)))) {
       if (change.week !== page.monday && line.for_dinners) continue;
       if (change.key && line.key !== change.key) continue;
+      const others = line.marks.filter((mark) => !change.marks.includes(mark));
+      if (others.length) {
+        line.marks = others;
+        continue;
+      }
       const isAlone = !lines.some((other) => other !== line && !other.bought && !other.at_home && isSame(other, line));
       Object.assign(line, { id: isAlone ? `${line.key || wishIds(line)[0]}|buy` : `change|${id}`, bought: false, marks: [] });
     }

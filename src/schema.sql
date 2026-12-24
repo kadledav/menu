@@ -82,10 +82,28 @@ CREATE TABLE bought (
     last_dinner TEXT,
     -- How many of them there were; not known for such ticks either.
     dinners  INTEGER,
-    -- The change that made the tick, so that only who saw it takes it back.
-    -- Empty for ticks from before version 0.4.
-    mark     TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (week, item_key)
+) STRICT;
+
+-- Every tick that `bought` is made of, in the order they came: two phones may
+-- tick the same, and each takes back only the ticks it saw.
+CREATE TABLE purchase (
+    week     TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    -- The change that made it. Empty for ticks from before version 0.4.
+    mark     TEXT NOT NULL,
+    -- The line as the phone showed it, JSON; not known for older ticks.
+    seen     TEXT,
+    PRIMARY KEY (week, item_key, mark),
+    FOREIGN KEY (week, item_key) REFERENCES bought (week, item_key) ON DELETE CASCADE
+) STRICT;
+
+-- The list somebody opened from the plan the last time. That day it opens
+-- under the tab on all phones.
+CREATE TABLE opened_list (
+    id   INTEGER PRIMARY KEY CHECK (id = 1),
+    day  TEXT NOT NULL,
+    week TEXT NOT NULL
 ) STRICT;
 
 -- What somebody added to the shopping by hand. It belongs to no week.
@@ -96,11 +114,18 @@ CREATE TABLE own_item (
     name     TEXT NOT NULL,
     -- As in `bought`; empty when none was written.
     amounts  TEXT NOT NULL,
-    -- The change that ticked it. Without one it is to be bought.
-    mark     TEXT,
     -- The day somebody took it off the list. It is kept for a while: another
     -- phone without a connection may have bought it before that.
     removed  TEXT
+) STRICT;
+
+-- Every tick of such a thing, as in `purchase`. Without one it is to be bought.
+CREATE TABLE own_purchase (
+    own_id  TEXT NOT NULL REFERENCES own_item (id) ON DELETE CASCADE,
+    mark    TEXT NOT NULL,
+    -- How much of it the phone showed.
+    amounts TEXT NOT NULL,
+    PRIMARY KEY (own_id, mark)
 ) STRICT;
 
 -- What was added by hand before, to be offered while typing.
@@ -124,6 +149,14 @@ CREATE TABLE sent_change (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
     id     TEXT NOT NULL UNIQUE,
     day    TEXT NOT NULL
+) STRICT;
+
+-- Ticks whose things left the basket for good. Somebody who takes such a tick
+-- back later has to hear of it.
+CREATE TABLE put_away (
+    mark TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    day  TEXT NOT NULL
 ) STRICT;
 
 -- Meals somebody did not feel like. See refusal.rs for how long they count.

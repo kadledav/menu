@@ -18,60 +18,92 @@ pub struct OwnItem {
     pub name: String,
     /// Empty when none was written.
     pub amounts: Amounts,
-    /// The change that ticked it.
-    pub mark: Option<String>,
     /// Somebody took it off the list.
     pub is_removed: bool,
+    /// Those who bought it, in the order they said so.
+    pub purchases: Vec<OwnPurchase>,
+}
+
+/// A tick of such a thing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnPurchase {
+    /// The change that made it.
+    pub mark: String,
+    /// How much of the thing the phone showed.
+    pub amounts: Amounts,
 }
 
 impl Store {
     /// In the order they were added, the removed ones too.
     pub fn own_items(&self) -> Result<Vec<OwnItem>, AppError> {
+        let mut purchases: HashMap<String, Vec<OwnPurchase>> = HashMap::new();
+        let mut query = self
+            .db
+            .prepare_cached("SELECT own_id, mark, amounts FROM own_purchase ORDER BY rowid")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            purchases.entry(row.get(0)?).or_default().push(OwnPurchase {
+                mark: row.get(1)?,
+                amounts: read_amounts(row, 2)?,
+            });
+        }
         Ok(self
             .db
             .prepare_cached(
-                "SELECT id, item_key, name, amounts, mark, removed IS NOT NULL
+                "SELECT id, item_key, name, amounts, removed IS NOT NULL
                  FROM own_item ORDER BY rowid",
             )?
             .query_map([], |row| {
+                let id: String = row.get(0)?;
                 Ok(OwnItem {
-                    id: row.get(0)?,
+                    purchases: purchases.remove(&id).unwrap_or_default(),
+                    id,
                     key: row.get(1)?,
                     name: row.get(2)?,
                     amounts: read_amounts(row, 3)?,
-                    mark: row.get(4)?,
-                    is_removed: row.get(5)?,
+                    is_removed: row.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
     }
 
+    /// Adds it with its purchases.
     pub fn add_own(&self, item: &OwnItem) -> Result<(), AppError> {
         self.db.execute(
-            "INSERT INTO own_item (id, item_key, name, amounts, mark) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                item.id,
-                item.key,
-                item.name,
-                written(&item.amounts)?,
-                item.mark
-            ],
+            "INSERT INTO own_item (id, item_key, name, amounts) VALUES (?1, ?2, ?3, ?4)",
+            params![item.id, item.key, item.name, written(&item.amounts)?],
+        )?;
+        let mut purchases = item.purchases.iter();
+        purchases.try_for_each(|purchase| self.buy_own(&item.id, purchase))
+    }
+
+    /// Notes that somebody bought the item, also when it was removed.
+    pub fn buy_own(&self, id: &str, purchase: &OwnPurchase) -> Result<(), AppError> {
+        self.db
+            .execute("UPDATE own_item SET removed = NULL WHERE id = ?1", [id])?;
+        self.db.execute(
+            "INSERT OR REPLACE INTO own_purchase (own_id, mark, amounts) VALUES (?1, ?2, ?3)",
+            params![id, purchase.mark, written(&purchase.amounts)?],
         )?;
         Ok(())
     }
 
-    /// Writes the item over. It is on the list again when it was removed.
+    /// Takes one purchase of the item back.
+    pub fn unbuy_own(&self, id: &str, mark: &str) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM own_purchase WHERE own_id = ?1 AND mark = ?2",
+            [id, mark],
+        )?;
+        Ok(())
+    }
+
+    /// Writes the item over, but for its purchases. It is on the list again
+    /// when it was removed.
     pub fn change_own(&self, item: &OwnItem) -> Result<(), AppError> {
         self.db.execute(
-            "UPDATE own_item SET item_key = ?2, name = ?3, amounts = ?4, mark = ?5, removed = NULL
+            "UPDATE own_item SET item_key = ?2, name = ?3, amounts = ?4, removed = NULL
              WHERE id = ?1",
-            params![
-                item.id,
-                item.key,
-                item.name,
-                written(&item.amounts)?,
-                item.mark
-            ],
+            params![item.id, item.key, item.name, written(&item.amounts)?],
         )?;
         Ok(())
     }
@@ -156,15 +188,6 @@ impl Store {
         Ok(noted > 0)
     }
 
-    /// Which one in a row the change was; `None` when it is not known.
-    pub fn change_number(&self, id: &str) -> Result<Option<i64>, AppError> {
-        Ok(self
-            .db
-            .prepare_cached("SELECT number FROM sent_change WHERE id = ?1")?
-            .query_row([id], |row| row.get(0))
-            .optional()?)
-    }
-
     /// The number of the last change.
     pub fn last_change(&self) -> Result<i64, AppError> {
         let sql = "SELECT ifnull(max(number), 0) FROM sent_change";
@@ -174,12 +197,31 @@ impl Store {
             .query_row([], |row| row.get(0))?)
     }
 
+    /// Notes that what this tick bought left the basket for good.
+    pub fn note_put_away(&self, mark: &str, name: &str, today: Date) -> Result<(), AppError> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO put_away (mark, name, day) VALUES (?1, ?2, ?3)",
+            params![mark, name, today.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// The name of the thing the tick bought, when it is put away.
+    pub fn put_away(&self, mark: &str) -> Result<Option<String>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT name FROM put_away WHERE mark = ?1")?
+            .query_row([mark], |row| row.get(0))
+            .optional()?)
+    }
+
     /// Forgets the changes and the removed items from before `date`. No phone
     /// is without a connection that long.
     pub fn forget_changes_before(&self, date: Date) -> Result<(), AppError> {
         for sql in [
             "DELETE FROM sent_change WHERE day < ?1",
             "DELETE FROM own_item WHERE removed < ?1",
+            "DELETE FROM put_away WHERE day < ?1",
         ] {
             self.db.execute(sql, [date.to_string()])?;
         }

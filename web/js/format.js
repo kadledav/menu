@@ -25,6 +25,12 @@ export function addDays(iso, days) {
   return date.toISOString().slice(0, 10);
 }
 
+/** Today by the clock of this phone, for when the server cannot say. */
+export const todayHere = () => {
+  const now = new Date();
+  return new Date(now - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+};
+
 /** Picks the form for 1, for 2–4 and for the rest. */
 export function plural(count, one, few, many) {
   if (count === 1) return `${count} ${one}`;

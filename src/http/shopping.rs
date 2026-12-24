@@ -13,7 +13,6 @@ use crate::changes::{self, Refused};
 use crate::dates::monday_of;
 use crate::department::{DEPARTMENTS, Department, Titled};
 use crate::error::AppError;
-use crate::food::Food;
 use crate::store::Store;
 use crate::{own, shopping};
 
@@ -48,11 +47,11 @@ struct Offered {
 fn page(store: &Store, monday: Date, today: Date) -> Result<Page, AppError> {
     let placements = store.placements()?;
     let offered = |(key, name): (String, String)| Offered {
-        name,
         department: placements
             .get(&key)
             .and_then(|code| Department::from_code(code))
-            .unwrap_or_else(|| Department::of(&Food::from_key(&key))),
+            .unwrap_or_else(|| Department::of(&name)),
+        name,
     };
     Ok(Page {
         today,
@@ -132,7 +131,7 @@ pub async fn put_away(
     let monday = monday_of(monday);
     let page = app.store()?.atomically(|store| {
         shopping::stock_bought(store, monday, today, &basket.keys)?;
-        own::put_away(store, &basket.own)?;
+        own::put_away(store, &basket.own, today)?;
         page(store, monday, today)
     })?;
     Ok(Json(page))

@@ -1,10 +1,11 @@
 import { ApiError, Unreachable } from '../api.js';
 import { calmOf } from '../calm.js';
-import { h, icon, keptRows, notice } from '../dom.js';
-import { dayMonth, plural, tied } from '../format.js';
+import { everyTap, h, icon, keptRows, notice } from '../dom.js';
+import { addDays, dayMonth, plural, tied, todayHere } from '../format.js';
 import { asText, linesOf, newlyBought, sorted, tickOf } from '../lines.js';
 import { sliding } from '../refresh.js';
 import { shop } from '../shop.js';
+import { statusText } from '../status.js';
 import { addingForm } from './adding.js';
 import { openLine } from './line.js';
 import { staplesCard } from './staples.js';
@@ -25,21 +26,6 @@ const DOUBLE_MS = 350;
 const SAID_MS = 2500;
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const waiting = (count) => (count === 1 ? '1 změna čeká' : count < 5 ? `${count} změny čekají` : `${count} změn čeká`);
-
-const PROBLEMS = {
-  offline: 'bez spojení', login: 'potřebuje heslo', version: 'čeká na novou verzi', trouble: 'server má potíže',
-};
-
-/** What stands under the field: how much is left and what is wrong. */
-function statusText({ left, bought }, { problem: kind, isSlow, waiting: count, isSafe }) {
-  const progress = left ? `Zbývá ${left}` : bought ? 'Všechno je v\u00a0košíku' : 'Nic nechybí';
-  const problem = PROBLEMS[kind] ?? (isSlow ? 'odesílám' : '');
-  const isWaiting = count > 0 && problem;
-  return [
-    progress, problem, isWaiting && (isSafe ? waiting(count) : `${waiting(count)}, nezavírej aplikaci`),
-  ].filter(Boolean).join(' · ');
-}
 
 export async function shopping(_, asked) {
   let page = null;
@@ -132,12 +118,21 @@ export async function shopping(_, asked) {
     });
   };
 
-  const basketTitle = h('h2', {});
-  const basketList = h('ul', { class: 'shopping' });
+  const basketTitle = h('span', {});
+  const basketList = h('ul', { class: 'shopping', id: 'basket', hidden: true });
+  // Closed: after a big shop the button would be under fifty rows.
+  const basketSwitch = h('button', {
+    type: 'button', 'aria-expanded': 'false', 'aria-controls': 'basket', 'data-focus': 'basket',
+    onclick: everyTap(() => {
+      basketList.hidden = !basketList.hidden;
+      basketSwitch.setAttribute('aria-expanded', String(!basketList.hidden));
+    }),
+  }, basketTitle, icon('next'));
   const basketRows = keptRows(byId, (line) => boxRow(line));
   const putAway = h('button', { onclick: () => stock() });
   const putAwayNote = h('p', { class: 'meta' });
-  const basket = h('section', { class: 'department basket' }, basketTitle, basketList, putAwayNote, putAway);
+  const basket = h('section', { class: 'department basket' },
+    h('h2', {}, basketSwitch), putAway, putAwayNote, basketList);
 
   const homeTitle = h('summary', {});
   const homeList = h('ul', { class: 'ingredients' });
@@ -241,8 +236,11 @@ export async function shopping(_, asked) {
 
   let week = '';
   const drawHeader = () => {
-    const now = `${page.monday} ${page.current}`;
-    if (week !== now) header.replaceChildren(weekHeader('Nákup', 'nakup', page.monday, page.current));
+    // A kept list may be from before Monday.
+    const today = todayHere();
+    const current = page.monday <= today && today < addDays(page.monday, 7) ? page.monday : page.current;
+    const now = `${page.monday} ${current}`;
+    if (week !== now) header.replaceChildren(weekHeader('Nákup', 'nakup', page.monday, current));
     week = now;
     const older = page.not_put_away.at(-1);
     reminder.hidden = !older;
@@ -256,11 +254,12 @@ export async function shopping(_, asked) {
   /** When the row with the focus leaves, the next one gets it. */
   const withFocus = (draw) => {
     const active = document.activeElement;
-    const boxes = [...content.querySelectorAll('li input')];
+    const shownBoxes = () => [...content.querySelectorAll('ul:not([hidden]) > li input')];
+    const boxes = shownBoxes();
     const next = boxes.slice(boxes.indexOf(active) + 1).map((box) => box.dataset.focus);
     draw();
     if (!boxes.includes(active) || document.activeElement !== document.body) return;
-    const now = new Map([...content.querySelectorAll('li input')].map((box) => [box.dataset.focus, box]));
+    const now = new Map(shownBoxes().map((box) => [box.dataset.focus, box]));
     now.get(next.find((id) => now.has(id)))?.focus({ preventScroll: true });
   };
 
@@ -307,6 +306,8 @@ export async function shopping(_, asked) {
   const release = calmOf(content);
   const news = calmOf(content);
   let isOpen = false;
+  let arrived;
+  const isHere = new Promise((resolve) => { arrived = resolve; });
   let wasShown = false;
   let latest = null;
   const update = ({ page: fresh }) => {
@@ -316,6 +317,7 @@ export async function shopping(_, asked) {
     }
     if (!isOpen) {
       page = fresh ?? page;
+      if (fresh) arrived();
       return;
     }
     if (fresh) latest = fresh;
@@ -333,8 +335,8 @@ export async function shopping(_, asked) {
   const { problem } = shop.status();
   const first = shop.sync();
   // Whoever has to log in would only see the list for a moment.
-  if (known && problem !== 'login') await Promise.race([first, wait(problem === 'offline' ? 0 : PATIENCE_MS)]);
-  else await first;
+  const patience = known && problem !== 'login' && wait(problem === 'offline' ? 0 : PATIENCE_MS);
+  await Promise.race([first, isHere, patience].filter(Boolean));
   page ??= known;
   if (!page) throw shop.status().problem === 'offline' ? new Unreachable() : new ApiError('Server má potíže. Zkus to za chvíli znovu.');
   // An error that comes later is one of the page that is already open.

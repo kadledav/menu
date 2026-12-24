@@ -11,7 +11,7 @@ const WEEK = '2026-12-28';
 /** A server that remembers what it was sent. `lose` drops that many answers. */
 function serverOf() {
   const server = { made: [], asked: [], problem: null, lose: 0, nearest: WEEK };
-  const page = (week) => ({ monday: week ?? server.nearest, today: '2026-12-24', stamp: server.made.length, items: [], offered: [] });
+  const page = (week) => ({ monday: week ?? server.nearest, today: '2026-12-24', stamp: server.made.length, items: [], offered: [], departments: [], not_put_away: [], without_ingredients: [] });
   const answer = async (make) => {
     await null;
     if (server.problem) throw server.problem;
@@ -147,4 +147,153 @@ test('nothing is put away before everything is sent, and nothing stays after a l
   shop.forget();
   assert.equal(storage.kept.size, 0);
   assert.equal(shop.known(), null);
+});
+
+/** A phone whose clock says `day`. */
+const phoneOn = (day, server, storage = storageOf()) =>
+  shopWith({ storage, api: server.api, newId: () => `id${++given}`, today: () => day });
+const silent = { update: () => {}, refused: () => {} };
+
+test('on Monday without a signal the list of the new week opens', async () => {
+  const server = serverOf();
+  server.nearest = '2026-12-21';
+  const storage = storageOf();
+  const sunday = phoneOn('2026-12-27', server, storage);
+  await sunday.sync();
+  // Planned on Sunday, and its list opened from the plan.
+  sunday.watch(WEEK, silent);
+  await sunday.sync();
+  // The older one is looked at once more.
+  sunday.watch(undefined, silent);
+  sunday.change({ ...tick('a'), week: '2026-12-21' });
+  await sunday.sync();
+  assert.equal(sunday.known().monday, '2026-12-21');
+
+  server.problem = new Unreachable();
+  const monday = phoneOn('2026-12-28', server, storage);
+  assert.equal(monday.known().monday, WEEK);
+  assert.equal(monday.known().stamp, server.made.length);
+  await monday.sync();
+  assert.equal(monday.known().monday, WEEK);
+  // With nothing for that day the last one is better than none.
+  assert.equal(phoneOn('2027-01-04', server, storage).known().monday, '2026-12-21');
+});
+
+test('the list opened from the plan is the one under the tab, also without a signal', async () => {
+  const server = serverOf();
+  server.nearest = '2026-12-21';
+  const shop = phoneOn('2026-12-27', server);
+  await shop.sync();
+  shop.watch(WEEK, silent);
+  await shop.sync();
+  shop.leave();
+  assert.equal(shop.known().monday, '2026-12-21');
+  server.problem = new Unreachable();
+  shop.open(WEEK, '2026-12-27');
+  assert.equal(shop.known().monday, WEEK);
+  server.problem = null;
+  await shop.sync();
+  assert.deepEqual(kinds(server), ['open']);
+});
+
+test('the list of the new week stays when the signal is lost right after a tick', async () => {
+  const server = serverOf();
+  server.nearest = '2026-12-21';
+  const storage = storageOf();
+  const sunday = phoneOn('2026-12-27', server, storage);
+  await sunday.sync();
+  sunday.watch(WEEK, silent);
+  await sunday.sync();
+  sunday.watch(undefined, silent);
+  sunday.change({ kind: 'add', text: 'mléko' });
+  const { get } = server.api;
+  server.api.get = async () => { throw new Unreachable(); };
+  await sunday.sync();
+  assert.deepEqual([kinds(server), sunday.status().waiting], [['add'], 0]);
+  const monday = phoneOn('2026-12-28', server, storage);
+  assert.equal(monday.known().monday, WEEK);
+  assert.deepEqual(monday.entries(monday.known()).map(({ change }) => change.text), ['mléko']);
+  server.api.get = get;
+  await monday.sync();
+  assert.deepEqual(monday.entries(monday.known(WEEK)), []);
+});
+
+test('an answer for a week that is no longer on the screen does not show there', async () => {
+  const server = serverOf();
+  const shop = phone(server);
+  const shown = [];
+  const watch = (week) => shop.watch(week, { ...silent, update: ({ page }) => page && shown.push([week, page.monday]) });
+  watch('2026-12-21');
+  const first = shop.sync();
+  await null;
+  watch('2027-01-04');
+  await first;
+  await shop.sync();
+  assert.deepEqual(shown, [['2027-01-04', '2027-01-04']]);
+});
+
+test('an answer that is not from this app loses nothing', async () => {
+  const server = serverOf();
+  const storage = storageOf();
+  const shop = phone(server, storage);
+  await shop.sync();
+  shop.change(tick('a'));
+  const { api } = server;
+  for (const foreign of [{ ok: true }, { monday: WEEK }, [], null]) {
+    server.api = { get: async () => foreign, post: async () => foreign };
+    const other = phone(server, storage);
+    await other.sync();
+    assert.deepEqual([other.status().problem, other.status().waiting, other.known().monday], ['offline', 1, WEEK]);
+  }
+  server.api = api;
+  await phone(server, storage).sync();
+  assert.deepEqual(kinds(server), ['tick']);
+});
+
+test('what a server restored from a backup does not know goes from the screen', async () => {
+  const server = serverOf();
+  const shop = phone(server);
+  await shop.sync();
+  shop.change(tick('a'));
+  await shop.sync();
+  server.made = [];
+  await shop.sync();
+  assert.deepEqual(shop.entries(shop.known()), []);
+});
+
+test('a logout in one tab ends the other one too', async () => {
+  const server = serverOf();
+  const storage = storageOf();
+  const [shop, other] = [phone(server, storage), phone(server, storage)];
+  await shop.sync();
+  await other.sync();
+  // Its answer is on the way.
+  const late = other.sync();
+  await null;
+  const written = [];
+  const { setItem } = storage;
+  storage.setItem = (key, value) => { written.push(key); setItem(key, value); };
+  shop.forget();
+  assert.equal(written.length, 1);
+  assert.equal(other.heard(written[0]), true);
+  other.change(tick('a'));
+  await late;
+  assert.deepEqual([storage.kept.size, other.known(), other.status().waiting], [0, null, 0]);
+  // Somebody logs in there again.
+  other.begin();
+  other.change(tick('b'));
+  await other.sync();
+  assert.deepEqual(kinds(server), ['tick']);
+});
+
+test('what was refused while no list was open is told with the next one', async () => {
+  const server = serverOf();
+  const shop = phone(server);
+  const { api } = server;
+  server.api.post = async (path, body) => ({ ...await api.get('/shopping'), refused: body.changes.map(({ id }) => ({ id, message: 'Nejde to.' })) });
+  shop.change({ kind: 'add', text: 'x' });
+  await shop.sync();
+  const told = [];
+  for (let time = 0; time < 2; time += 1) shop.watch(undefined, { ...silent, refused: (messages) => told.push(...messages) });
+  assert.deepEqual(told, ['Nejde to.']);
 });

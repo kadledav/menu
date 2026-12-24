@@ -116,10 +116,14 @@ i zavření stránky nebo výpadek spojení.
 - Do pole „Přidat“ napište cokoli, klidně víc věcí s čárkou mezi nimi: `mléko 2 l,
   papírové utěrky`. Vidí to oba telefony a zůstane to v seznamu, dokud se to nekoupí
   a neuklidí, ať je otevřený kterýkoli týden. Co jste přidali dřív, to se při psaní nabízí.
+  Čárka v závorce věci neodděluje: `jogurt (bílý, řecký)`.
+- Nákup se otevře na nejbližším týdnu, na který je ještě co koupit. Když někdo ten den
+  klepne v Týdnu na „Nákupní seznam“, otevírá se do půlnoci na všech telefonech ten.
 - Když stejnou surovinu potřebuje i večeře, je v seznamu jednou a množství se sečtou.
 - Řádky jsou podle oddělení v pořadí běžného supermarketu, mražené až na konci. Tlačítkem
   „…“ se ukáže, na které večeře věc je, a jde tam změnit oddělení. Aplikace si ho pamatuje.
-- Zaškrtnuté zmizí z oddělení a čeká dole „V košíku“, klepnutím se vrátí.
+- Zaškrtnuté zmizí z oddělení a čeká dole v řádku „V košíku“. Klepnutím se rozbalí
+  a zaškrtnutí jde zrušit. Omyl hned po klepnutí vrátí tlačítko „Vrátit“.
 - „Koupené přesunout do Doma“ zapíše do Doma to, co je potřeba na večeře. Co jste přidali
   sami, jen zmizí ze seznamu, i když je to jídlo: aplikace neví, kdy ho sníte, a na další
   večeře by ho pak neprávem nenapsala.
@@ -129,9 +133,13 @@ i zavření stránky nebo výpadek spojení.
 Seznam, který telefon naposledy viděl, se otevře i bez spojení se serverem, také po
 novém spuštění z plochy. Zaškrtávat, přidávat, upravovat i měnit oddělení jde dál;
 změny počkají v telefonu a odešlou se, jakmile je spojení, každá právě jednou.
+Telefon si nechává i seznam na příští týden, pokud ho už viděl: v pondělí se bez spojení
+otevře ten nový, i když v minulém něco zbylo.
 
 Když jeden seznam mění dva telefony, co někdo koupil, je koupené a zaškrtnutí zruší jen
-ten, kdo ho viděl; co přibylo mezitím, zůstane v seznamu jako zbytek. Text přidané
+ten, kdo ho viděl. Když totéž koupili oba, zůstane to v košíku, dokud to nevrátí oba.
+Co přibylo mezitím, zůstane v seznamu jako zbytek. Kdo zruší zaškrtnutí něčeho, co druhý
+telefon mezitím uklidil do Doma, dostane o tom zprávu; v Doma to zůstane. Text přidané
 věci a oddělení platí podle toho, čí změna dorazila na server poslední.
 
 Bez spojení nejde uklidit nákup do Doma, otevřít týden, který v telefonu ještě nebyl,

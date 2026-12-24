@@ -11,11 +11,11 @@ use std::collections::HashSet;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::amounts::{Amounts, add, covers, less};
+use crate::amounts::{Amounts, at_least, covers, less};
 use crate::error::AppError;
 use crate::food::key_of;
 use crate::ingredient::{Quantity, Unit, parse_lines};
-use crate::store::{OwnItem, PANTRY_NAME_CHARS, Store};
+use crate::store::{OwnItem, OwnPurchase, PANTRY_NAME_CHARS, Store};
 use crate::text::fold;
 
 /// A wish, also when several phones wrote down the same.
@@ -34,9 +34,13 @@ pub struct Wish {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Seen {
     pub ids: Vec<String>,
-    /// None when the phone did not know: it is as much as was written.
+    /// None when it was written on that phone and the server did not read it
+    /// yet: what it is and how much is in the text then.
     #[serde(default)]
     pub amounts: Option<Amounts>,
+    /// In place of the name of the line, when they differ.
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 /// What somebody typed: "mléko 2 l".
@@ -108,48 +112,19 @@ pub fn wishes<'a>(items: impl Iterator<Item = &'a OwnItem>) -> Vec<Wish> {
     wishes
 }
 
-/// What the phone that adds a thing knew then.
-#[derive(Debug, Default, Clone, Deserialize)]
-pub struct Known {
-    /// The number of the last change in the list it showed.
-    #[serde(default)]
-    pub stamp: i64,
-    /// Its own changes after that one.
-    #[serde(default)]
-    pub sent: HashSet<String>,
-}
-
-/// Adds what somebody typed. When another phone bought the same meanwhile and
-/// this one did not know, the wish is fulfilled already.
-pub fn add_typed(
-    store: &Store,
-    id: &str,
-    text: &str,
-    known: &Known,
-    today: Date,
-) -> Result<(), AppError> {
+/// Adds what somebody typed. It is to be bought also when the same is in the
+/// basket: who typed it may not have known of that, or wants more, and it may
+/// have been long ago.
+pub fn add_typed(store: &Store, id: &str, text: &str, today: Date) -> Result<(), AppError> {
     let typed = read(text)?;
-    let mut mark = None;
-    for item in store.own_items()? {
-        let Some(bought) = item.mark.filter(|_| item.key == typed.key) else {
-            continue;
-        };
-        let is_news = store
-            .change_number(&bought)?
-            .is_some_and(|number| number > known.stamp)
-            && !known.sent.contains(&bought);
-        if is_news && covers(&item.amounts, &typed.amounts) {
-            mark = Some(bought);
-        }
-    }
     store.count_own_name(&typed.key, &typed.name, today)?;
     store.add_own(&OwnItem {
         id: id.to_owned(),
         key: typed.key,
         name: typed.name,
         amounts: typed.amounts,
-        mark,
         is_removed: false,
+        purchases: Vec::new(),
     })
 }
 
@@ -170,8 +145,8 @@ pub fn edit(store: &Store, ids: &[String], text: &str, today: Date) -> Result<()
         key: typed.key,
         name: typed.name,
         amounts: typed.amounts,
-        mark: None,
         is_removed: false,
+        purchases: Vec::new(),
     })?;
     waiting.try_for_each(|same| store.remove_own(&same.id, today))
 }
@@ -190,13 +165,14 @@ pub fn remove(store: &Store, ids: &[String], today: Date) -> Result<(), AppError
 /// Those of the items that nobody bought, the removed ones too.
 fn waiting(store: &Store, ids: &[String]) -> Result<Vec<OwnItem>, AppError> {
     let mut items = store.own_items()?;
-    items.retain(|item| item.mark.is_none() && ids.contains(&item.id));
+    items.retain(|item| item.purchases.is_empty() && ids.contains(&item.id));
     Ok(items)
 }
 
-/// Somebody bought these wishes as their phone showed them. What was changed
-/// since keeps the difference on the list; what was removed since counts as
-/// bought; what another phone bought too is bought once.
+/// Somebody bought these wishes, on a line with this key and name, as their
+/// phone showed them. What was changed since keeps the difference on the list;
+/// what was removed since counts as bought. When another phone bought the same,
+/// both have it, and it stays bought until both take it back.
 pub fn tick(
     store: &Store,
     key: &str,
@@ -204,81 +180,133 @@ pub fn tick(
     seen: &[Seen],
     mark: &str,
 ) -> Result<(), AppError> {
-    let items = store.own_items()?;
-    let is_waiting = |item: &&OwnItem| item.mark.is_none();
-    let has = |seen: &Seen, item: &OwnItem| seen.ids.contains(&item.id);
-    let mut have = Amounts::new();
-    let mut bought: Vec<&Seen> = Vec::new();
-    let mut known = None;
     for wish in seen {
-        if let Some(item) = items.iter().filter(is_waiting).find(|item| has(wish, item)) {
-            add(&mut have, wish.amounts.as_ref().unwrap_or(&item.amounts));
-            bought.push(wish);
-            known.get_or_insert(item.key.as_str());
-        }
-    }
-    let Some(known) = known else {
-        return Ok(());
-    };
-    // A phone does not know the key of what it has just added.
-    let key = if key.is_empty() { known } else { key };
-    let was_seen = |item: &OwnItem| bought.iter().any(|wish| has(wish, item));
-    let (first, others): (Vec<&OwnItem>, Vec<&OwnItem>) = items
-        .iter()
-        .filter(is_waiting)
-        .filter(|item| item.key == key && (was_seen(item) || !item.is_removed))
-        .partition(|item| was_seen(item));
-    let mut is_all = false;
-    for wish in wishes(first.iter().chain(&others).copied()) {
-        let same = items.iter().filter(|item| wish.ids.contains(&item.id));
-        if covers(&have, &wish.amounts) {
-            have = less(&have, &wish.amounts);
-            is_all = true;
-            for item in same {
-                store.change_own(&OwnItem {
-                    mark: Some(mark.to_owned()),
-                    ..item.clone()
-                })?;
-            }
-        } else if same.clone().any(was_seen) {
-            // Somebody wants more of it now.
-            is_all = false;
-            for item in same {
-                store.change_own(&OwnItem {
-                    amounts: less(&wish.amounts, &have),
-                    ..item.clone()
-                })?;
-            }
-            break;
-        }
-    }
-    if is_all {
-        return Ok(());
-    }
-    store.add_own(&OwnItem {
-        id: mark.to_owned(),
-        key: key.to_owned(),
-        name: name.to_owned(),
-        amounts: have,
-        mark: Some(mark.to_owned()),
-        is_removed: false,
-    })
-}
-
-/// Puts back what these changes ticked.
-pub fn untick(store: &Store, marks: &HashSet<String>) -> Result<(), AppError> {
-    for item in store.own_items()? {
-        if item.mark.as_ref().is_some_and(|mark| marks.contains(mark)) {
-            store.change_own(&OwnItem { mark: None, ..item })?;
-        }
+        let bought = match &wish.amounts {
+            Some(amounts) if !key.is_empty() => Typed {
+                key: key.to_owned(),
+                name: name.to_owned(),
+                amounts: amounts.clone(),
+            },
+            _ => match read(wish.text.as_deref().unwrap_or(name)) {
+                Ok(typed) => typed,
+                // The change that wrote it was refused for the same reason and
+                // somebody was told.
+                Err(AppError::Invalid(_)) => continue,
+                Err(error) => return Err(error),
+            },
+        };
+        buy(store, &wish.ids, bought, mark)?;
     }
     Ok(())
 }
 
-/// What was bought is at home and nobody asks for it any more.
-pub fn put_away(store: &Store, ids: &HashSet<String>) -> Result<(), AppError> {
+fn buy(store: &Store, ids: &[String], bought: Typed, mark: &str) -> Result<(), AppError> {
+    let items = store.own_items()?;
+    let mut seen: Vec<&OwnItem> = items.iter().filter(|item| ids.contains(&item.id)).collect();
+    let Some(first) = seen.first() else {
+        // Somebody put it away meanwhile.
+        return Ok(());
+    };
+    let new_id = part_id(mark, &first.id);
+    if seen.iter().any(|item| !item.is_removed) {
+        seen.retain(|item| !item.is_removed);
+    }
+    // One that somebody made a different thing of is still to be bought.
+    seen.retain(|item| item.key == bought.key);
+    let purchase = OwnPurchase {
+        mark: mark.to_owned(),
+        amounts: bought.amounts,
+    };
+    let (whole, more): (Vec<&OwnItem>, Vec<&OwnItem>) = seen
+        .into_iter()
+        .partition(|item| is_bought(item) || covers(&purchase.amounts, &item.amounts));
+    let mut left = purchase.amounts.clone();
+    for item in &whole {
+        store.buy_own(&item.id, &purchase)?;
+        left = less(&left, &item.amounts);
+    }
+    // Another phone bought a part of it, which is on its own since.
+    let is_part = |item: &&OwnItem| is_bought(item) && item.key == bought.key;
+    for part in items.iter().filter(is_part) {
+        let is_new = !ids.contains(&part.id) && !part.amounts.is_empty();
+        if is_new && covers(&left, &part.amounts) {
+            store.buy_own(&part.id, &purchase)?;
+            left = less(&left, &part.amounts);
+        }
+    }
+    // Somebody wants more of it now.
+    for item in more.into_iter().filter(|item| !item.is_removed) {
+        store.change_own(&OwnItem {
+            amounts: less(&item.amounts, &purchase.amounts),
+            ..item.clone()
+        })?;
+    }
+    if !whole.is_empty() {
+        return Ok(());
+    }
+    store.add_own(&OwnItem {
+        id: new_id,
+        key: bought.key,
+        name: bought.name,
+        amounts: purchase.amounts.clone(),
+        is_removed: false,
+        purchases: vec![purchase],
+    })
+}
+
+fn is_bought(item: &OwnItem) -> bool {
+    !item.purchases.is_empty()
+}
+
+/// The id of what a change bought of an item, when that is not all of it.
+fn part_id(mark: &str, id: &str) -> String {
+    format!("{mark} {id}")
+}
+
+/// Takes back what these changes ticked. What another one ticked too stays
+/// bought, as much of it as that phone showed. Tells whether there was any.
+pub fn untick(store: &Store, marks: &HashSet<String>) -> Result<bool, AppError> {
+    let mut is_taken = false;
     for item in store.own_items()? {
-        if item.mark.is_some() && ids.contains(&item.id) {
+        let (taken, left): (Vec<OwnPurchase>, Vec<OwnPurchase>) = item
+            .purchases
+            .iter()
+            .cloned()
+            .partition(|purchase| marks.contains(&purchase.mark));
+        is_taken |= !taken.is_empty();
+        for purchase in &taken {
+            store.unbuy_own(&item.id, &purchase.mark)?;
+        }
+        let is_enough = |purchase: &OwnPurchase| covers(&purchase.amounts, &item.amounts);
+        if taken.is_empty() || left.is_empty() || left.iter().any(is_enough) {
+            continue;
+        }
+        let mut have = Amounts::new();
+        for purchase in &left {
+            store.unbuy_own(&item.id, &purchase.mark)?;
+            at_least(&mut have, &purchase.amounts);
+        }
+        store.change_own(&OwnItem {
+            amounts: less(&item.amounts, &have),
+            ..item.clone()
+        })?;
+        store.add_own(&OwnItem {
+            id: part_id(&left[0].mark, &item.id),
+            amounts: have,
+            purchases: left,
+            ..item
+        })?;
+    }
+    Ok(is_taken)
+}
+
+/// What was bought is at home and nobody asks for it any more.
+pub fn put_away(store: &Store, ids: &HashSet<String>, today: Date) -> Result<(), AppError> {
+    for item in store.own_items()? {
+        if !item.purchases.is_empty() && ids.contains(&item.id) {
+            for purchase in &item.purchases {
+                store.note_put_away(&purchase.mark, &item.name, today)?;
+            }
             store.forget_own(&item.id)?;
         }
     }

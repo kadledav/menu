@@ -4,6 +4,7 @@ import { get, post, put } from '../api.js';
 import { choices, dotted, h, icon, notice, redraw, sheet } from '../dom.js';
 import { WHO, addDays, dayMonth, forWhom, minutes, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
+import { shop } from '../shop.js';
 import { dropWalk, openWalk } from '../walk.js';
 import { mealSelect } from './offer.js';
 
@@ -108,5 +109,5 @@ export async function week({ today, monday: current, meal_count: count }, asked)
     !over && count > 0 && h('div', { class: 'actions dock' },
       h('a', { class: 'button primary', href: unfinished ? '#/planovani' : setup },
         unfinished ? 'Pokračovat v plánování' : 'Naplánovat týden'),
-      h('a', { class: 'button', href: `#/nakup/${monday}` }, 'Nákupní seznam')));
+      h('a', { class: 'button', href: `#/nakup/${monday}`, onclick: () => shop.open(monday, today) }, 'Nákupní seznam')));
 }

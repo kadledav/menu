@@ -8,7 +8,8 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::food::Food;
+use crate::food::{Food, head};
+use crate::text::fold;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,8 +50,8 @@ pub const DEPARTMENTS: &[Titled] = &[
     titled(Spices, "Koření"),
     titled(Drinks, "Nápoje"),
     titled(Household, "Drogerie"),
-    titled(Frozen, "Mražené"),
     titled(Other, "Ostatní"),
+    titled(Frozen, "Mražené"),
 ];
 
 const fn titled(code: Department, title: &'static str) -> Titled {
@@ -60,8 +61,49 @@ const fn titled(code: Department, title: &'static str) -> Titled {
 /// Names of things and where they are. The one with the most words in common
 /// decides; of equal ones the first. So the words that decide whatever stands
 /// next to them come first: chicken broth is a broth, a frozen pea is frozen.
+/// Words people say and brands they mean are here too.
 const THINGS: &[(Department, &[&str])] = &[
-    (Frozen, &["mražený", "zmrzlina", "nanuk"]),
+    (
+        Other,
+        &[
+            "granule",
+            "hračka",
+            "kočičí",
+            "kočkolit",
+            "krmení",
+            "krmivo",
+            "pamlsek",
+            "psí",
+            "stelivo",
+            "žrádlo",
+            "pro psa",
+            "pro pejska",
+            "pro kočku",
+            "pro kočičku",
+            "pro kotě",
+            "pro štěně",
+            "pro ptáky",
+            "pro ptáčky",
+            "pro králíka",
+            "pro morče",
+            "pro křečka",
+        ],
+    ),
+    (
+        Frozen,
+        &[
+            "mražený",
+            "zmrzlina",
+            "nanuk",
+            "zmražený",
+            "ledňáček",
+            "zmrzka",
+            "nanuci",
+            "led",
+            "ledová tříšť",
+            "kostky ledu",
+        ],
+    ),
     (
         Household,
         &[
@@ -118,6 +160,111 @@ const THINGS: &[(Department, &[&str])] = &[
             "dětský olej",
             "sůl do myčky",
             "krém na ruce",
+            "antiperspirant",
+            "balzám",
+            "bepanthen",
+            "brčko",
+            "cif",
+            "domestos",
+            "fólie",
+            "filtr",
+            "gel",
+            "gumička do vlasů",
+            "hadr",
+            "hadřík",
+            "hajzlpapír",
+            "holicí",
+            "holítko",
+            "intimky",
+            "jednorázový",
+            "kelímek",
+            "čištění",
+            "odvápňovač",
+            "prachovka",
+            "prací prostředek",
+            "příbory",
+            "prskavka",
+            "sprej",
+            "toner",
+            "řasenka",
+            "make up",
+            "tampónek",
+            "vůně",
+            "žínka",
+            "balicí papír",
+            "jelení lůj",
+            "pomáda",
+            "dětská pasta",
+            "alpa",
+            "francovka",
+            "ibalgin",
+            "kapky",
+            "kašel",
+            "lékárnička",
+            "obvaz",
+            "paralen",
+            "teploměr",
+            "vitamín",
+            "vodní kámen",
+            "kapesníček",
+            "kartáček",
+            "kondicionér",
+            "kondom",
+            "košťátko",
+            "krtek",
+            "mejdlo",
+            "mikroten",
+            "mop",
+            "náplast",
+            "nehty",
+            "odlakovač",
+            "odličovací",
+            "odpadky",
+            "odstraňovač",
+            "okena",
+            "okna",
+            "opalovák",
+            "pampers",
+            "pampersky",
+            "pamprsky",
+            "párátko",
+            "plenkový",
+            "pleny",
+            "plíny",
+            "plínky",
+            "podlaha",
+            "praní",
+            "prezervativ",
+            "prostředek",
+            "pytlík",
+            "repelent",
+            "rukavice",
+            "saponát",
+            "sirky",
+            "slipovky",
+            "smetáček",
+            "smeták",
+            "sprcháč",
+            "sprchový",
+            "sudocrem",
+            "toaleťák",
+            "vanish",
+            "vlasy",
+            "zápalky",
+            "zapalovač",
+            "zoubky",
+            "zuby",
+            "do koupele",
+            "do uší",
+            "micelární voda",
+            "pleťová voda",
+            "pleťové mléko",
+            "mycí houba",
+            "ústní voda",
+            "tyčinky do uší",
+            "papírový talíř",
+            "baterka",
+            "vlhčený",
         ],
     ),
     (
@@ -144,6 +291,17 @@ const THINGS: &[(Department, &[&str])] = &[
             "sušený koriandr",
             "uzená paprika",
             "vanilkový lusk",
+            "provensálské bylinky",
+            "italské bylinky",
+            "podravka",
+            "vanilkový extrakt",
+            "sušené oregano",
+            "sušený tymián",
+            "sušený rozmarýn",
+            "sušená majoránka",
+            "sušená máta",
+            "sušená pažitka",
+            "sušená šalvěj",
         ],
     ),
     (
@@ -155,6 +313,12 @@ const THINGS: &[(Department, &[&str])] = &[
             "rybí prsty",
             "těsto na gyoza",
             "plněné taštičky",
+            "americké brambory",
+            "dukátky",
+            "nugety",
+            "nugetky",
+            "ovocný knedlík",
+            "mražené listové těsto",
         ],
     ),
     (
@@ -221,6 +385,105 @@ const THINGS: &[(Department, &[&str])] = &[
             "sušené droždí",
             "sušené houby",
             "taco skořápky",
+            "ajvar",
+            "burákové máslo",
+            "lískooříškový krém",
+            "bebe",
+            "beraní rohy",
+            "bramborák",
+            "burizony",
+            "čalamáda",
+            "cukrářský",
+            "esíčka",
+            "feferonky",
+            "kandovaný",
+            "kozí rohy",
+            "kuličky",
+            "luštěniny",
+            "marcipán",
+            "mentos",
+            "mungo",
+            "nesquik",
+            "ozdoby na dort",
+            "pistácie",
+            "poleva",
+            "potravinářské barvivo",
+            "seitan",
+            "směs na chleba",
+            "směs na palačinky",
+            "sójové maso",
+            "sriracha",
+            "sypání na dort",
+            "tic tac",
+            "v plechovce",
+            "v pytlíku",
+            "varný sáček",
+            "ze sáčku",
+            "worcester",
+            "zavařený",
+            "zdobení",
+            "dětské mléko",
+            "bonboniera",
+            "bramborová kaše",
+            "brambůrky",
+            "cereálie",
+            "cereálky",
+            "cornflakes",
+            "čokoládka",
+            "čokoška",
+            "dezertní",
+            "dresink",
+            "dresing",
+            "gumoví medvídci",
+            "granola",
+            "granko",
+            "hami",
+            "instantní",
+            "kafe",
+            "kapsička",
+            "kaše",
+            "kávový",
+            "kinder",
+            "knäckebrot",
+            "krekr",
+            "krém na dort",
+            "čokoládový krém",
+            "oříškový krém",
+            "lentilky",
+            "lízátko",
+            "masox",
+            "nachos",
+            "nescafé",
+            "nutrilon",
+            "oplatka",
+            "passata",
+            "piknik",
+            "popcorn",
+            "přesnídávka",
+            "příkrm",
+            "pudink",
+            "racio",
+            "salko",
+            "sójovka",
+            "sterilky",
+            "sunar",
+            "tatarka",
+            "tatranka",
+            "výživa",
+            "agávový sirup",
+            "javorový sirup",
+            "dětská krupička",
+            "kojenecké mléko",
+            "umělé mléko",
+            "rýžový chlebíček",
+            "kukuřičný chlebíček",
+            "v prášku",
+            "v sáčku",
+            "ve sklenici",
+            "v konzervě",
+            "ve skle",
+            "kapsle do kávovaru",
+            "mandlové máslo",
         ],
     ),
     (
@@ -242,6 +505,28 @@ const THINGS: &[(Department, &[&str])] = &[
             "pancetta",
             "vlašský salát",
             "hummus",
+            "aspik",
+            "utopenci",
+            "rybí salát",
+            "vajíčkový salát",
+            "anglická",
+            "buřt",
+            "debrecínka",
+            "gothaj",
+            "herkules",
+            "jelito",
+            "jitrnice",
+            "játrovka",
+            "junior",
+            "klobáska",
+            "lunchmeat",
+            "poličan",
+            "sekaná",
+            "špekáček",
+            "vlašák",
+            "vysočina",
+            "pařížský salát",
+            "salát s majonézou",
         ],
     ),
     (
@@ -263,6 +548,44 @@ const THINGS: &[(Department, &[&str])] = &[
             "linecké těsto",
             "pizza těsto",
             "smetanový jogurt",
+            "čokoládový puding",
+            "čokoládový pudink",
+            "proteinový puding",
+            "proteinový pudink",
+            "apetito",
+            "šlehačka ve spreji",
+            "bryndza",
+            "camembert",
+            "cheddar",
+            "ementál",
+            "kravička",
+            "pomazánkové",
+            "veselá kráva",
+            "sýrové nitě",
+            "těsto",
+            "gervais",
+            "jogurtík",
+            "korbáček",
+            "kvasnice",
+            "kynuté těsto",
+            "ledová káva",
+            "lipánek",
+            "monte",
+            "mléčná rýže",
+            "mléčný dezert",
+            "parenica",
+            "pribináček",
+            "taveňák",
+            "termix",
+            "tvarohový krém",
+            "tvarohový dezert",
+            "tvarůžky",
+            "jogurtový nápoj",
+            "jogurtový dezert",
+            "zakysanka",
+            "zakysaný nápoj",
+            "sejra",
+            "smetánek",
         ],
     ),
     (
@@ -288,6 +611,42 @@ const THINGS: &[(Department, &[&str])] = &[
             "vodka",
             "voda",
             "whisky",
+            "birell",
+            "energy",
+            "griotka",
+            "koňak",
+            "ledové kafe",
+            "pepsi",
+            "radler",
+            "střik",
+            "svařák",
+            "tuzemák",
+            "vaječňák",
+            "aperol",
+            "becherovka",
+            "cider",
+            "džusík",
+            "energeťák",
+            "fanta",
+            "gin",
+            "kola",
+            "kubík",
+            "jupík",
+            "ledový čaj",
+            "likér",
+            "limča",
+            "magnesia",
+            "mattoni",
+            "nektar",
+            "pití",
+            "dětské pití",
+            "slivovice",
+            "sprite",
+            "šampaňské",
+            "tonic",
+            "bublinky",
+            "red bull",
+            "energetický",
         ],
     ),
     (
@@ -319,6 +678,27 @@ const THINGS: &[(Department, &[&str])] = &[
             "závin",
             "croissant",
             "žemle",
+            "bábovka",
+            "bagetka",
+            "dalamánek",
+            "dort",
+            "dortík",
+            "donut",
+            "houstička",
+            "kaiserka",
+            "koblížek",
+            "koláček",
+            "lavaš",
+            "mazanec",
+            "pagáč",
+            "pletýnka",
+            "rohlíček",
+            "šáteček",
+            "štola",
+            "štrúdl",
+            "toast",
+            "větrník",
+            "zákusek",
         ],
     ),
     (
@@ -351,7 +731,6 @@ const THINGS: &[(Department, &[&str])] = &[
             "makrela",
             "maso",
             "matjes",
-            "mletý",
             "panenka",
             "plec",
             "pražma",
@@ -372,6 +751,16 @@ const THINGS: &[(Department, &[&str])] = &[
             "zavináč",
             "žebra",
             "tuňákový steak",
+            "čevapčiči",
+            "palička",
+            "hamburger",
+            "husa",
+            "kosti",
+            "krkovička",
+            "morek",
+            "slepice",
+            "žebírko",
+            "řízeček",
         ],
     ),
     (
@@ -470,9 +859,30 @@ const THINGS: &[(Department, &[&str])] = &[
             "zázvor",
             "žampion",
             "baby špenát",
+            "fík",
+            "hrášek v lusku",
+            "hlíva",
+            "hokaido",
+            "jablíčko",
+            "mrkvička",
+            "petrželka",
+            "rajčátko",
+            "salátovka",
+            "topinambury",
+            "pytel brambor",
         ],
     ),
-    (Frozen, &["fazolové lusky", "hrášek", "krevety", "špenát"]),
+    (
+        Frozen,
+        &[
+            "fazolové lusky",
+            "hrášek",
+            "krevety",
+            "špenát",
+            "pizza",
+            "fazolky",
+        ],
+    ),
     (
         Dairy,
         &[
@@ -501,6 +911,19 @@ const THINGS: &[(Department, &[&str])] = &[
             "šlehačka",
             "vejce",
             "žervé",
+            "activia",
+            "actimel",
+            "cottage",
+            "flora",
+            "máselko",
+            "mlíčko",
+            "mlíko",
+            "mozarella",
+            "mozarela",
+            "parmezán",
+            "perla",
+            "rama",
+            "skyr",
         ],
     ),
     (
@@ -600,8 +1023,43 @@ const THINGS: &[(Department, &[&str])] = &[
             "vrtule",
             "wasabi",
             "žvýkačka",
+            "balsamico",
+            "chia",
+            "datle",
+            "kolínka",
+            "krupička",
+            "majka",
+            "polohrubá",
+            "sladidlo",
+            "solamyl",
+            "zlatý klas",
         ],
     ),
+    (Meat, &["mletý"]),
+    (Drinks, &["bílé", "červené"]),
+];
+
+/// What is elsewhere when it is fresh. The word is no part of the food.
+const FRESH: &[(Department, &[&str])] = &[
+    (
+        Produce,
+        &[
+            "chilli",
+            "hrášek",
+            "majoránka",
+            "oregano",
+            "rozmarýn",
+            "šalvěj",
+            "špenát",
+            "tymián",
+        ],
+    ),
+    (Meat, &["krevety"]),
+];
+
+/// "Sáček jablek" is where apples are. Without diacritics.
+const PACKED: &[&str] = &[
+    "pytel", "pytle", "pytlik", "pytliky", "sacek", "sacky", "sitka", "sitky",
 ];
 
 struct Rule {
@@ -611,8 +1069,11 @@ struct Rule {
 
 /// Every name in stems. They are needed for every line of every list, so they
 /// are worked out once.
-static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
-    let rules = THINGS.iter().flat_map(|(department, names)| {
+static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| rules(THINGS));
+static FRESH_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| rules(FRESH));
+
+fn rules(things: &[(Department, &[&str])]) -> Vec<Rule> {
+    let rules = things.iter().flat_map(|(department, names)| {
         names.iter().filter_map(|name| {
             Some(Rule {
                 food: Food::named(name)?,
@@ -621,7 +1082,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         })
     });
     rules.collect()
-});
+}
 
 impl Department {
     /// Its name in the database, the same as in the JSON.
@@ -646,19 +1107,49 @@ impl Department {
         titled.map(|titled| titled.code)
     }
 
-    /// Where a food, or anything else that is bought, most likely is.
-    pub fn of(food: &Food) -> Self {
-        let mut best: Option<(usize, Self)> = None;
-        for rule in RULES.iter() {
-            let Some(words) = rule.food.words_within(food) else {
-                continue;
-            };
-            if best.is_none_or(|(most, _)| words > most) {
-                best = Some((words, rule.department));
-            }
+    /// Where a food, or anything else that is bought, most likely is. A lemon
+    /// for tea is where lemons are, but a paste for teeth and a tin for a cat
+    /// are not among pastes and tins.
+    pub fn of(name: &str) -> Self {
+        if let Some((_, department)) = unpacked(name).and_then(|name| best(&RULES, name)) {
+            return department;
         }
-        best.map_or(Other, |(_, department)| department)
+        let is_fresh = fold(name).split(' ').any(|word| word.starts_with("cerstv"));
+        if is_fresh && let Some((_, department)) = best(&FRESH_RULES, name) {
+            return department;
+        }
+        let Some((words, department)) = best(&RULES, name) else {
+            return Other;
+        };
+        match best(&RULES, head(name)) {
+            Some((most, thing)) if most >= words && !matches!(department, Household | Other) => {
+                thing
+            }
+            _ => department,
+        }
     }
+}
+
+/// What is in the bag, unless the bag itself is to be bought: "sáčky na led".
+fn unpacked(name: &str) -> Option<&str> {
+    let (bag, thing) = name.split_once(' ')?;
+    let is_packed = PACKED.contains(&fold(bag).as_str()) && !head(thing).is_empty();
+    is_packed.then_some(thing)
+}
+
+/// The department by the name with the most words in this one, and how many.
+fn best(rules: &[Rule], name: &str) -> Option<(usize, Department)> {
+    let food = Food::named(name)?;
+    let mut best: Option<(usize, Department)> = None;
+    for rule in rules {
+        let Some(words) = rule.food.words_within(&food) else {
+            continue;
+        };
+        if best.is_none_or(|(most, _)| words > most) {
+            best = Some((words, rule.department));
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -783,8 +1274,81 @@ mod tests {
             (Other, &["žárovka", "dárek pro babičku", "granule"]),
         ] {
             for name in names {
-                let food = Food::named(name).expect("a name");
-                assert_eq!(Department::of(&food), department, "{name}");
+                assert_eq!(Department::of(name), department, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn people_do_not_write_like_a_cookbook() {
+        for (department, names) in [
+            (
+                Produce,
+                "mrkvička, rajčátka, petrželka, cibuli, okurku, hokaido, batáty, ovoce dětem, \
+                 zelenina na polévku, zelenina do polévky, citron do čaje, jahody na dort, \
+                 sáček jablek, pytel brambor, červené zelí, sladké brambory, čerstvý špenát, \
+                 špenát čerstvý, hrášek v lusku, čerstvý rozmarýn, čerstvé chilli",
+            ),
+            (
+                Bakery,
+                "chleb, tousty, rohlíčky, houstičky, bagetky, koblížky, dort, dortík, zákusky, \
+                 mazanec, tvarohové koláče, chleba na topinky, croissant s čokoládou",
+            ),
+            (
+                Meat,
+                "kuře, mletý, mletý maso, krkovička, žebírka, hovězí na polévku, \
+                 kuřecí na polévku, maso do polévky, kosti na vývar, čerstvé krevety",
+            ),
+            (
+                Deli,
+                "šunku, dětská šunka, šunka na pizzu, buřty, špekáčky, klobásky, vlašák, \
+                 pařížský salát, paštika, vajíčková pomazánka",
+            ),
+            (
+                Dairy,
+                "mlíko, mlíčko, vajíčka, jogurtíky, zakysanka, kvasnice, droždí, tvarohový krém, \
+                 čokoládový puding, mléko do kávy, smetana do kafe, jogurt s müsli, taveňák, \
+                 mozarela, kynuté těsto, jogurtový nápoj, sýr na pizzu",
+            ),
+            (
+                Pantry,
+                "pudink, puding v prášku, polévka v sáčku, polévka v prášku, knedlík v prášku, \
+                 bramborová kaše v sáčku, tatarka, cereálie, kafe, mletá káva, kapsle do kávovaru, \
+                 přesnídávka, kapsičky, ovocné kapsičky, dětská výživa, příkrm, sunar, \
+                 nemléčná kaše, křupky, brambůrky, lízátka, čokoládový krém, oříškový krém, \
+                 burákové máslo, rajčata v plechovce, ananas v plechovce, tuňák ve vlastní šťávě, \
+                 javorový sirup, kolínka, ozdoby na dort, červená čočka",
+            ),
+            (
+                Spices,
+                "bílý pepř, provensálské bylinky, sušený rozmarýn, mleté chilli",
+            ),
+            (
+                Drinks,
+                "minerálka, džusík, limča, kofola, ledový čaj, voda s citronem, dětské pití, \
+                 červené, ovesný nápoj",
+            ),
+            (
+                Household,
+                "pleny, plenky na noc, pampersky, toaleťák, vlhčené ubrousky, kapesníčky, \
+                 sprchový gel, gel na praní, kapsle na praní, prací gel, pasta na zuby, kartáček, \
+                 dětský krém, krém na zadeček, šampon pro děti, ústní voda, micelární voda, \
+                 pleťová voda, odličovací mléko, mycí houba, náplasti, vložky, žiletky, \
+                 sáčky na svačiny, alobal, hadr na podlahu, prášek do pračky",
+            ),
+            (
+                Other,
+                "kytka, konzerva pro psa, konzerva pro kočku, kapsičky pro kočku, maso pro psa, \
+                 mléko pro kočky, piškoty pro psa, stelivo",
+            ),
+            (
+                Frozen,
+                "zmrzku, nanuky, pizza, šunková pizza, špenát, rybí prsty, mražené listové těsto, \
+                 ovocné knedlíky, led",
+            ),
+        ] {
+            for name in names.split(", ") {
+                assert_eq!(Department::of(name), department, "{name}");
             }
         }
     }
@@ -798,7 +1362,7 @@ mod tests {
                 let food = Food::named(thing).expect("a name");
                 assert!(!names.contains(&food.key()), "{thing} is there twice");
                 names.push(food.key());
-                assert_eq!(Department::of(&food), *department, "{thing}");
+                assert_eq!(Department::of(thing), *department, "{thing}");
             }
         }
         assert_eq!(DEPARTMENTS.len(), 11);

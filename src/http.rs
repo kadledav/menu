@@ -143,7 +143,12 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/staples", get(staples).post(set_staples))
         .route("/shopping", get(shopping::nearest))
         .route("/shopping/changes", post(shopping::change))
-        .route("/shopping/{monday}", get(shopping::week))
+        // Version 0.3 ticked by a PUT there.
+        .route(
+            "/shopping/{monday}",
+            get(shopping::week)
+                .put(async || reopen("Aplikace se aktualizovala. Zavři ji a otevři znovu.")),
+        )
         .route("/shopping/{monday}/stock", post(shopping::put_away))
         .route_layer(from_fn_with_state(app.clone(), require_login));
     Router::new()
@@ -181,7 +186,7 @@ async fn check_request(State(app): Shared, request: Request, next: Next) -> Resp
     }
     let is_outdated = text(API_HEADER).is_some_and(|version| version != API_VERSION);
     let mut response = if is_outdated {
-        outdated()
+        reopen("Aplikace je na serveru v jiné verzi. Načti stránku znovu.")
     } else {
         next.run(request).await
     };
@@ -207,9 +212,9 @@ async fn check_request(State(app): Shared, request: Request, next: Next) -> Resp
 }
 
 /// A page kept in a phone from before an update, or from after one that was
-/// taken back. It loads the right one and sends what it has again.
-fn outdated() -> Response {
-    let message = "Aplikace je na serveru v jiné verzi. Načti stránku znovu.";
+/// taken back. It loads the right one and sends what it has again; one from before
+/// version 0.4 only shows the message.
+fn reopen(message: &str) -> Response {
     (
         StatusCode::UPGRADE_REQUIRED,
         Json(json!({ "message": message })),

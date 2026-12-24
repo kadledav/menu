@@ -25,7 +25,7 @@ impl Store {
         Ok(())
     }
 
-    /// Also from version 0.1, once the tables are as they are now.
+    /// Also from version 0.1, before `migrate_from_4`.
     pub(super) fn rename_keys(&self) -> Result<(), AppError> {
         self.rename_pantry_keys()?;
         self.rename_tick_keys()
@@ -58,6 +58,43 @@ impl Store {
                  number INTEGER PRIMARY KEY AUTOINCREMENT,
                  id     TEXT NOT NULL UNIQUE,
                  day    TEXT NOT NULL
+             ) STRICT;",
+        )?;
+        Ok(())
+    }
+
+    /// From a version 0.4 that was only tried out. Every tick is kept on its
+    /// own, not only one of each line.
+    pub(super) fn migrate_from_4(&self) -> Result<(), AppError> {
+        self.db.execute_batch(
+            "CREATE TABLE purchase (
+                 week     TEXT NOT NULL,
+                 item_key TEXT NOT NULL,
+                 mark     TEXT NOT NULL,
+                 seen     TEXT,
+                 PRIMARY KEY (week, item_key, mark),
+                 FOREIGN KEY (week, item_key) REFERENCES bought (week, item_key) ON DELETE CASCADE
+             ) STRICT;
+             INSERT INTO purchase (week, item_key, mark) SELECT week, item_key, mark FROM bought;
+             ALTER TABLE bought DROP COLUMN mark;
+             CREATE TABLE own_purchase (
+                 own_id  TEXT NOT NULL REFERENCES own_item (id) ON DELETE CASCADE,
+                 mark    TEXT NOT NULL,
+                 amounts TEXT NOT NULL,
+                 PRIMARY KEY (own_id, mark)
+             ) STRICT;
+             INSERT INTO own_purchase (own_id, mark, amounts)
+                 SELECT id, mark, amounts FROM own_item WHERE mark IS NOT NULL;
+             ALTER TABLE own_item DROP COLUMN mark;
+             CREATE TABLE opened_list (
+                 id   INTEGER PRIMARY KEY CHECK (id = 1),
+                 day  TEXT NOT NULL,
+                 week TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE put_away (
+                 mark TEXT PRIMARY KEY,
+                 name TEXT NOT NULL,
+                 day  TEXT NOT NULL
              ) STRICT;",
         )?;
         Ok(())
@@ -173,6 +210,7 @@ mod tests {
 
     use super::*;
     use crate::food::Food;
+    use crate::own;
     use crate::photo::Size;
     use crate::shopping;
     use crate::store::{Traits, Who};
@@ -340,9 +378,46 @@ mod tests {
                 ("těstoviny".to_owned(), no_mark.clone())
             ]
         );
-        let marks = no_mark.into_iter().collect();
+        let marks = no_mark.iter().cloned().collect();
         shopping::untick(&store, monday, today, "ryz", &marks).expect("unticked");
         assert_eq!(bought().len(), 1);
+
+        // Another phone ticks what is left, too, and takes only that back.
+        let shown = serde_json::json!({
+            "key": "testovin", "name": "těstoviny", "need": { "g": 400.0 }, "days": ["2026-12-29"]
+        });
+        let shown = serde_json::from_value(shown).expect("a line");
+        shopping::tick(&store, monday, today, &shown, "a").expect("ticked");
+        let marks = [String::new(), "a".to_owned()];
+        assert_eq!(bought(), [("těstoviny".to_owned(), marks.to_vec())]);
+        let marks = ["a".to_owned()].into();
+        shopping::untick(&store, monday, today, "testovin", &marks).expect("unticked");
+        assert_eq!(bought(), [("těstoviny".to_owned(), no_mark.clone())]);
+    }
+
+    #[test]
+    fn ticks_of_an_unfinished_version_0_4_can_be_taken_back() {
+        let store = Store { db: old(OLD_3) };
+        store.migrate_from_3().expect("as it was");
+        store
+            .db
+            .execute_batch(
+                "UPDATE bought SET mark = 'a';
+                 INSERT INTO own_item VALUES ('b', 'mlek', 'mléko', '{\"l\":2.0}', 'c', NULL);
+                 INSERT INTO own_item VALUES ('d', 'granul', 'granule', '{}', NULL, NULL);
+                 PRAGMA user_version = 4;",
+            )
+            .expect("written");
+        let store = Store::prepare(store.db).expect("migrated");
+        assert_sound(&store);
+        let (monday, today) = (date("2026-12-28"), date("2026-12-24"));
+        let marks = || -> BTreeSet<String> {
+            let items = shopping::list(&store, monday, today).expect("a list").items;
+            items.into_iter().flat_map(|item| item.marks).collect()
+        };
+        assert_eq!(marks(), ["a", "c"].map(str::to_owned).into());
+        own::untick(&store, &["c".to_owned()].into()).expect("unticked");
+        assert_eq!(marks(), ["a".to_owned()].into());
     }
 
     #[test]
@@ -411,7 +486,7 @@ mod tests {
         // One fails in the last step, the other comes from a newer version.
         for (change, is_newer) in [
             ("UPDATE bought SET since = 'nikdy'", false),
-            ("PRAGMA user_version = 5", true),
+            ("PRAGMA user_version = 6", true),
         ] {
             let db = Connection::open(&file).expect("a file");
             db.execute_batch(OLD).expect("the old database");

@@ -14,6 +14,7 @@ use jiff::civil::Date;
 use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::amounts::Amounts;
 use crate::error::AppError;
@@ -21,10 +22,10 @@ use crate::food::Food;
 use crate::text::fold;
 
 pub use self::household::{HabitDay, Settings};
-pub use self::own::OwnItem;
+pub use self::own::{OwnItem, OwnPurchase};
 pub use self::refusals::Refusal;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 /// How long to wait for another process that has the database locked. Short,
 /// because the only thread waits with it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
@@ -131,8 +132,17 @@ pub struct Tick {
     pub last_dinner: Option<Date>,
     /// How many there are; not known for ticks from version 0.1.
     pub dinners: Option<u32>,
+}
+
+/// One of the ticks that a `Tick` is made of.
+#[derive(Debug)]
+pub struct Purchase {
+    pub week: Date,
+    pub key: String,
     /// The change that made it; empty for ticks from before version 0.4.
     pub mark: String,
+    /// The line as the phone showed it; not known for older ticks.
+    pub seen: Option<Value>,
 }
 
 /// The dinners a food at home was bought for, as they were planned then.
@@ -243,10 +253,13 @@ impl Store {
                 if version <= 2 {
                     self.migrate_from_2()?;
                 }
-                self.migrate_from_3()?;
+                if version <= 3 {
+                    self.migrate_from_3()?;
+                }
                 if version == 1 {
                     self.rename_keys()?;
                 }
+                self.migrate_from_4()?;
                 Ok(self
                     .db
                     .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?)
@@ -742,7 +755,7 @@ impl Store {
         Ok(self
             .db
             .prepare_cached(
-                "SELECT week, item_key, name, amounts, since, last_dinner, dinners, mark FROM bought",
+                "SELECT week, item_key, name, amounts, since, last_dinner, dinners FROM bought",
             )?
             .query_map([], |row| {
                 Ok(Tick {
@@ -753,7 +766,6 @@ impl Store {
                     since: read_date(row, 4)?,
                     last_dinner: read_optional_date(row, 5)?,
                     dinners: row.get(6)?,
-                    mark: row.get(7)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -761,9 +773,14 @@ impl Store {
 
     pub fn set_tick(&self, tick: &Tick) -> Result<(), AppError> {
         self.db.execute(
-            "INSERT OR REPLACE INTO bought
-                 (week, item_key, name, amounts, since, last_dinner, dinners, mark)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO bought (week, item_key, name, amounts, since, last_dinner, dinners)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (week, item_key) DO UPDATE
+             SET name = excluded.name,
+                 amounts = excluded.amounts,
+                 since = excluded.since,
+                 last_dinner = excluded.last_dinner,
+                 dinners = excluded.dinners",
             params![
                 tick.week.to_string(),
                 tick.key,
@@ -771,20 +788,80 @@ impl Store {
                 written(&tick.amounts)?,
                 tick.since.to_string(),
                 tick.last_dinner.map(|date| date.to_string()),
-                tick.dinners,
-                tick.mark
+                tick.dinners
             ],
         )?;
         Ok(())
     }
 
-    /// Tells whether there was such a tick.
+    /// Tells whether there was such a tick. Its purchases go with it.
     pub fn remove_tick(&self, week: Date, key: &str) -> Result<bool, AppError> {
         let removed = self.db.execute(
             "DELETE FROM bought WHERE week = ?1 AND item_key = ?2",
             params![week.to_string(), key],
         )?;
         Ok(removed > 0)
+    }
+
+    /// Of all weeks, in the order they came.
+    pub fn purchases(&self) -> Result<Vec<Purchase>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT week, item_key, mark, seen FROM purchase ORDER BY rowid")?
+            .query_map([], |row| {
+                let seen: Option<String> = row.get(3)?;
+                let seen = seen.map(|seen| serde_json::from_str(&seen));
+                Ok(Purchase {
+                    week: read_date(row, 0)?,
+                    key: row.get(1)?,
+                    mark: row.get(2)?,
+                    seen: seen
+                        .transpose()
+                        .map_err(|error| unreadable(3, Box::new(error)))?,
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Adds it to those of a tick that is there.
+    pub fn add_purchase(&self, purchase: &Purchase) -> Result<(), AppError> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO purchase (week, item_key, mark, seen) VALUES (?1, ?2, ?3, ?4)",
+            params![
+                purchase.week.to_string(),
+                purchase.key,
+                purchase.mark,
+                purchase.seen.as_ref().map(Value::to_string)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets one of the purchases; the tick stays.
+    pub fn remove_purchase(&self, purchase: &Purchase) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM purchase WHERE week = ?1 AND item_key = ?2 AND mark = ?3",
+            params![purchase.week.to_string(), purchase.key, purchase.mark],
+        )?;
+        Ok(())
+    }
+
+    /// Notes which list somebody opened from the plan.
+    pub fn set_opened_list(&self, day: Date, week: Date) -> Result<(), AppError> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO opened_list (id, day, week) VALUES (1, ?1, ?2)",
+            [day.to_string(), week.to_string()],
+        )?;
+        Ok(())
+    }
+
+    /// Monday of the list that was opened so the last time on this day.
+    pub fn opened_list(&self, day: Date) -> Result<Option<Date>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT week FROM opened_list WHERE day = ?1")?
+            .query_row([day.to_string()], |row| read_date(row, 0))
+            .optional()?)
     }
 
     // ── sessions ───────────────────────────────────────────────────────────

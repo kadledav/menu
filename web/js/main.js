@@ -2,6 +2,7 @@
 
 import { ApiError, Conflict, LoginNeeded, Unreachable, get } from './api.js';
 import { closeSheets, h, hasUnsavedInput, icon, notice, sheet } from './dom.js';
+import { todayHere } from './format.js';
 import { keepShopping, shop } from './shop.js';
 import { keepUpdated } from './update.js';
 import { login, loginAgain } from './views/login.js';
@@ -49,6 +50,7 @@ const START_TIMEOUT_MS = 6000;
 const SLOW_MS = 1500;
 /** The day the screen was drawn for. */
 let shownDay = null;
+let isShopping = false;
 /** Is it only a message that the screen could not be loaded? */
 let isFailed = false;
 
@@ -67,7 +69,7 @@ async function show({ gently = false } = {}) {
   try {
     // The shopping list has all it needs and works without a connection.
     const start = tab === SHOPPING ? null : await get('/start', START_TIMEOUT_MS);
-    day = start?.today ?? null;
+    day = start?.today ?? todayHere();
     content = await view(start, ...(address.match(pattern) ?? []).slice(1));
   } catch (problem) {
     error = problem;
@@ -86,6 +88,7 @@ async function show({ gently = false } = {}) {
   }
   isFailed = error !== null;
   shownDay = day;
+  isShopping = tab === SHOPPING;
   put(content, tab);
 }
 
@@ -157,6 +160,12 @@ async function logInAgain() {
 /** A page left open over midnight still offers yesterday's dinner. */
 async function checkDay() {
   if (document.hidden || !shownDay) return;
+  if (isShopping) {
+    // On Monday the app may still show the list of the last week, and the server
+    // may be out of reach. What is being typed has to stay.
+    if (todayHere() !== shownDay && !hasUnsavedInput()) await show({ gently: true });
+    return;
+  }
   // A phone that just woke up may not be online yet; `online` tries again.
   const start = await get('/start').catch(() => null);
   if (start && start.today !== shownDay) await show({ gently: true });
@@ -178,5 +187,5 @@ tabs.append(...TABS.map(([address, label, image]) =>
   h('a', { href: `#/${address}`, 'data-tab': address }, icon(image), h('span', {}, label))));
 addEventListener('hashchange', () => show());
 keepUpdated();
-keepShopping();
+keepShopping(() => show());
 show();

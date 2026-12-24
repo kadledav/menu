@@ -1,5 +1,6 @@
 import { ApiError, post } from '../api.js';
 import { h } from '../dom.js';
+import { shop } from '../shop.js';
 
 /** The screen for a phone that is not logged in. */
 export const login = (done) => h('section', { class: 'login' },
@@ -19,6 +20,7 @@ function form(attrs, intro, done) {
     error.textContent = '';
     try {
       await post('/login', { password: password.value });
+      shop.begin();
       done();
     } catch (problem) {
       if (!(problem instanceof ApiError)) throw problem;

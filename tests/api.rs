@@ -1460,6 +1460,13 @@ async fn shopping_opens_where_there_is_something_to_do() {
         .get(&format!("/api/shopping/{}", next + 7.days()))
         .await;
     assert_eq!(later["not_put_away"], json!([]));
+
+    // Somebody opens the list of the new week from the plan: for the rest of the
+    // day everybody gets that one.
+    client
+        .change(&list, json!({ "kind": "open", "day": today() }))
+        .await;
+    assert_eq!(opened().await, json!(next));
 }
 
 #[tokio::test]
@@ -1645,6 +1652,16 @@ async fn pages_and_the_server_know_each_others_version() {
     assert_eq!(current.status(), StatusCode::OK);
     let older = ask("GET", "/api/shopping", Some("3")).await;
     assert_eq!(older.status(), StatusCode::UPGRADE_REQUIRED);
+
+    // Version 0.3 says no version, ticks like this and shows the message.
+    let tick = ask("PUT", "/api/shopping/2026-12-21", None).await;
+    assert_eq!(tick.status(), StatusCode::UPGRADE_REQUIRED);
+    let body = tick.into_body().collect().await.expect("a body").to_bytes();
+    let body: Value = serde_json::from_slice(&body).expect("JSON");
+    assert_eq!(
+        body["message"],
+        "Aplikace se aktualizovala. Zavři ji a otevři znovu."
+    );
 
     let logout = ask("POST", "/api/logout", None).await;
     assert_eq!(logout.headers()["clear-site-data"], "\"cache\"");

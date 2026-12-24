@@ -1,13 +1,17 @@
 // The shopping between this phone and the server. The page shows the last list the
 // server sent together with the changes made here since; both are kept in the
-// browser, so it works without a connection and catches up later.
+// browser, so it works without a connection and catches up later. The list of the
+// next week stays here too: Monday may begin in a shop.
 
 import { ApiError, LoginNeeded, Outdated, Unreachable, get, post } from './api.js';
 import { queueIn } from './changes.js';
+import { addDays, todayHere } from './format.js';
 
 const PAGES = 'menu-shopping';
+/** Written for a moment, so that other tabs hear of a logout. */
+const LOGOUT = 'menu-logout';
 /** Changes with the shape of a page; one of another shape is thrown away. */
-const SHAPE = 1;
+const SHAPE = 2;
 /** In a shop it is better to wait shortly and try again. */
 const TIMEOUT_MS = 8000;
 /** A lot of taps, and still a small message. */
@@ -20,21 +24,33 @@ const SLOW_MS = 2000;
 
 const PROBLEMS = [[Unreachable, 'offline'], [LoginNeeded, 'login'], [Outdated, 'version']];
 
+/** Is it a list from this app? Another JSON may come from a proxy or an older server. */
+const isList = (page) => typeof page?.monday === 'string' && typeof page.stamp === 'number'
+  && ['items', 'offered', 'departments', 'not_put_away', 'without_ingredients'].every((part) => Array.isArray(page[part]));
+
 /** Random also on a page that is not from https, where randomUUID is missing. */
 const randomId = () => [...crypto.getRandomValues(new Uint8Array(12))]
   .map((byte) => byte.toString(16).padStart(2, '0')).join('');
 
-/**
- * `main` is the list that opens under the tab, `other` one that somebody looked at
- * by its week. A list that may not know of the last changes is not kept.
- */
-export function shopWith({ storage, api, newId = randomId }) {
+/** `today` gives the day by the clock of the phone. */
+export function shopWith({ storage, api, newId = randomId, today = todayHere }) {
   const queue = queueIn(storage, newId);
+  /**
+   * The kept lists, the newest first, Monday of the one that opens under the tab,
+   * and the last changes the server got with the number of the list they are in:
+   * a list from before them is shown together with them.
+   */
   let pages = readPages();
+  /** Weeks whose lists are to be asked for again. */
+  const due = new Set();
   /** What is on the screen: `{ week, slot, update, refused }`. */
   let view = null;
-  /** The last changes the server got, with the number of the list they are in. */
-  let landed = [];
+  /** What the server refused while no list was on the screen. */
+  let untold = [];
+  /** After a logout nothing is written until the server gives a list again. */
+  let isClosed = false;
+  /** Grows with every logout: an answer asked for before one is not for this phone. */
+  let logouts = 0;
   /** Why the server does not have everything: offline, login, version, trouble. */
   let problem = null;
   let isSlow = false;
@@ -43,9 +59,9 @@ export function shopWith({ storage, api, newId = randomId }) {
   function readPages() {
     try {
       const kept = JSON.parse(storage.getItem(PAGES));
-      if (kept?.shape === SHAPE) return { main: kept.main ?? null, other: kept.other ?? null };
+      if (kept?.shape === SHAPE && kept.lists.every(isList)) return { main: kept.main, lists: kept.lists, landed: kept.landed };
     } catch { /* nothing, or something broken */ }
-    return { main: null, other: null };
+    return { main: null, lists: [], landed: [] };
   }
 
   function keepPages() {
@@ -59,69 +75,104 @@ export function shopWith({ storage, api, newId = randomId }) {
     }
   }
 
+  const listOf = (week) => pages.lists.find((page) => page.monday === week) ?? null;
+  const isOver = (week) => addDays(week, 7) <= today();
+  /** Is it worth keeping: under the tab, or of this week or the next one? */
+  const isKept = (week, main) => week === main || (!isOver(week) && week <= addDays(today(), 7));
+
   const status = () => ({
     problem, isSlow, waiting: queue.all().length, isSafe: queue.isSafe(),
   });
   const tell = (page = null) => view?.update({ status: status(), page });
+  /** A list the server answers with. Anything else is as good as no answer. */
+  const ask = async (answer) => {
+    const page = await answer;
+    if (!isList(page)) throw new Unreachable();
+    return page;
+  };
 
   /**
    * Keeps a page the server has just sent and shows it. Only then may the changes
-   * that are in it be forgotten: the app can be closed at any moment.
+   * that are in it, `sent`, be forgotten: the app can be closed at any moment.
+   * With `isAll` the other lists changed too, though nothing in them tells. The
+   * screen may show another week by now than `asked`, the one this answers.
    */
-  async function accept(page, slot, sent = []) {
-    if (slot === 'main') {
-      pages = { main: page, other: null };
-    } else {
-      pages = { main: pages.main?.stamp === page.stamp ? pages.main : null, other: page };
-    }
-    keepPages();
+  async function accept(page, asked, { sent = [], isAll = false } = {}) {
+    const { slot } = asked;
+    const main = slot === 'main' ? page.monday : pages.main;
+    const others = pages.lists.filter((one) => one.monday !== page.monday && isKept(one.monday, main));
+    for (const one of others) if (one.stamp !== page.stamp || isAll) due.add(one.monday);
+    due.delete(page.monday);
     const got = queue.all().filter(({ id }) => sent.includes(id)).map((entry) => ({ entry, stamp: page.stamp }));
-    landed = [...landed, ...got].slice(-MOST_LANDED);
+    // When the server is back at an older state, what it got since is gone.
+    const before = pages.landed.some(({ stamp }) => stamp > page.stamp) ? [] : pages.landed;
+    pages = { main, lists: [page, ...others], landed: [...before, ...got].slice(-MOST_LANDED) };
+    keepPages();
     queue.settle(sent);
-    if (view?.slot === slot) {
+    if (view && view === asked.view && [asked.week, page.monday].includes(view.week)) {
       view.week = page.monday;
       tell(page);
     }
-    if (!pages.main) {
-      // The list under the tab must not miss what this one knows.
-      const main = await api.get('/shopping', TIMEOUT_MS).catch(() => null);
-      if (main && !pages.main) {
-        pages = { ...pages, main };
-        keepPages();
+    await renew();
+  }
+
+  /** Asks for the other lists: they must not miss what the one on the screen knows. */
+  async function renew() {
+    const before = logouts;
+    while (due.size) {
+      const [week] = due;
+      const isMain = week === pages.main;
+      if (!isKept(week, pages.main)) {
+        due.delete(week);
+        continue;
       }
+      // Without an answer it is tried again after the next one.
+      const page = await ask(api.get(isMain ? '/shopping' : `/shopping/${week}`, TIMEOUT_MS)).catch(() => null);
+      if (!page || logouts !== before) return;
+      due.delete(page.monday);
+      // Another one may open under the tab now. This one is asked for by its week then.
+      const main = isMain ? page.monday : pages.main;
+      pages = { ...pages, main, lists: [page, ...pages.lists.filter(({ monday }) => monday !== page.monday)] };
+      keepPages();
     }
   }
 
   /** Sends what waits and asks for the list, until there is nothing to send. */
   async function exchange() {
+    const started = logouts;
     for (;;) {
       const before = queue.settled();
       const changes = queue.take(AT_ONCE);
-      const { week = null, slot = 'main' } = view ?? {};
+      const asked = { view, week: view?.week ?? null, slot: view?.slot ?? 'main' };
+      const { week } = asked;
       const timer = setTimeout(() => {
         isSlow = changes.length > 0;
         if (isSlow) tell();
       }, SLOW_MS);
       let answer;
       try {
-        answer = changes.length
-          ? await api.post('/shopping/changes', { week, changes }, TIMEOUT_MS)
-          : await api.get(week ? `/shopping/${week}` : '/shopping', TIMEOUT_MS);
+        answer = await ask(changes.length
+          ? api.post('/shopping/changes', { week, changes }, TIMEOUT_MS)
+          : api.get(week ? `/shopping/${week}` : '/shopping', TIMEOUT_MS));
       } catch (error) {
-        failed(error);
+        if (logouts === started) failed(error);
         return;
       } finally {
         clearTimeout(timer);
         isSlow = false;
       }
+      if (logouts !== started) return;
+      isClosed = false;
       problem = null;
       isLoggedOut = false;
       // Another tab sent something that this answer may not know of.
       // What was sent now goes again; the server knows it by name.
       if (queue.settled() !== before) continue;
       const { refused = [], ...page } = answer;
-      if (refused.length) view?.refused(refused.map(({ message }) => message));
-      await accept(page, slot, changes.map(({ id }) => id));
+      const messages = refused.map(({ message }) => message);
+      if (!view) untold.push(...messages);
+      else if (messages.length) view.refused(messages);
+      await accept(page, asked, { sent: changes.map(({ id }) => id) });
       if (!queue.all().length) return;
     }
   }
@@ -155,27 +206,55 @@ export function shopWith({ storage, api, newId = randomId }) {
     return next;
   };
 
+  const close = () => {
+    isClosed = true;
+    logouts += 1;
+    view = null;
+    queue.drop();
+    untold = [];
+    due.clear();
+    pages = { main: null, lists: [], landed: [] };
+  };
+
   return {
     sync,
     status,
     /** Changes that are not in this list, which may not be the latest one. */
     entries: (page) => [
-      ...landed.filter(({ stamp }) => stamp > page.stamp).map(({ entry }) => entry), ...queue.all(),
+      ...pages.landed.filter(({ stamp }) => stamp > page.stamp).map(({ entry }) => entry), ...queue.all(),
     ],
     isWaiting: () => queue.all().length > 0,
     isWatched: () => view !== null,
 
     /** The last known list: of a week, or the one that opens under the tab. */
     known(week) {
-      if (!week) return pages.main ?? pages.other;
-      return [pages.main, pages.other].find((page) => page?.monday === week) ?? null;
+      if (week) return listOf(week);
+      const main = listOf(pages.main);
+      // A new week began and the server could not say so.
+      const current = main && isOver(main.monday)
+        && pages.lists.find(({ monday }) => monday <= today() && !isOver(monday));
+      return current || (main ?? pages.lists[0] ?? null);
+    },
+
+    /** The list of a week is opened from the plan: for today it is under the tab. */
+    open(week, day) {
+      if (isClosed) return;
+      if (listOf(week)) {
+        pages = { ...pages, main: week };
+        keepPages();
+      }
+      queue.add({ kind: 'open', week, day });
     },
 
     /** Shows the list of a week from now on; without one that under the tab. */
     watch(week, { update, refused }) {
-      const slot = !week || pages.main?.monday === week ? 'main' : 'other';
+      const slot = !week || pages.main === week ? 'main' : 'other';
+      // The plan may have changed since they came.
+      for (const { monday } of pages.lists) due.add(monday);
       view = { week: week ?? null, slot, update, refused };
       isLoggedOut = false;
+      if (untold.length) refused(untold);
+      untold = [];
     },
 
     /** Stays with a week that is on the screen, whichever the server would open. */
@@ -189,13 +268,7 @@ export function shopWith({ storage, api, newId = randomId }) {
 
     /** Makes a change here at once and tells the server as soon as it can. */
     change(change, shown) {
-      const isAdded = change.kind === 'add';
-      const page = this.known(view?.week);
-      const known = isAdded && {
-        stamp: page?.stamp ?? 0,
-        sent: queue.all().filter((entry) => entry.change.kind === 'tick').map(({ id }) => id),
-      };
-      return queue.add(isAdded ? { ...change, known } : change, shown);
+      return isClosed ? null : queue.add(change, shown);
     },
 
     /** The last step of the shopping. Needs the server: food moves to Doma. */
@@ -203,20 +276,27 @@ export function shopWith({ storage, api, newId = randomId }) {
       await sync();
       return inTurn(async () => {
         if (queue.all().length || problem) throw new Unreachable();
-        const page = await api.post(`/shopping/${week}/stock`, basket, TIMEOUT_MS);
-        await accept(page, view?.slot ?? 'main');
+        const before = logouts;
+        const asked = { view, week, slot: view?.slot ?? 'main' };
+        const page = await ask(api.post(`/shopping/${week}/stock`, basket, TIMEOUT_MS));
+        if (logouts === before) await accept(page, asked, { isAll: true });
         return page;
       });
     },
 
-    /** Another tab changed what both of them share. */
+    /** Another tab changed what both of them share. Tells whether it logged out. */
     heard(key) {
+      if (key === LOGOUT) {
+        close();
+        return true;
+      }
       if (key === PAGES) {
         pages = readPages();
-        tell(view && pages[view.slot]?.monday === view.week ? pages[view.slot] : null);
+        tell(view && listOf(view.week));
       } else if (queue.isAbout(key)) {
         tell();
       }
+      return false;
     },
 
     /** Before a logout: nothing that waits may get lost. */
@@ -227,12 +307,17 @@ export function shopWith({ storage, api, newId = randomId }) {
 
     /** After a logout nothing of the household stays here. */
     forget() {
-      queue.drop();
-      landed = [];
-        pages = { main: null, other: null };
+      close();
       try {
         storage.removeItem(PAGES);
+        storage.setItem(LOGOUT, '1');
+        storage.removeItem(LOGOUT);
       } catch { /* nothing was stored */ }
+    },
+
+    /** Somebody logged in here. */
+    begin() {
+      isClosed = false;
     },
   };
 }
@@ -248,13 +333,18 @@ function browserStorage() {
 
 export const shop = shopWith({ storage: browserStorage(), api: { get, post } });
 
-/** Keeps the list on the screen fresh, and sends what waits from any screen. */
-export function keepShopping() {
+/**
+ * Keeps the list on the screen fresh, and sends what waits from any screen.
+ * `onLogout` is called when another tab logs out.
+ */
+export function keepShopping(onLogout) {
   const look = () => {
     if (!document.hidden && (shop.isWatched() || shop.isWaiting())) shop.sync();
   };
   setInterval(look, EVERY_MS);
   document.addEventListener('visibilitychange', look);
   addEventListener('online', look);
-  addEventListener('storage', ({ key }) => shop.heard(key));
+  addEventListener('storage', ({ key }) => {
+    if (shop.heard(key)) onLogout();
+  });
 }

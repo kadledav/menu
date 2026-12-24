@@ -34,6 +34,15 @@ pub fn add(sum: &mut Amounts, more: &Amounts) {
     }
 }
 
+/// Makes `have` as much as `other` where that is more: the same thing counted
+/// twice.
+pub fn at_least(have: &mut Amounts, other: &Amounts) {
+    for (unit, amount) in other {
+        let known = have.entry(unit.clone()).or_default();
+        *known = known.max(*amount);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

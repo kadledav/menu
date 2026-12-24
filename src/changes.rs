@@ -4,7 +4,7 @@
 //! Each has a name given by the phone. One that comes again, because its answer
 //! got lost, is not made twice. None is refused because something else happened
 //! meanwhile: what was bought is bought, and a tick is taken back only by
-//! somebody who saw it.
+//! somebody who saw it. Only who takes back what is put away already is told so.
 
 use std::collections::HashSet;
 
@@ -17,7 +17,7 @@ use crate::amounts::Amounts;
 use crate::dates::monday_of;
 use crate::department::Department;
 use crate::error::AppError;
-use crate::own::{self, Known};
+use crate::own;
 use crate::shopping;
 use crate::store::{PANTRY_NAME_CHARS, Store};
 use crate::text::whole_words;
@@ -41,8 +41,6 @@ enum Change {
     /// Something to buy, written by hand.
     Add {
         text: String,
-        #[serde(default)]
-        known: Known,
     },
     Edit {
         ids: Vec<String>,
@@ -72,6 +70,11 @@ enum Change {
         #[serde(default)]
         name: String,
         department: Department,
+    },
+    /// The list of a week was opened from the plan.
+    Open {
+        week: Date,
+        day: Date,
     },
 }
 
@@ -118,7 +121,9 @@ fn read(change: Value) -> Result<Sent, AppError> {
     let mut sent: Sent = serde_json::from_value(change).map_err(|_| unknown())?;
     let is_short = |key: &str| key.len() <= MAX_KEY_BYTES;
     let is_sound = match &mut sent.change {
-        Change::Add { .. } | Change::Edit { .. } | Change::Remove { .. } => true,
+        Change::Add { .. } | Change::Edit { .. } | Change::Remove { .. } | Change::Open { .. } => {
+            true
+        }
         Change::Tick { seen, own, .. } => {
             seen.name = whole_words(&seen.name, PANTRY_NAME_CHARS * 2);
             keep_sound(&mut seen.need);
@@ -142,7 +147,7 @@ fn keep_sound(amounts: &mut Amounts) {
 fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
     let id = sent.id;
     match sent.change {
-        Change::Add { text, known } => own::add_typed(store, &id, &text, &known, today),
+        Change::Add { text } => own::add_typed(store, &id, &text, today),
         Change::Edit { ids, text } => own::edit(store, &ids, &text, today),
         Change::Remove { ids } => own::remove(store, &ids, today),
         Change::Tick { week, seen, own } => {
@@ -150,8 +155,20 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
             shopping::tick(store, monday_of(week), today, &seen, &id)
         }
         Change::Untick { week, key, marks } => {
-            own::untick(store, &marks)?;
-            shopping::untick(store, monday_of(week), today, &key, &marks)
+            let is_own = own::untick(store, &marks)?;
+            let is_needed = shopping::untick(store, monday_of(week), today, &key, &marks)?;
+            if is_own || is_needed {
+                return Ok(());
+            }
+            for mark in &marks {
+                if let Some(name) = store.put_away(mark)? {
+                    return Err(AppError::invalid(format!(
+                        "„{name}“ už je z\u{a0}košíku uklizené. Jestli to nemáte, odeber to \
+                         v\u{a0}Doma nebo to připiš znovu."
+                    )));
+                }
+            }
+            Ok(())
         }
         Change::Place {
             key,
@@ -164,6 +181,7 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
             };
             store.place(&key, department.code())
         }
+        Change::Open { week, day } => shopping::open(store, monday_of(week), day, today),
     }
 }
 
@@ -277,10 +295,7 @@ mod tests {
         }
 
         fn add(&self, id: &str, text: &str) {
-            let stamp = self.store.last_change().expect("a number");
-            self.send(
-                json!({ "id": id, "kind": "add", "text": text, "known": { "stamp": stamp } }),
-            );
+            self.send(json!({ "id": id, "kind": "add", "text": text }));
         }
 
         fn put_away(&self, keys: &[&str]) {
@@ -288,7 +303,7 @@ mod tests {
             stock_bought(&self.store, self.monday, self.today, &keys).expect("moved");
             let own = self.items().into_iter().filter(|item| item.bought);
             let own = own.flat_map(|item| item.own).flat_map(|wish| wish.ids);
-            put_away(&self.store, &own.collect()).expect("put away");
+            put_away(&self.store, &own.collect(), self.today).expect("put away");
         }
 
         fn at_home(&self) -> Vec<String> {
@@ -388,6 +403,178 @@ mod tests {
             ));
             assert!(!home.lines().1.iter().any(|line| line.starts_with(name)));
         }
+    }
+
+    #[test]
+    fn what_two_phones_bought_stays_until_both_take_it_back() {
+        for first in ["1", "2"] {
+            let home = Home::new();
+            home.plan(1, Some("3 mrkve"));
+            home.add("a", "baterie");
+            for name in ["mrkve", "baterie"] {
+                let shown = home.shown(name);
+                let mark = |phone: &str| format!("{name} {phone}");
+                home.send(tick(&mark("1"), &shown));
+                // The second phone did not hear of it yet.
+                home.send(tick(&mark("2"), &shown));
+                assert_eq!(home.shown(name)["marks"], json!([mark("1"), mark("2")]));
+                home.send(untick(&format!("{name} back"), &shown, &[&mark(first)]));
+                assert!(home.lines().1.iter().any(|line| line.starts_with(name)));
+                let other = if first == "1" { "2" } else { "1" };
+                assert_eq!(home.shown(name)["marks"], json!([mark(other)]));
+                home.send(untick(&format!("{name} too"), &shown, &[&mark(other)]));
+                assert!(home.lines().0.iter().any(|line| line.starts_with(name)));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_at_home_for_a_later_dinner_does_not_stand_for_a_tick() {
+        let home = Home::new();
+        home.plan(1, Some("3 mrkve"));
+        let first = home.shown("mrkve");
+        home.send(tick("a", &first));
+        home.send(tick("b", &first));
+        // Those for the next week are bought and put away already.
+        home.plan(8, Some("2 mrkve"));
+        let next = home.day(7);
+        let items = || list(&home.store, next, home.today).expect("a list").items;
+        let mut later = tick("c", &json!(items()[0]));
+        later["week"] = json!(next);
+        home.send(later);
+        let keys = ["mrkv".to_owned()].into();
+        stock_bought(&home.store, next, home.today, &keys).expect("moved");
+        home.send(untick("d", &first, &["a"]));
+        assert_eq!(home.lines(), lines(&[], &["mrkve 3×"]));
+        assert!(items().iter().all(|item| item.at_home));
+        home.send(untick("e", &first, &["b"]));
+        assert_eq!(home.lines().1, [""; 0]);
+    }
+
+    #[test]
+    fn who_takes_back_what_is_put_away_is_told_so() {
+        let home = Home::new();
+        home.plan(1, Some("3 mrkve"));
+        home.add("a", "baterie");
+        let (carrots, batteries) = (home.shown("mrkve"), home.shown("baterie"));
+        home.send(tick("b", &carrots));
+        home.send(tick("c", &batteries));
+        home.put_away(&["mrkv"]);
+        for (shown, mark, name) in [(&carrots, "b", "mrkve"), (&batteries, "c", "baterie")] {
+            let late = vec![untick("d", shown, &[mark])];
+            let refused = make(&home.store, late, home.today).expect("made");
+            assert_eq!(refused.len(), 1);
+            assert!(refused[0].message.starts_with(&format!("„{name}“ už je")));
+        }
+        assert_eq!(home.at_home(), ["mrkve"]);
+        // The other phone took it back first: that is what both of them want.
+        home.add("e", "kvasnice");
+        let yeast = home.shown("kvasnice");
+        home.send(tick("f", &yeast));
+        home.send(untick("g", &yeast, &["f"]));
+        home.send(untick("h", &yeast, &["f"]));
+    }
+
+    #[test]
+    fn a_part_of_a_line_is_taken_back_without_the_rest() {
+        for (taken, left) in [
+            (&["b"][..], lines(&["mouka 250 g"], &["mouka 300 g"])),
+            (&["a"], lines(&["mouka 300 g"], &["mouka 250 g"])),
+            (&["a", "b"], lines(&["mouka 550 g"], &[])),
+        ] {
+            let home = Home::new();
+            home.plan(1, Some("300 g mouka"));
+            home.send(tick("a", &home.shown("mouka")));
+            home.plan(3, Some("250 g mouka"));
+            let rest = home.shown("mouka");
+            assert_eq!(rest["quantity"], "250 g");
+            home.send(tick("b", &rest));
+            assert_eq!(home.lines(), lines(&[], &["mouka 550 g"]));
+            home.send(untick("c", &rest, taken));
+            assert_eq!(home.lines(), left, "{taken:?}");
+            // The rest again makes it whole.
+            home.send(tick("d", &home.shown("mouka")));
+            assert_eq!(home.lines(), lines(&[], &["mouka 550 g"]));
+        }
+    }
+
+    #[test]
+    fn who_bought_less_of_a_wish_has_as_much_as_they_saw() {
+        for first in ["old", "new"] {
+            let home = Home::new();
+            home.add("a", "mléko 2 l");
+            let old = home.shown("mléko");
+            home.send(json!({ "id": "b", "kind": "edit", "ids": ["a"], "text": "mléko 3 l" }));
+            let new = home.shown("mléko");
+            let ticks = [tick("old", &old), tick("new", &new)];
+            let [one, other] = ticks;
+            if first == "old" {
+                home.send(one);
+                home.send(other);
+            } else {
+                home.send(other);
+                home.send(one);
+            }
+            assert_eq!(home.lines().0, [""; 0]);
+            home.send(untick("c", &new, &["new"]));
+            assert_eq!(home.lines(), lines(&["mléko 1 l"], &["mléko 2 l"]));
+            home.send(untick("d", &new, &["old"]));
+            assert_eq!(home.lines(), lines(&["mléko 3 l"], &[]));
+        }
+    }
+
+    #[test]
+    fn a_wish_changed_into_another_thing_is_bought_as_that_thing() {
+        // The line was of the other thing, and maybe of a dinner too.
+        for with_dinner in [false, true] {
+            let home = Home::new();
+            if with_dinner {
+                home.plan(1, Some("500 ml mléko"));
+            }
+            home.add("a", "mléko 1 l");
+            let mut shown = home.shown("mléko");
+            home.send(json!({ "id": "b", "kind": "edit", "ids": ["a"], "text": "utěrky 4 ks" }));
+            shown["own"] = json!([{ "ids": ["a"], "amounts": null, "text": "utěrky 4 ks" }]);
+            home.send(tick("c", &shown));
+            let mut bought = vec!["utěrky 4×"];
+            if with_dinner {
+                bought.insert(0, "mléko 500 ml");
+            }
+            assert_eq!(home.lines(), lines(&[], &bought));
+        }
+
+        // Two phones made two things of it, and each bought its own.
+        let home = Home::new();
+        home.add("a", "mléko");
+        for (id, text) in [("b", "kefír"), ("c", "tvaroh")] {
+            let edit = json!({ "id": id, "kind": "edit", "ids": ["a"], "text": text });
+            home.send(edit);
+        }
+        for (id, text) in [("d", "kefír"), ("e", "tvaroh")] {
+            let own = json!([{ "ids": ["a"], "amounts": null, "text": text }]);
+            home.send(tick(
+                id,
+                &json!({ "key": "", "name": text, "need": {}, "days": [], "own": own }),
+            ));
+        }
+        assert_eq!(home.lines(), lines(&[], &["kefír", "tvaroh"]));
+    }
+
+    #[test]
+    fn a_wish_merged_with_another_one_does_not_come_back() {
+        let home = Home::new();
+        home.add("a", "mléko");
+        home.add("b", "mléko");
+        let edit = json!({ "id": "c", "kind": "edit", "ids": ["a", "b"], "text": "mléko 3 l" });
+        home.send(edit);
+        let shown = json!({
+            "key": "mlek", "name": "mléko 3 l", "need": {}, "days": [],
+            "own": [{ "ids": ["a", "b"], "amounts": null, "text": "mléko 3 l" }]
+        });
+        home.send(tick("d", &shown));
+        assert_eq!(home.lines(), lines(&[], &["mléko 3 l"]));
+        home.send(untick("e", &shown, &["d"]));
+        assert_eq!(home.lines(), lines(&["mléko 3 l"], &[]));
     }
 
     #[test]
@@ -506,32 +693,49 @@ mod tests {
     }
 
     #[test]
-    fn the_same_wish_that_another_phone_bought_meanwhile_is_fulfilled() {
+    fn a_wish_that_who_bought_the_same_did_not_see_is_still_to_be_bought() {
         let home = Home::new();
-        let stamp = home.store.last_change().expect("a number");
-        let add = |id: &str, sent: &[&str]| {
-            home.send(json!({
-                "id": id, "kind": "add", "text": "mléko", "known": { "stamp": stamp, "sent": sent }
-            }));
-        };
-        // One phone adds and buys it, the other one knew nothing and adds it too.
-        add("a", &[]);
+        home.add("a", "mléko");
         home.send(tick("b", &home.shown("mléko")));
-        add("c", &[]);
-        assert_eq!(home.lines(), lines(&[], &["mléko"]));
-        // Who did buy it wants more.
-        add("d", &["b"]);
+        // Written on a phone that knew nothing of it, maybe days later.
+        home.add("c", "mléko");
         assert_eq!(home.lines(), lines(&["mléko"], &["mléko"]));
 
-        // Or the wish of the other one comes first.
+        // Or before the tick arrived.
+        home.add("d", "chleba");
+        let shown = home.shown("chleba");
         home.add("e", "chleba");
-        let shown = json!({
-            "key": "chleb", "name": "chleba", "need": {}, "days": [],
-            "own": [{ "ids": ["f"], "amounts": {} }]
-        });
-        home.add("f", "chleba");
-        home.send(tick("g", &shown));
-        assert_eq!(home.lines(), lines(&["mléko"], &["chleba", "mléko"]));
+        home.send(tick("f", &shown));
+        assert_eq!(
+            home.lines(),
+            lines(&["chleba", "mléko"], &["chleba", "mléko"])
+        );
+    }
+
+    #[test]
+    fn the_list_opened_from_the_plan_is_that_of_everybody_for_the_day() {
+        let mut home = Home::new();
+        let nearest = |home: &Home| shopping::nearest_week(&home.store, home.today).expect("one");
+        let open = |home: &Home, id: &str, week: Date, day: Date| {
+            home.send(json!({ "id": id, "kind": "open", "week": week, "day": day }));
+        };
+        // Sunday evening: tonight's dinner still misses something.
+        home.today = home.day(6);
+        home.plan(6, Some("1 pórek"));
+        home.plan(8, Some("2 mrkve"));
+        assert_eq!(nearest(&home), home.monday);
+        open(&home, "a", home.day(7), home.today);
+        assert_eq!(nearest(&home), home.day(7));
+        // The last one that was opened, but not one that is over, or that
+        // somebody opened on another day.
+        open(&home, "b", home.monday, home.today);
+        open(&home, "c", home.day(-7), home.today);
+        open(&home, "d", home.day(7), home.day(5));
+        assert_eq!(nearest(&home), home.monday);
+        open(&home, "e", home.day(14), home.today);
+        assert_eq!(nearest(&home), home.day(14));
+        home.today = home.day(7);
+        assert_eq!(nearest(&home), home.day(7));
     }
 
     #[test]
@@ -607,9 +811,9 @@ mod tests {
         home.send(json!({ "id": "b", "kind": "remove", "ids": ["a"] }));
         home.today = home.day(100);
         home.add("c", "chleba");
-        assert_eq!(home.store.change_number("a").expect("asked"), None);
         let own = home.store.own_items().expect("items").into_iter();
         assert_eq!(own.map(|item| item.id).collect::<Vec<_>>(), ["c"]);
         assert_eq!(home.store.last_change().expect("a number"), 3);
+        assert!(home.store.note_change("a", home.today).expect("noted"));
     }
 }

@@ -184,6 +184,7 @@ const IRREGULAR: &[(&str, &[&str])] = &[
     ("kroup", &["krup"]),
     ("kure", &["kure", "kurete", "kurat", "kurata"]),
     ("ocet", &["octa", "octu", "octem"]),
+    ("piti", &["piti"]),
     ("pork", &["por", "poru", "porem"]),
     ("povidl", &["povidel"]),
     ("rajce", &["rajce", "rajcete", "rajcat", "rajcata"]),
@@ -329,6 +330,20 @@ pub fn is_tap_water(name: &str) -> bool {
         && stems
             .iter()
             .all(|stem| stem == WATER || TAP_WATER.contains(&stem.as_str()))
+}
+
+/// The thing itself, without what it is for or where it is from: "citron" of
+/// "citron do čaje".
+pub fn head(name: &str) -> &str {
+    let mut end = 0;
+    for word in name.split_inclusive(|c: char| !c.is_alphanumeric()) {
+        let plain = fold(word.trim_end_matches(|c: char| !c.is_alphanumeric()));
+        if PREPOSITIONS.contains(&plain.as_str()) {
+            break;
+        }
+        end += word.len();
+    }
+    &name[..end]
 }
 
 /// The best of the names of one food to show: in the nominative when there is
@@ -528,6 +543,7 @@ mod tests {
             ("krém", "křen"),
             ("houby", "sušené houby"),
             ("filé", "filo"),
+            ("pita", "pití"),
             ("kokos", "strouhaný kokos"),
             ("perník", "strouhaný perník"),
         ] {
@@ -690,6 +706,18 @@ mod tests {
             "vodka",
         ] {
             assert!(!is_tap_water(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_thing_itself_stands_before_what_it_is_for() {
+        for (name, thing) in [
+            ("citron do čaje", "citron "),
+            ("jahody", "jahody"),
+            ("baterie AA (do ovladače)", "baterie AA ("),
+            ("na okna", ""),
+        ] {
+            assert_eq!(head(name), thing);
         }
     }
 
