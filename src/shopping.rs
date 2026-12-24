@@ -40,7 +40,7 @@ pub struct Item {
     /// "1,5 kg", or "500 g + 2×" when the recipes use different units; rounded
     /// to what can be bought.
     pub quantity: Option<String>,
-    /// The same in exact numbers; to be sent back with a tick.
+    /// The same as the recipes add up to; to be sent back with a tick.
     pub need: Amounts,
     /// Empty for something bought that no dinner ahead needs any more.
     pub meals: Vec<String>,
@@ -327,13 +327,13 @@ fn needs(store: &Store, monday: Date) -> Result<BTreeMap<String, Vec<Need>>, App
     let mut needs: BTreeMap<String, Vec<Need>> = BTreeMap::new();
     for (day, id) in dinners(store, monday)? {
         let meal = store.meal(id)?.data;
-        let factor = settings.portions(day.who) / f64::from(meal.servings);
+        let portions = settings.portions(day.who);
         let ingredients = parse_lines(&meal.ingredients);
         for ingredient in ingredients.into_iter().filter(Ingredient::is_needed) {
             needs.entry(ingredient.key()).or_default().push(Need {
                 date: day.date,
                 meal: meal.name.clone(),
-                ingredient: ingredient.scaled(factor),
+                ingredient: ingredient.for_portions(portions, meal.servings),
             });
         }
     }
@@ -420,6 +420,8 @@ fn covers(bought: &Amounts, need: &Amounts) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::food::key_of;
+    use crate::recipe::recipe;
     use crate::store::{MealData, PantryItem, PlanDay, Settings, Who};
 
     /// A week from Monday 21 December 2026.
@@ -429,12 +431,17 @@ mod tests {
     }
 
     impl Week {
+        /// Four people who eat a whole portion each.
         fn new() -> Self {
+            Self::of(2, 2, true)
+        }
+
+        fn of(adults: u32, children: u32, child_eats_whole: bool) -> Self {
             let store = Store::in_memory().expect("in-memory database");
             let home = Settings {
-                adults: 2,
-                children: 2,
-                child_eats_whole: true,
+                adults,
+                children,
+                child_eats_whole,
             };
             store.set_settings(&home).expect("set");
             Self {
@@ -543,6 +550,134 @@ mod tests {
         assert_eq!(week.list(0), list("2×", true));
         week.plan(1, "1 1/2 cibule");
         assert_eq!(week.list(0), list("3×", false));
+    }
+
+    /// Amounts as the recipes of all dinners of the week show them, one line each.
+    fn cooked(week: &Week) -> Vec<Quantity> {
+        let settings = week.store.settings().expect("settings");
+        let dinners = dinners(&week.store, week.monday).expect("dinners");
+        let shown = dinners.into_iter().flat_map(|(day, id)| {
+            let meal = week.store.meal(id).expect("a meal");
+            let portions = Some(settings.portions(day.who));
+            let stock = Stock::of(&week.store).expect("a stock");
+            recipe(meal, portions, Vec::new(), &stock, day.date).scaled
+        });
+        shown
+            .map(|line| amount_of(&line.quantity.expect("an amount")))
+            .collect()
+    }
+
+    /// Reads an amount as a page shows it.
+    fn amount_of(shown: &str) -> Quantity {
+        let mut line = format!("{shown} jídlo").replace('×', " ks");
+        for (sign, decimals) in [('¼', ",25"), ('½', ",5"), ('¾', ",75")] {
+            line = line.replace(sign, decimals);
+        }
+        if line.starts_with(',') {
+            line.insert(0, '0');
+        }
+        let parsed = parse_lines(&line).remove(0);
+        parsed.quantity.expect("an amount")
+    }
+
+    #[test]
+    fn the_list_says_as_much_as_the_recipe_for_three() {
+        for (line, in_recipe, to_buy) in [
+            ("1,5 kg maso", "1,15 kg", "1,15 kg"),
+            ("250 g mouka", "190 g", "190 g"),
+            ("5 g droždí", "4 g", "4 g"),
+            ("150 ml smetana", "110 ml", "110 ml"),
+            ("1,5 l mléko", "1,15 l", "1,15 l"),
+            ("2 cibule", "1½×", "2×"),
+            ("3 cibule", "2×", "2×"),
+        ] {
+            let week = Week::of(2, 1, true);
+            week.plan(0, line);
+            assert_eq!(cooked(&week), [amount_of(in_recipe)], "{line}");
+            assert_eq!(week.to_buy(0), [(to_buy.to_owned(), false)], "{line}");
+        }
+    }
+
+    #[test]
+    fn eggs_for_two_dinners_are_enough_for_both_recipes() {
+        let key = key_of("vejce");
+        let week = Week::of(2, 1, true);
+        week.plan(0, "2 vejce");
+        week.plan(1, "2 vejce");
+        assert_eq!(cooked(&week), [amount_of("2×"), amount_of("2×")]);
+        assert_eq!(week.to_buy(0), [("4×".to_owned(), false)]);
+        // Ticked, there are two left for Tuesday when Monday is over.
+        week.tick(0, &key);
+        assert_eq!(week.to_buy(0), [("4×".to_owned(), true)]);
+        assert_eq!(week.to_buy(1), [("2×".to_owned(), true)]);
+        week.tick(1, &key);
+        assert_eq!(week.to_buy(1), [("2×".to_owned(), true)]);
+        week.stock(1, &[&key]);
+        assert_eq!(week.to_buy(1), []);
+    }
+
+    #[test]
+    fn the_list_is_never_less_than_the_recipes_together() {
+        const AMOUNTS: [&str; 16] = [
+            "0,5", "1", "2", "3", "4,5", "5", "7", "10", "15", "51", "99", "125", "333", "750",
+            "1005", "1500",
+        ];
+        const FOODS: [&str; 7] = [
+            "g mouka",
+            "ml mléko",
+            "ks vejce",
+            "ks cibule",
+            "stroužku česnek",
+            "lžíce olej",
+            "špetky sůl",
+        ];
+        for (adults, children, child_eats_whole) in [
+            (1, 0, true),
+            (2, 0, true),
+            (2, 1, false),
+            (2, 1, true),
+            (2, 2, false),
+            (2, 2, true),
+            (2, 3, true),
+            (3, 4, true),
+        ] {
+            for (food, at) in FOODS
+                .iter()
+                .flat_map(|food| (0..AMOUNTS.len()).map(move |at| (food, at)))
+            {
+                let other = AMOUNTS[(at + 5) % AMOUNTS.len()];
+                // Alone, twice, and with another amount.
+                for amounts in [&[AMOUNTS[at]][..], &[AMOUNTS[at]; 2], &[AMOUNTS[at], other]] {
+                    let week = Week::of(adults, children, child_eats_whole);
+                    for (day, amount) in (0..).zip(amounts) {
+                        week.plan(day, &format!("{amount} {food}"));
+                    }
+                    let case = format!("{amounts:?} {food} for {adults} + {children}");
+                    let mut items = list(&week.store, week.monday, week.day(0))
+                        .expect("a list")
+                        .items;
+                    assert_eq!(items.len(), 1, "{case}");
+                    let item = items.remove(0);
+                    let cooked = cooked(&week);
+                    assert_eq!(cooked.len(), amounts.len(), "{case}");
+                    let code = cooked[0].unit.code();
+                    let sum: f64 = cooked.iter().map(|quantity| quantity.amount).sum();
+                    let sum = Amounts::from([(code.to_owned(), sum)]);
+                    // Both what a tick stores and what the page says; spoons
+                    // have no number there.
+                    assert!(
+                        covers(&item.buyable, &sum),
+                        "{case}: {:?}, {sum:?}",
+                        item.buyable
+                    );
+                    if let Some(shown) = item.quantity {
+                        let Quantity { amount, unit } = amount_of(&shown);
+                        let listed = Amounts::from([(unit.code().to_owned(), amount)]);
+                        assert!(covers(&listed, &sum), "{case}: {shown}, {sum:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

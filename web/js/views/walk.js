@@ -5,12 +5,18 @@ import { dotted, h, icon, notice, redraw, sheet } from '../dom.js';
 import { addDays, dayMonth, forWhom, minutes, plural, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
 import {
-  agreed, dropWalk, isClash, isDecided, isOfferValid, keepWalk, question, review, whatChanged, withChange, withDay,
-  withOpened, withOurs, withTheirs,
+  agreed, dropWalk, ending, isClash, isDecided, isOfferValid, keepWalk, question, review, whatChanged, withChange,
+  withDay, withOpened, withOurs, withTheirs,
 } from '../walk.js';
 import { mealSelect, notForKids, offerPlate, refuse, takeBack, undoButton } from './offer.js';
 
 const STATES = { meal: 'vybráno', nobody: 'nevaříme', left: 'beze změny' };
+
+const ENDINGS = {
+  unsettled: 'Některý den mezitím změnil někdo jiný. Vyber, co platí.',
+  save: 'Klepnutím den změníš. Zatím není nic uložené.',
+  nothing: 'Klepnutím den změníš. Není co ukládat, týden zůstane, jak je.',
+};
 
 const planOf = ({ who, meal }) => (meal ? tied(meal.name) : who === 'nobody' ? 'nevaří se' : 'nic');
 
@@ -166,12 +172,10 @@ export function walkScreen({ body, today, showSetup }) {
   // ── overview ───────────────────────────────────────────────────────────
 
   const overview = (week) => {
-    const isUnsettled = walk.days.some(isClash);
+    const end = ending(walk);
     return [
       h('h1', {}, 'Přehled týdne'),
-      h('p', { class: 'meta' }, isUnsettled
-        ? 'Některý den mezitím změnil někdo jiný. Vyber, co platí.'
-        : 'Klepnutím den změníš. Zatím není nic uložené.'),
+      h('p', { class: 'meta' }, ENDINGS[end]),
       h('ol', { class: 'week overview' }, week.filter(({ past }) => !past).map(({ now }) => {
         const at = walk.days.findIndex((day) => day.date === now.date);
         return row(now, walk.days[at], at);
@@ -179,8 +183,8 @@ export function walkScreen({ body, today, showSetup }) {
       h('div', { class: 'dock' },
         h('button', {
           class: 'primary', 'data-focus': 'save', 'data-autofocus': true,
-          disabled: isUnsettled || !agreed(walk).length, onclick: step(save),
-        }, 'Uložit týden')),
+          disabled: end === 'unsettled', onclick: step(end === 'nothing' ? finish : save),
+        }, end === 'nothing' ? 'Hotovo' : 'Uložit týden')),
     ];
   };
 
@@ -220,6 +224,12 @@ export function walkScreen({ body, today, showSetup }) {
       h('button', { class: 'chip', onclick: step(() => show(withOurs(walk, day.date))) }, 'Dát tam naše'));
   };
 
+  /** Ends the walk and shows its week. */
+  const finish = () => {
+    dropWalk();
+    location.hash = `#/tyden/${walk.monday}`;
+  };
+
   const save = async () => {
     let doubles = [];
     try {
@@ -234,8 +244,7 @@ export function walkScreen({ body, today, showSetup }) {
         return;
       }
     }
-    dropWalk();
-    location.hash = `#/tyden/${walk.monday}`;
+    finish();
     notice(['Týden je uložený.', ...doubles.map(({ name, days }) =>
       `Dvakrát v něm teď je: ${name} (${days.map(shortDay).join(' a ')}).`)].join(' '));
   };

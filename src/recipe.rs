@@ -37,19 +37,13 @@ pub fn recipe(
     let portions = portions
         .filter(|portions| *portions > 0.0)
         .unwrap_or(f64::from(meal.data.servings));
-    let factor = portions / f64::from(meal.data.servings);
     let scaled = parse_lines(&meal.data.ingredients)
         .into_iter()
         .map(|ingredient| {
             let at_home = ingredient
                 .food()
                 .is_some_and(|food| stock.covers(&food, date));
-            // As it was written, unless it is for other people.
-            let ingredient = if factor == 1.0 {
-                ingredient
-            } else {
-                ingredient.scaled(factor).measurable()
-            };
+            let ingredient = ingredient.for_portions(portions, meal.data.servings);
             Line {
                 quantity: ingredient.quantity.map(|quantity| quantity.to_string()),
                 name: ingredient.name,

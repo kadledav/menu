@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  agreed, isClash, newWalk, question, review, whatChanged, withChange, withDay, withOpened, withOurs, withTheirs,
+  agreed, ending, isClash, newWalk, question, review, whatChanged, withChange, withDay, withOpened, withOurs,
+  withTheirs,
 } from '../../web/js/walk.js';
 
 const DAYS = ['2027-01-04', '2027-01-05', '2027-01-06'];
@@ -89,6 +90,30 @@ test('a day left as it is stays whatever it becomes', async () => {
   assert.deepEqual(taken, []);
   assert.equal(next.days[0].theirs, null);
   assert.deepEqual(agreed(next), []);
+});
+
+test('a week left to the other phone ends with nothing to save', async () => {
+  const walk = { ...take(take(walkOf(planned(0), planned(1)), 0, SOUP), 1, RICE), at: null };
+  assert.equal(ending(walk), 'save');
+  const plan = [planned(0, { meal: STEW, revision: 1 }), planned(1, { who: 'nobody', revision: 1 })];
+  let { walk: next } = await reviewed(walk, plan);
+  assert.equal(ending(next), 'unsettled');
+  next = withTheirs(next, DAYS[0]).walk;
+  assert.equal(ending(next), 'unsettled');
+  assert.equal(ending(withOurs(next, DAYS[1])), 'save');
+  next = withTheirs(next, DAYS[1]).walk;
+  assert.equal(ending(next), 'nothing');
+  assert.deepEqual(agreed(next), []);
+});
+
+test('a walk that left every day as it is ends with nothing to save', () => {
+  let walk = walkOf(planned(0, { meal: SOUP, revision: 1 }), planned(1));
+  walk = withChange(walk, { state: 'left' });
+  walk = withChange({ ...walk, at: 1 }, { state: 'left' });
+  assert.equal(ending(walk), 'nothing');
+  // No cooking is something to save, and so is one meal among the days left.
+  assert.equal(ending(withChange(walk, { state: 'nobody' })), 'save');
+  assert.equal(ending(take(walk, 1, RICE)), 'save');
 });
 
 test('leaving theirs opens our other day with the same meal', async () => {

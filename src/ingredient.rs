@@ -295,14 +295,25 @@ impl Ingredient {
         !is_tap_water(&self.name)
     }
 
-    /// For the recipe; the shopping list counts with the exact amount.
-    pub fn measurable(mut self) -> Self {
+    /// What a dinner for `portions` takes of an ingredient written for `servings`:
+    /// as it was written, unless it is for other people. The recipe shows it and
+    /// the shopping list adds it up, so that what is bought is enough to cook.
+    pub fn for_portions(self, portions: f64, servings: u32) -> Self {
+        let factor = portions / f64::from(servings);
+        if factor == 1.0 {
+            self
+        } else {
+            self.scaled(factor).measurable()
+        }
+    }
+
+    fn measurable(mut self) -> Self {
         let whole = self.food().is_some_and(|food| food.is_never_halved());
         self.quantity = self.quantity.map(|quantity| quantity.measurable(whole));
         self
     }
 
-    pub fn scaled(mut self, factor: f64) -> Self {
+    fn scaled(mut self, factor: f64) -> Self {
         if let Some(quantity) = &mut self.quantity {
             quantity.amount *= factor;
         }

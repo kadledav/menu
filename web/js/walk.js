@@ -169,6 +169,16 @@ export const agreed = (walk) => walk.days
     revision: (day.theirs ?? day).revision,
   }));
 
+/**
+ * How the walk can end: 'unsettled' while a clash waits for a decision, 'save'
+ * with something of ours to write into the plan, 'nothing' when every day stays
+ * as it is there.
+ */
+export function ending(walk) {
+  if (walk.days.some(isClash)) return 'unsettled';
+  return agreed(walk).length ? 'save' : 'nothing';
+}
+
 /** Can the offer kept with a day still be shown, or is another one needed? */
 export function isOfferValid(walk, day) {
   if (!day.offer) return false;
