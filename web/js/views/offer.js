@@ -1,0 +1,65 @@
+// One offered meal, on tonight's screen and while planning a week.
+
+import { get, put, remove } from '../api.js';
+import { dotted, h, sheet } from '../dom.js';
+import { fewNames, lastEaten, minutes, tied } from '../format.js';
+import { photo } from '../photo.js';
+import { recipeBody } from './recipe.js';
+
+/** The plate with the meal and the reasons for it; one from the list has none. */
+export function offerPlate({ meal, days_since: days, at_home: home, ingredients, uses_up: usesUp = [] }) {
+  return h('div', { class: meal.photo ? 'plate offer served' : 'plate offer', 'aria-live': 'polite' },
+    photo(meal),
+    h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
+    h('p', { class: 'meta' }, dotted(
+      minutes(meal.minutes) ?? 'doba neuvedena', days !== undefined && !meal.tip && lastEaten(days))),
+    usesUp.length > 0
+      ? h('p', { class: 'meta' }, `Spotřebuje se: ${fewNames(usesUp)}`)
+      : home > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`),
+    // Nobody knows a new dish by its name.
+    meal.tip && h('button', { class: 'plain', onclick: () => showRecipe(meal) }, 'Ukázat recept'));
+}
+
+async function showRecipe({ id, name }) {
+  const recipe = await get(`/meals/${id}`);
+  await sheet(name, () => recipeBody(recipe));
+}
+
+// An answer to an offer that can be taken back. Each remembers the offer, and
+// what the server needs to know to forget it.
+
+export async function refuse(offer, during) {
+  const { date } = await put(`/refusals/${offer.meal.id}`, { during });
+  return { kind: 'refused', offer, date };
+}
+
+export async function notForKids(offer) {
+  return { kind: 'kids', offer: await setKidsEat(offer, false) };
+}
+
+/** Returns the offer to be shown again. */
+export async function takeBack({ kind, offer, date }) {
+  if (kind === 'kids') return setKidsEat(offer, true);
+  await remove(`/refusals/${offer.meal.id}?date=${date}`);
+  return offer;
+}
+
+async function setKidsEat(offer, eat) {
+  const { id, revision } = offer.meal;
+  const changed = await put(`/meals/${id}/kids`, { kids_eat: eat, revision });
+  return { ...offer, meal: { ...offer.meal, revision: changed.revision } };
+}
+
+/** The button that takes back the last answer. */
+export const undoButton = (last, onclick) => h('button', {
+  class: 'chip', 'data-focus': 'undo', onclick, 'aria-label': `Zpět, vrátit ${last.offer.meal.name}`,
+}, 'Zpět');
+
+/** A choice from the family's own meals; `extra` options go first. */
+export async function mealSelect(selected, ...extra) {
+  const all = await get('/meals');
+  const element = h('select', { id: 'pick' },
+    extra,
+    all.map((meal) => h('option', { value: meal.id, selected: meal.id === selected }, meal.name)));
+  return { element, chosen: () => all.find((meal) => String(meal.id) === element.value) };
+}

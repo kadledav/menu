@@ -13,6 +13,9 @@ use menu::{config::Config, http, store::Store};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "api/planning.rs"]
+mod planning;
+
 const PASSWORD: &str = "testovaci heslo";
 const HOST: &str = "menu.example.com";
 
@@ -94,6 +97,15 @@ impl Client {
             cookie,
             body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         }
+    }
+
+    /// Two adults and two children who eat as much: four portions for the family.
+    async fn with_big_eaters() -> Self {
+        let client = Self::logged_in().await;
+        let settings = json!({ "adults": 2, "children": 2, "child_eats_whole": true });
+        let answer = client.call("PUT", "/api/settings", settings).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        client
     }
 
     async fn add_meal(&self, name: &str, kids_eat: bool, ingredients: &str) -> i64 {
@@ -304,7 +316,7 @@ async fn fills_a_week_without_repeats_and_keeps_what_is_planned() {
 
 #[tokio::test]
 async fn adds_up_the_shopping_for_the_people_who_eat() {
-    let client = Client::logged_in().await;
+    let client = Client::with_big_eaters().await;
     let soup = client
         .add_meal("Polévka", true, "400 g mrkev\n2 cibule\nsůl")
         .await;
@@ -490,7 +502,7 @@ async fn a_recipe_changed_by_somebody_else_is_not_overwritten() {
 
 #[tokio::test]
 async fn a_tick_counts_while_enough_was_bought() {
-    let client = Client::logged_in().await;
+    let client = Client::with_big_eaters().await;
     let pancakes = client.add_meal("Palačinky", true, "300 g mouka").await;
     let buns = client.add_meal("Buchty", true, "500 g mouka").await;
     let monday = next_monday();
@@ -648,7 +660,7 @@ async fn strange_names_do_not_stop_the_move_to_the_pantry() {
 
 #[tokio::test]
 async fn food_in_two_units_is_listed_and_ticked_with_both() {
-    let client = Client::logged_in().await;
+    let client = Client::with_big_eaters().await;
     let buns = client.add_meal("Buchty", true, "hladká mouka 500 g").await;
     let sauce = client
         .add_meal("Omáčka", true, "hladká mouka 2 lžíce, na jíšku")
@@ -988,7 +1000,7 @@ async fn recipe_is_counted_for_the_eaters() {
         .add_meal("Lívance", true, "500 ml mléko\n2 vejce, větší")
         .await;
     let recipe = client.get(&format!("/api/meals/{meal}?who=two")).await;
-    assert_eq!(recipe["portions"], 2);
+    assert_eq!(recipe["portions"], 2.0);
     assert_eq!(recipe["scaled"][0]["quantity"], "250 ml");
     assert_eq!(recipe["scaled"][1]["quantity"], "1×");
     assert_eq!(recipe["scaled"][1]["note"], "větší");
@@ -1039,8 +1051,8 @@ async fn planning_a_week_never_wipes_it() {
 
     let again = ask(Some(true)).await;
     assert_eq!(again[0]["who"], "family");
-    assert_eq!(again[1], planned[1]);
-    for day in [0, 2, 3, 4, 5, 6] {
+    // Also a day without cooking, when it was asked for on purpose.
+    for day in 0..7 {
         assert!(again[day]["meal"].is_object(), "{day}");
         assert_eq!(again[day]["revision"], 2, "{day}");
     }
@@ -1341,7 +1353,14 @@ async fn food_to_be_used_up_decides_what_is_offered() {
     );
     let other = ask(true, vec![gratin]).await;
     assert_eq!(other["uses_up"], json!([]));
-    assert_eq!(ask(false, vec![]).await["uses_up"], json!([]));
+    // Not asked for, not even when that very meal comes.
+    let others = client.get("/api/meals").await;
+    let others = others.as_array().expect("meals").iter();
+    let others = others.filter_map(|meal| meal["id"].as_i64());
+    let others = others.filter(|id| *id != gratin).collect();
+    let offered = ask(false, others).await;
+    assert_eq!(offered["meal"]["id"], gratin);
+    assert_eq!(offered["uses_up"], json!([]));
 }
 
 #[tokio::test]

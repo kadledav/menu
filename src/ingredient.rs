@@ -303,20 +303,29 @@ impl Ingredient {
 }
 
 impl Quantity {
-    /// How much to buy, in words: whole pieces and tens of grams. `None` for
-    /// spoons and pinches.
-    pub fn to_buy(self) -> Option<String> {
+    /// How much of it can be bought: whole pieces and tens of grams. Spoons and
+    /// pinches stay as they are.
+    pub fn buyable(self) -> Self {
         let up_to = |step: f64| {
             // A sum may be a hair above the number it stands for.
             (self.amount / step - 1e-6).ceil().max(1.0) * step
         };
         let amount = match self.unit {
-            Unit::Counted(Counted { spoon: true, .. }) => return None,
+            _ if self.is_spoons() => self.amount,
             Unit::Piece | Unit::Counted(_) => up_to(1.0),
             Unit::Gram | Unit::Millilitre if self.amount < 10.0 => self.amount,
             Unit::Gram | Unit::Millilitre => up_to(10.0),
         };
-        Some(Self { amount, ..self }.to_string())
+        Self { amount, ..self }
+    }
+
+    /// The same in words. `None` for spoons and pinches.
+    pub fn to_buy(self) -> Option<String> {
+        (!self.is_spoons()).then(|| self.buyable().to_string())
+    }
+
+    fn is_spoons(&self) -> bool {
+        matches!(self.unit, Unit::Counted(Counted { spoon: true, .. }))
     }
 }
 

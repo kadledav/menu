@@ -14,7 +14,16 @@ CREATE TABLE meal (
     revision    INTEGER NOT NULL DEFAULT 1,
     -- The key of the meal outside the app, given by an import. It outlives a
     -- change of the name.
-    slug        TEXT
+    slug        TEXT,
+    -- An idea for a new dish, not one of the family's own meals yet.
+    tip         INTEGER NOT NULL DEFAULT 0,
+    -- Somebody changed it in the app, so an import leaves it alone.
+    edited      INTEGER NOT NULL DEFAULT 0,
+    -- Free words, all optional: meals of one group are much alike, and dinners
+    -- next to each other should differ in the other two.
+    group_name  TEXT,
+    base        TEXT,
+    protein     TEXT
 ) STRICT;
 CREATE UNIQUE INDEX meal_name ON meal (name_key) WHERE archived = 0;
 CREATE UNIQUE INDEX meal_slug ON meal (slug) WHERE archived = 0;
@@ -75,12 +84,31 @@ CREATE TABLE bought (
     PRIMARY KEY (week, item_key)
 ) STRICT;
 
-CREATE TABLE settings (
-    id              INTEGER PRIMARY KEY CHECK (id = 1),
-    portions_two    INTEGER NOT NULL,
-    portions_family INTEGER NOT NULL
+-- Meals somebody did not feel like. See refusal.rs for how long they count.
+CREATE TABLE refusal (
+    meal_id  INTEGER NOT NULL REFERENCES meal (id),
+    date     TEXT NOT NULL,
+    -- From 0 to 1.
+    strength REAL NOT NULL,
+    PRIMARY KEY (meal_id, date)
 ) STRICT;
-INSERT INTO settings VALUES (1, 2, 4);
+
+-- The household. A child eats one or two halves of a portion.
+CREATE TABLE settings (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    adults       INTEGER NOT NULL,
+    children     INTEGER NOT NULL,
+    child_halves INTEGER NOT NULL
+) STRICT;
+INSERT INTO settings VALUES (1, 2, 2, 1);
+
+-- For which days of the week, from Monday as 0, and for whom the household
+-- planned the last time.
+CREATE TABLE habit (
+    weekday INTEGER PRIMARY KEY,
+    chosen  INTEGER NOT NULL,
+    who     TEXT NOT NULL
+) STRICT;
 
 CREATE TABLE session (
     digest  TEXT PRIMARY KEY,

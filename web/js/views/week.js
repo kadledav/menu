@@ -2,8 +2,10 @@
 
 import { get, post, put } from '../api.js';
 import { choices, dotted, h, icon, notice, redraw, sheet } from '../dom.js';
-import { TIME_LIMITS, WHO, addDays, dayMonth, forWhom, minutes, shortDay, tied, weekday } from '../format.js';
+import { WHO, addDays, dayMonth, forWhom, minutes, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
+import { dropWalk, openWalk } from '../walk.js';
+import { mealSelect } from './offer.js';
 
 /** Heading with arrows to the neighbouring weeks. */
 export function weekHeader(title, address, monday, current) {
@@ -17,6 +19,9 @@ export function weekHeader(title, address, monday, current) {
     arrow(-7, 'Předchozí týden', 'previous'),
     arrow(7, 'Další týden', 'next'));
 }
+
+export const noMeals = () => h('p', {},
+  'V seznamu zatím nejsou žádná jídla. ', h('a', { href: '#/jidla/seznam' }, 'Zapsat jídla'));
 
 export async function week({ today, monday: current, meal_count: count }, asked) {
   const monday = asked ?? current;
@@ -46,12 +51,9 @@ export async function week({ today, monday: current, meal_count: count }, asked)
   };
 
   const editDay = async (day) => {
-    const all = await get('/meals');
+    const { element: pick } = await mealSelect(day.meal?.id, h('option', { value: '' }, 'Zatím nic'));
     await sheet(`${weekday(day.date)} ${dayMonth(day.date)}`, (close) => {
       let who = day.who;
-      const pick = h('select', { id: 'pick' },
-        h('option', { value: '' }, 'Zatím nic'),
-        all.map((meal) => h('option', { value: meal.id, selected: meal.id === day.meal?.id }, meal.name)));
       // Meals already offered in this sheet, so that each tap brings a new one.
       let offered = [];
       const suggest = async () => {
@@ -92,61 +94,19 @@ export async function week({ today, monday: current, meal_count: count }, asked)
     await reload();
   };
 
-  const planWeek = async () => {
-    await sheet('Naplánovat týden', (close) => {
-      // A day when nobody cooks is decided too, only a change of the day can undo it.
-      const ahead = days.filter((day) => day.date >= today && (day.meal || day.who !== 'nobody'))
-        .map((day) => ({ date: day.date, who: day.who, revision: day.revision, planned: Boolean(day.meal) }));
-      const asked = () => ahead.filter((day) => !day.planned || replan.checked);
-      let limit = '60';
-      const replan = h('input', { type: 'checkbox', onchange: () => update() });
-      const home = h('input', { type: 'checkbox' });
-      const rows = new Map(ahead.map((day) => [day, choices({
-        name: `who-${day.date}`, legend: weekday(day.date), options: WHO, value: day.who,
-        onpick: (value) => { day.who = value; },
-      })]));
-      const promise = h('p', {});
-      const full = h('p', {}, 'Všechny dny už jsou naplánované.');
-      const people = h('p', {}, 'Kdo bude večeřet?');
-      const details = h('div', { class: 'fields' },
-        choices({
-          name: 'limit', legend: 'Kolik času je ve všední dny?', options: TIME_LIMITS, value: limit,
-          onpick: (value) => { limit = value; },
-        }),
-        h('label', { class: 'check' }, home, h('span', {}, 'Vařit hlavně z toho, co je doma')),
-        h('div', { class: 'actions' }, h('button', { class: 'primary' }, 'Naplánovat')));
-      const update = () => {
-        const shown = asked();
-        for (const [day, row] of rows) row.hidden = !shown.includes(day);
-        promise.textContent = replan.checked ? 'Dny, kdy se nevaří, zůstanou.' : 'Doplní se jen prázdné dny.';
-        full.hidden = shown.length > 0;
-        people.hidden = !shown.length;
-        details.hidden = !shown.length;
-      };
-      update();
-      const submit = async (event) => {
-        event.preventDefault();
-        const chosen = asked().map(({ date, who, revision }) => ({ date, who, revision }));
-        draw(await post(`/week/${monday}`, {
-          days: chosen, workday_minutes: limit ? Number(limit) : null, prefer_at_home: home.checked, replan: replan.checked,
-        }));
-        close();
-      };
-      return h('form', { onsubmit: submit },
-        promise,
-        ahead.some((day) => day.planned)
-          && h('label', { class: 'check' }, replan, h('span', {}, 'Vybrat znovu i naplánovaná jídla')),
-        full, people, [...rows.values()], details);
-    });
-  };
-
   draw(days);
   const over = addDays(monday, 6) < today;
+  // One that nobody finished; it may be of another week.
+  const unfinished = openWalk(today);
+  const setup = `#/planovani${monday === current ? '' : `/${monday}`}`;
   return h('section', {},
     weekHeader('Jídelníček', 'tyden', monday, current),
     list,
-    count === 0 && h('p', {}, 'V seznamu zatím nejsou žádná jídla. ', h('a', { href: '#/jidla/seznam' }, 'Zapsat jídla')),
-    !over && count > 0 && h('div', { class: 'actions' },
-      h('button', { class: 'primary', onclick: planWeek }, 'Naplánovat týden'),
+    count === 0 && noMeals(),
+    !over && count > 0 && unfinished && h('p', { class: 'again' },
+      h('a', { href: setup, onclick: dropWalk }, 'Začít plánovat znovu')),
+    !over && count > 0 && h('div', { class: 'actions dock' },
+      h('a', { class: 'button primary', href: unfinished ? '#/planovani' : setup },
+        unfinished ? 'Pokračovat v plánování' : 'Naplánovat týden'),
       h('a', { class: 'button', href: `#/nakup/${monday}` }, 'Nákupní seznam')));
 }

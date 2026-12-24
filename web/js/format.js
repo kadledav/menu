@@ -1,6 +1,8 @@
 // Czech wording of dates, counts and people.
 
 export const WHO = [['two', 'Dva'], ['family', 'Rodina'], ['nobody', 'Nevaříme']];
+/** Those a meal can be picked for. */
+export const EATERS = WHO.filter(([who]) => who !== 'nobody');
 export const TIME_LIMITS = [['30', 'Do 30 min'], ['60', 'Do hodiny'], ['', 'Je to jedno']];
 
 const FOR_WHOM = { two: 'pro dva', family: 'pro rodinu', nobody: 'nevaříme' };
@@ -29,6 +31,11 @@ export function plural(count, one, few, many) {
   return count >= 2 && count <= 4 ? `${count} ${few}` : `${count} ${many}`;
 }
 
+/** "3 porce", "2,5 porce" */
+export const portions = (count) => (Number.isInteger(count)
+  ? plural(count, 'porce', 'porce', 'porcí')
+  : `${count.toLocaleString('cs-CZ')} porce`);
+
 /** "a, b, c" cut after `most` names: "a, b a 5 dalších". */
 export function fewNames(names, most = 2) {
   const rest = names.length - most;
@@ -37,7 +44,7 @@ export function fewNames(names, most = 2) {
 }
 
 export function lastEaten(days) {
-  if (days == null) return 'ještě nebylo';
+  if (days == null) return 'v plánu ještě nebylo';
   if (days === 1) return 'naposledy včera';
   return `naposledy před ${days} dny`;
 }

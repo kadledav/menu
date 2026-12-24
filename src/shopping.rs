@@ -42,6 +42,9 @@ pub struct Item {
     pub meals: Vec<String>,
     pub at_home: bool,
     pub bought: bool,
+    /// `need` rounded as in `quantity`: what somebody who ticks it has bought.
+    #[serde(skip)]
+    buyable: Amounts,
     /// The last of the dinners `need` is for
     #[serde(skip)]
     last_dinner: Date,
@@ -129,6 +132,7 @@ fn item(key: &str, name: &str, needs: &[&Need]) -> Item {
         name: name.to_owned(),
         quantity: in_words(&amounts),
         need: by_code(&amounts),
+        buyable: by_code(&buyable(&amounts)),
         meals,
         at_home: false,
         bought: false,
@@ -168,7 +172,7 @@ pub fn tick(
                 week: monday,
                 key: item.key,
                 name: item.name,
-                amounts: item.need,
+                amounts: item.buyable,
                 since: today,
                 last_dinner: Some(item.last_dinner),
                 dinners: Some(item.dinners),
@@ -293,7 +297,7 @@ fn needs(store: &Store, monday: Date) -> Result<BTreeMap<String, Vec<Need>>, App
     let mut needs: BTreeMap<String, Vec<Need>> = BTreeMap::new();
     for (day, id) in dinners(store, monday)? {
         let meal = store.meal(id)?.data;
-        let factor = f64::from(settings.portions(day.who)) / f64::from(meal.servings);
+        let factor = settings.portions(day.who) / f64::from(meal.servings);
         let ingredients = parse_lines(&meal.ingredients);
         for ingredient in ingredients.into_iter().filter(Ingredient::is_needed) {
             needs.entry(ingredient.key()).or_default().push(Need {
@@ -358,6 +362,13 @@ fn in_words(amounts: &BTreeMap<Unit, f64>) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" + "))
 }
 
+fn buyable(amounts: &BTreeMap<Unit, f64>) -> BTreeMap<Unit, f64> {
+    amounts
+        .iter()
+        .map(|(&unit, &amount)| (unit, Quantity { amount, unit }.buyable().amount))
+        .collect()
+}
+
 fn by_code(amounts: &BTreeMap<Unit, f64>) -> Amounts {
     amounts
         .iter()
@@ -379,7 +390,7 @@ fn covers(bought: &Amounts, need: &Amounts) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{MealData, PantryItem, PlanDay, Who};
+    use crate::store::{MealData, PantryItem, PlanDay, Settings, Who};
 
     /// A week from Monday 21 December 2026.
     struct Week {
@@ -389,8 +400,15 @@ mod tests {
 
     impl Week {
         fn new() -> Self {
+            let store = Store::in_memory().expect("in-memory database");
+            let home = Settings {
+                adults: 2,
+                children: 2,
+                child_eats_whole: true,
+            };
+            store.set_settings(&home).expect("set");
             Self {
-                store: Store::in_memory().expect("in-memory database"),
+                store,
                 monday: "2026-12-21".parse().expect("a date"),
             }
         }
@@ -476,6 +494,25 @@ mod tests {
 
     fn flour(quantity: &str, bought: bool) -> Vec<(String, String, bool)> {
         vec![("mouka".to_owned(), quantity.to_owned(), bought)]
+    }
+
+    #[test]
+    fn what_was_bought_is_as_much_as_the_list_said() {
+        let week = Week::new();
+        week.plan(0, "1 cibule\n1 lžíce olej");
+        week.plan(1, "1/2 cibule");
+        week.tick(0, "cibul");
+        week.tick(0, "olej");
+        let list = |onions: &str, bought| {
+            let oil = ("olej".to_owned(), String::new(), true);
+            vec![("cibule".to_owned(), onions.to_owned(), bought), oil]
+        };
+        assert_eq!(week.list(0), list("2×", true));
+        // One and a half were needed, two were bought.
+        week.plan(1, "1 cibule");
+        assert_eq!(week.list(0), list("2×", true));
+        week.plan(1, "1 1/2 cibule");
+        assert_eq!(week.list(0), list("3×", false));
     }
 
     #[test]

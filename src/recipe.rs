@@ -12,7 +12,7 @@ pub struct Recipe {
     #[serde(flatten)]
     pub meal: Meal,
     /// Portions `scaled` is counted for.
-    pub portions: u32,
+    pub portions: f64,
     pub scaled: Vec<Line>,
 }
 
@@ -25,11 +25,11 @@ pub struct Line {
 }
 
 /// `date` is the day of the dinner, for what is at home then.
-pub fn recipe(meal: Meal, portions: Option<u32>, stock: &Stock, date: Date) -> Recipe {
+pub fn recipe(meal: Meal, portions: Option<f64>, stock: &Stock, date: Date) -> Recipe {
     let portions = portions
-        .filter(|portions| *portions > 0)
-        .unwrap_or(meal.data.servings);
-    let factor = f64::from(portions) / f64::from(meal.data.servings);
+        .filter(|portions| *portions > 0.0)
+        .unwrap_or(f64::from(meal.data.servings));
+    let factor = portions / f64::from(meal.data.servings);
     let scaled = parse_lines(&meal.data.ingredients)
         .into_iter()
         .map(|ingredient| {

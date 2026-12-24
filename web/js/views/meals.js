@@ -5,16 +5,18 @@ import { photoField, thumb } from '../photo.js';
 
 const fold = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
-export async function meals() {
+const mealRow = (meal) => h('li', {},
+  h('a', { href: `#/jidla/${meal.id}` },
+    thumb(meal),
+    h('span', {}, tied(meal.name),
+      h('small', {}, dotted(
+        minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.ingredients && 'bez surovin')))));
+
+export async function meals({ tip_count: tipCount }) {
   const all = await get('/meals');
   const list = h('ul', { class: 'meals' });
   // Drawn once: a search only picks from them, so no photo loads again.
-  const rows = all.map((meal) => [fold(meal.name), h('li', {},
-    h('a', { href: `#/jidla/${meal.id}` },
-      thumb(meal),
-      h('span', {}, tied(meal.name),
-        h('small', {}, dotted(
-          minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.ingredients && 'bez surovin')))))]);
+  const rows = all.map((meal) => [fold(meal.name), mealRow(meal)]);
   const draw = (wanted) => {
     const found = rows.filter(([name]) => name.includes(fold(wanted.trim())));
     list.replaceChildren(...found.map(([, row]) => row));
@@ -30,10 +32,23 @@ export async function meals() {
     h('div', { class: 'actions' },
       h('a', { class: 'button primary', href: '#/jidla/nove' }, 'Přidat jídlo'),
       h('a', { class: 'button', href: '#/jidla/seznam' }, 'Přidat víc najednou')),
+    tipCount > 0 && h('p', {}, h('a', { href: '#/jidla/tipy' }, `Tipy na nová jídla (${tipCount})`)),
     all.length > 8 && h('input', {
       type: 'search', 'aria-label': 'Hledat jídlo', placeholder: 'Hledat', oninput: ({ target }) => draw(target.value),
     }),
     list);
+}
+
+/** Dishes nobody here cooked yet. */
+export async function tips() {
+  const all = await get('/tips');
+  return h('section', {},
+    h('h1', {}, 'Tipy na nová jídla'),
+    h('p', {}, all.length
+      ? 'Mezi vaše jídla se nepočítají. Nabídnou se jen při plánování týdne, když k němu chceš přidat něco nového.'
+      : 'Žádné tipy tu nejsou.'),
+    h('ul', { class: 'meals' }, all.map(mealRow)),
+    h('div', { class: 'actions' }, h('a', { class: 'button', href: '#/jidla' }, 'Naše jídla')));
 }
 
 const field = (id, label, input, hint) => {
@@ -43,9 +58,9 @@ const field = (id, label, input, hint) => {
     hint && h('small', { id: `${id}-hint` }, hint));
 };
 
-export async function mealForm({ settings }, id) {
+export async function mealForm({ portions }, id) {
   const meal = id ? await get(`/meals/${id}`) : {
-    name: '', servings: settings.portions_family, minutes: null, kids_eat: true, ingredients: '', steps: '',
+    name: '', servings: portions.recipe, minutes: null, kids_eat: true, ingredients: '', steps: '',
   };
   const name = h('input', { required: true, maxlength: 120, value: meal.name, autocomplete: 'off' });
   const time = h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 1440, value: meal.minutes });
@@ -53,6 +68,7 @@ export async function mealForm({ settings }, id) {
   const kids = h('input', { type: 'checkbox', checked: meal.kids_eat });
   const ingredients = h('textarea', { rows: 8, placeholder: '500 g mouka\n3 vejce\nmléko 250 ml\nsůl' }, meal.ingredients);
   const steps = h('textarea', { rows: 8 }, meal.steps);
+  const group = h('input', { maxlength: 60, value: meal.group, autocomplete: 'off', autocapitalize: 'none' });
   const conflict = h('div', { class: 'conflict', role: 'alert' });
   const picture = photoField(meal);
   const button = h('button', { class: 'primary' }, 'Uložit');
@@ -75,7 +91,7 @@ export async function mealForm({ settings }, id) {
     await picture.ready();
     const data = {
       name: name.value, servings: servings.valueAsNumber, minutes: time.value ? time.valueAsNumber : null,
-      kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value,
+      kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value, group: group.value,
     };
     try {
       await send(data);
@@ -113,6 +129,10 @@ export async function mealForm({ settings }, id) {
       field('ingredients', 'Suroviny', ingredients,
         'Každá na vlastní řádek. Piš je v základním tvaru („mléko 250 ml“), v nákupu se pak správně sečtou.'),
       field('steps', 'Postup', steps, 'Každý krok na vlastní řádek.'),
+      h('details', {},
+        h('summary', {}, 'Podobná jídla'),
+        field('group', 'Skupina', group,
+          'Nepovinné. Jídla se stejným slovem, třeba „steak“, se nenabízejí dřív než po dvou týdnech.')),
       conflict,
       h('div', { class: 'actions' },
         button,
@@ -124,7 +144,7 @@ function newerVersion(newer, typed, picture) {
   const shown = (key, value) => (key === 'kids_eat' ? (value ? 'ano' : 'ne') : String(value ?? ''));
   const fields = [
     ['name', 'Název'], ['minutes', 'Minut vaření'], ['servings', 'Recept je na porcí'],
-    ['kids_eat', 'Jedí to i děti'], ['ingredients', 'Suroviny'], ['steps', 'Postup'],
+    ['kids_eat', 'Jedí to i děti'], ['ingredients', 'Suroviny'], ['steps', 'Postup'], ['group', 'Skupina'],
   ].filter(([key]) => shown(key, newer[key]) !== shown(key, typed[key]).trim());
   return [
     h('h2', {}, 'Recept mezitím upravil někdo jiný'),

@@ -328,3 +328,103 @@ async fn leaves_no_meal_half_done() {
     let names: Vec<String> = stored(&folder).into_iter().map(|m| m.data.name).collect();
     assert_eq!(names, ["Dobré jídlo"]);
 }
+
+fn tips(folder: &Folder) -> Vec<menu::store::Meal> {
+    let store = Store::open(&folder.0.join("menu.sqlite")).expect("the database");
+    store.tips().expect("tips")
+}
+
+#[tokio::test]
+async fn tips_and_categories_come_from_their_own_files() {
+    let folder = Folder::new("import-tips");
+    let server = start(&folder).await;
+    folder.write_meals(&json!([
+        meal("rizoto", "Rizoto", None),
+        meal("gulas", "Guláš", None),
+    ]));
+    let (ok, said) = import(&folder.0, &server, &[]).await;
+    assert!(ok, "{said}");
+
+    let new = json!([meal("kari", "Kari", None), meal("tacos", "Tacos", None)]);
+    folder.write("tipy.json", new.to_string().as_bytes());
+    let categories = |rice: &str| {
+        json!({
+            "rizoto": { "base": rice, "protein": "none", "season": "all", "group": null },
+            "kari": { "base": "rice", "protein": "chicken", "group": { "id": "curry", "merge_into": null } },
+            "neznámé": { "group": "nic" },
+        })
+        .to_string()
+    };
+    folder.write("kategorie.json", categories("rice").as_bytes());
+    let file = |name: &str| folder.0.join(name).display().to_string();
+    let (tips_file, categories_file) = (file("tipy.json"), file("kategorie.json"));
+    let options = ["--tips", &tips_file, "--categories", &categories_file];
+    let (ok, said) = import(&folder.0, &server, &options).await;
+    assert!(ok, "{said}");
+    assert!(
+        said.contains("4 meals: 2 added, 1 given categories, 1 skipped"),
+        "{said}"
+    );
+    let base_of = |meals: &[menu::store::Meal], name: &str| {
+        let meal = meals.iter().find(|meal| meal.data.name == name);
+        meal.expect("the meal").traits.base.clone()
+    };
+    assert_eq!(base_of(&stored(&folder), "Rizoto").as_deref(), Some("rice"));
+    let new = tips(&folder);
+    assert_eq!(new.len(), 2);
+    assert_eq!(new[0].traits.group.as_deref(), Some("curry"));
+    assert_eq!(new[1].traits.group, None);
+    // Again nothing happens.
+    let (ok, said) = import(&folder.0, &server, &options).await;
+    assert!(ok && said.contains("4 meals: 4 skipped"), "{said}");
+
+    // Somebody takes a tip and corrects a recipe; an update respects both.
+    {
+        let store = Store::open(&folder.0.join("menu.sqlite")).expect("the database");
+        store.adopt(new[0].id).expect("taken");
+        let stew = stored(&folder)
+            .into_iter()
+            .find(|meal| meal.data.name == "Guláš")
+            .expect("the stew");
+        store
+            .set_kids_eat(stew.id, stew.revision, false)
+            .expect("changed");
+    }
+    folder.write("kategorie.json", categories("barley").as_bytes());
+    let options = [&options[..], &["--update"]].concat();
+    let (ok, said) = import(&folder.0, &server, &options).await;
+    assert!(ok, "{said}");
+    assert!(
+        said.contains("1 left as changed in the app, 3 updated"),
+        "{said}"
+    );
+    let ours = stored(&folder);
+    let names: Vec<&str> = ours.iter().map(|meal| meal.data.name.as_str()).collect();
+    assert_eq!(names, ["Guláš", "Kari", "Rizoto"]);
+    assert!(!ours[0].data.kids_eat);
+    assert_eq!(base_of(&ours, "Rizoto").as_deref(), Some("barley"));
+    assert_eq!(tips(&folder).len(), 1);
+}
+
+#[tokio::test]
+async fn wrong_categories_stop_the_import_before_it_starts() {
+    let folder = Folder::new("import-categories");
+    let server = start(&folder).await;
+    folder.write_meals(&json!([meal("rizoto", "Rizoto", None)]));
+    let file = folder.0.join("kategorie.json").display().to_string();
+    for wrong in [
+        "[]",
+        "{",
+        r#"{"rizoto": 5}"#,
+        r#"{"rizoto": {"base": ["rice"]}}"#,
+        r#"{"rizoto": {"group": ""}}"#,
+    ] {
+        folder.write("kategorie.json", wrong.as_bytes());
+        let (ok, said) = import(&folder.0, &server, &["--categories", &file]).await;
+        assert!(!ok && said.contains("kategorie.json"), "{wrong}: {said}");
+        assert!(!said.contains("Traceback"), "{said}");
+    }
+    let (ok, said) = import(&folder.0, &server, &["--tips", "/neexistuje.json"]).await;
+    assert!(!ok && said.contains("neexistuje.json"), "{said}");
+    assert!(stored(&folder).is_empty());
+}

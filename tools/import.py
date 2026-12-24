@@ -41,11 +41,27 @@ from them first. One way to make a thumbnail (ImageMagick):
 
     magick photos/a.jpg -auto-orient -strip -resize 240x240 -quality 75 thumbs/a.jpg
 
+Two more files are optional; both may be given more than once:
+
+    --tips FILE         more meals, in the same format as recipes.json, that are
+                        only ideas for new dishes. The app keeps them apart until
+                        somebody takes one. Their photos are in DIRECTORY, too.
+    --categories FILE   what makes meals alike, an object by slug:
+                        {"palacinky": {"base": "dough", "protein": "egg",
+                                       "group": {"id": "pancakes"}}}
+
+  group        meals with the same id do not come soon after each other. null,
+               an id, or an object with the id.
+  base, protein
+               neighbouring days should differ in them. null or "none" when it
+               has none. All the other fields are ignored.
+
 It is safe to run again. A meal is known by its slug or else, when it or the
 stored one has no slug, by its name; a known one is left alone, it only gets
-a photo when it has none. With --update it is overwritten with what
-recipes.json says, its photo too. A meal that was removed in the app is added
-again.
+a photo when it has none, and categories when it has none. With --update it is
+overwritten with what the files say, its photo too; but one that somebody
+changed in the app is still left alone. A tip that somebody took stays among
+the family's meals. A meal that was removed in the app is added again.
 
 Everything is read and checked before the first change. A meal whose photo is
 refused is taken back, so none is left half done. The exit code is 0 only when
@@ -55,6 +71,7 @@ Standard library only.
 """
 
 import argparse
+import collections
 import getpass
 import http.client
 import json
@@ -69,6 +86,10 @@ JPEG = b"\xff\xd8\xff"
 # The most the server takes.
 PHOTO_KB = 600
 THUMB_KB = 40
+CATEGORY_CHARS = 60
+CATEGORIES = ("group", "base", "protein")
+# What the server stores of a recipe.
+RECIPE = ("name", "servings", "minutes", "kids_eat", "ingredients", "steps")
 TIMEOUT_SECONDS = 30
 
 
@@ -107,10 +128,22 @@ def picture(folder, name, most_kb):
     return content
 
 
-class Meal:
-    """One meal of recipes.json, checked."""
+def category(raw, field):
+    """A word of the categories, or None."""
+    value = raw.get(field)
+    if field == "group" and isinstance(value, dict):
+        value = value.get("id")
+    if value is None or value == "none":
+        return None
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= CATEGORY_CHARS:
+        raise Refused(f"{field} must be a text of 1 to {CATEGORY_CHARS} characters")
+    return value.strip()
 
-    def __init__(self, directory, raw):
+
+class Meal:
+    """One meal of recipes.json or of the tips, checked."""
+
+    def __init__(self, directory, raw, tip, categories):
         if not isinstance(raw, dict):
             raise Refused("not an object")
         for field, kind in (("name", str), ("servings", int), ("kids_eat", bool)):
@@ -134,6 +167,8 @@ class Meal:
             "ingredients": lines(raw.get("ingredients"), "ingredients"),
             "steps": lines(raw.get("steps"), "steps"),
         }
+        self.tip = tip
+        self.categories = categories.get(self.slug, {})
         self.pictures = None
         self.lacks_thumb = bool(raw.get("photo") and not raw.get("thumb"))
         if raw.get("photo") and raw.get("thumb"):
@@ -157,24 +192,50 @@ def fold(name):
     return " ".join("".join(c for c in plain if not unicodedata.combining(c)).split())
 
 
-def read(directory):
-    """All meals of the directory, or Refused with everything that is wrong."""
+def read_json(path, kind, what):
+    """The content of a file, which has to be a list or a dict."""
     try:
-        raw = json.loads((directory / "recipes.json").read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except OSError as error:
-        raise Refused(f"recipes.json: {error.strerror}") from None
+        raise Refused(f"{path.name}: {error.strerror}") from None
     except ValueError as error:
-        raise Refused(f"recipes.json: {error}") from None
+        raise Refused(f"{path.name}: {error}") from None
     except RecursionError:
-        raise Refused("recipes.json is nested too deeply") from None
-    if not isinstance(raw, list):
-        raise Refused("recipes.json must be an array")
+        raise Refused(f"{path.name} is nested too deeply") from None
+    if not isinstance(raw, kind):
+        raise Refused(f"{path.name} must be {what}")
+    return raw
+
+
+def read_categories(paths):
+    """Words by slug, without those that are not known."""
+    categories = {}
+    for path in paths:
+        for slug, raw in read_json(path, dict, "an object").items():
+            try:
+                if not isinstance(raw, dict):
+                    raise Refused("not an object")
+                words = {field: category(raw, field) for field in CATEGORIES}
+            except Refused as problem:
+                raise Refused(f"{path.name}: {slug}: {problem}") from None
+            categories[slug] = {field: word for field, word in words.items() if word}
+    return categories
+
+
+def read(directory, tips, categories):
+    """All meals of the files, or Refused with everything that is wrong."""
+    categories = read_categories(categories)
+    raw = [
+        (number, item, is_tip)
+        for path, is_tip in [(directory / "recipes.json", False), *((path, True) for path in tips)]
+        for number, item in enumerate(read_json(path, list, "an array"), 1)
+    ]
     meals, problems, seen = [], [], {}
-    for number, item in enumerate(raw, 1):
+    for number, item, is_tip in raw:
         label = item.get("name") if isinstance(item, dict) else None
-        label = f"meal {number} ({label})"
+        label = f"{'tip' if is_tip else 'meal'} {number} ({label})"
         try:
-            meal = Meal(directory, item)
+            meal = Meal(directory, item, is_tip, categories)
             for key in filter(None, (meal.slug and f"slug {meal.slug}", f"name {fold(meal.name)}")):
                 if key in seen:
                     raise Refused(f"the same {key.split()[0]} as {seen[key]}")
@@ -190,7 +251,7 @@ def read(directory):
 def is_stored_meal(meal):
     return (
         isinstance(meal, dict)
-        and {"id", "revision", "photo"} <= meal.keys()
+        and {"id", "revision", "photo", "edited", *RECIPE, *CATEGORIES} <= meal.keys()
         and isinstance(meal.get("name"), str)
         and isinstance(meal.get("slug", 0), (str, type(None)))
     )
@@ -253,11 +314,14 @@ class Server:
         return Refused(f"{self.address} is not a menu server")
 
     def meals(self):
-        """The meals already there."""
-        meals = self.call("GET", "/meals")
-        if not isinstance(meals, list) or not all(map(is_stored_meal, meals)):
-            raise self.stranger()
-        return meals
+        """The meals already there, tips too."""
+        found = []
+        for path in ("/meals", "/tips"):
+            meals = self.call("GET", path)
+            if not isinstance(meals, list) or not all(map(is_stored_meal, meals)):
+                raise self.stranger()
+            found += meals
+        return found
 
     def add(self, data):
         """Stores a new meal; says its id."""
@@ -265,6 +329,11 @@ class Server:
         if not isinstance(added, dict) or "id" not in added:
             raise self.stranger()
         return added["id"]
+
+    def change(self, known, data):
+        """Overwrites a stored meal, unless it was changed since it was read."""
+        body = data | {"revision": known["revision"], "imported": True}
+        self.call("PUT", f"/meals/{known['id']}", body)
 
     def put_photo(self, meal_id, meal, shown=None):
         """Replaces the photo of version `shown`; fails if it is not there now."""
@@ -276,7 +345,7 @@ class Server:
 def send(server, meal, known, update):
     """Sends one meal; says what became of it."""
     if known is None:
-        added = server.add(meal.data)
+        added = server.add(meal.data | meal.categories | {"tip": meal.tip})
         if meal.pictures:
             try:
                 server.put_photo(added, meal)
@@ -289,22 +358,28 @@ def send(server, meal, known, update):
                     ) from None
                 raise
         return "added"
-    if update:
-        server.call("PUT", f"/meals/{known['id']}", meal.data | {"revision": known["revision"]})
+    if update and not known["edited"]:
+        server.change(known, meal.data | meal.categories)
         if meal.pictures:
             try:
                 server.put_photo(known["id"], meal, known["photo"])
             except Refused as problem:
                 raise Refused(f"updated, but not its photo: {problem}") from None
         return "updated"
+    given = []
+    if meal.categories and not any(known[field] for field in CATEGORIES):
+        server.change(known, {field: known[field] for field in RECIPE} | meal.categories)
+        given.append("categories")
     if meal.pictures and not known["photo"]:
         server.put_photo(known["id"], meal)
-        return "given a photo"
-    return "skipped"
+        given.append("a photo")
+    if given:
+        return f"given {' and '.join(given)}"
+    return "left as changed in the app" if update else "skipped"
 
 
 def run(arguments):
-    meals = read(arguments.directory)
+    meals = read(arguments.directory, arguments.tips, arguments.categories)
     server = Server(arguments.server)
     server.call("POST", "/login", {"password": ask_password()})
     stored = server.meals()
@@ -315,7 +390,7 @@ def run(arguments):
     # Known slugs first: an update may give up a name that another meal takes.
     meals.sort(key=lambda meal: meal.slug not in by_slug)
 
-    counts = dict.fromkeys(("added", "updated", "given a photo", "skipped"), 0)
+    counts = collections.Counter()
     problems = []
     for meal in meals:
         known = by_slug.get(meal.slug) or by_name.get(fold(meal.name))
@@ -326,7 +401,7 @@ def run(arguments):
             counts[send(server, meal, known, arguments.update)] += 1
         except Refused as problem:
             problems.append(f"{meal.name}: {problem}")
-    print(f"{len(meals)} meals:", ", ".join(f"{n} {what}" for what, n in counts.items() if n) or "0 done")
+    print(f"{len(meals)} meals:", ", ".join(f"{n} {what}" for what, n in sorted(counts.items())) or "0 done")
     if small := [meal.name for meal in meals if meal.lacks_thumb]:
         print(f"{len(small)} photos not sent, they have no thumb:", ", ".join(small))
     if problems:
@@ -339,7 +414,11 @@ def main():
     )
     parser.add_argument("directory", type=pathlib.Path, help="with recipes.json and photos/")
     parser.add_argument("server", help="address of the app, e.g. https://menu.example.com")
-    parser.add_argument("--update", action="store_true", help="overwrite the meals already there")
+    parser.add_argument(
+        "--update", action="store_true", help="overwrite the meals nobody changed in the app"
+    )
+    for option, what in (("--tips", "ideas for new dishes"), ("--categories", "what makes meals alike")):
+        parser.add_argument(option, type=pathlib.Path, action="append", default=[], metavar="FILE", help=what)
     try:
         run(parser.parse_args())
     except Refused as problem:

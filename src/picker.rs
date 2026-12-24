@@ -6,6 +6,16 @@ use std::collections::HashSet;
 const REPEAT_GAP_DAYS: i32 = 7;
 /// After this many days a meal is as welcome as one never eaten.
 const FORGOTTEN_AFTER_DAYS: f64 = 28.0;
+/// Meals of one group keep this many days between them. Not a must: with
+/// nothing else on the list one of them is still offered.
+const SIMILAR_GAP_DAYS: i32 = 14;
+const TOO_SIMILAR: f64 = 0.001;
+/// For the same base, and again for the same protein, as the day before or
+/// after.
+const MONOTONOUS: f64 = 0.35;
+/// How much of its chance a meal loses that was refused just now. The rest
+/// stays, so that no meal ever disappears.
+const REFUSED: f64 = 0.95;
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -15,6 +25,14 @@ pub struct Candidate {
     /// Days between the dinner being picked and the nearest day this meal is
     /// planned for, before or after it.
     pub nearest_days: Option<i32>,
+    /// The same for the meals of its group, itself included; `None` without a
+    /// group, too.
+    pub similar_days: Option<i32>,
+    /// Has a dinner the day before or after the same base?
+    pub same_base: bool,
+    pub same_protein: bool,
+    /// How much it was refused lately, from 0 to 1.
+    pub refused: f64,
     pub at_home: usize,
     pub ingredients: usize,
     /// How many foods that are to be used up it needs.
@@ -59,6 +77,17 @@ pub fn choice(candidates: &[Candidate], wish: &Wish) -> usize {
         .count()
 }
 
+pub fn fitting(candidates: &[Candidate], wish: &Wish) -> usize {
+    candidates.iter().filter(|c| fits(c, wish)).count()
+}
+
+/// The meal that fits when no other does.
+pub fn only_fitting(candidates: &[Candidate], wish: &Wish) -> Option<i64> {
+    let mut fitting = candidates.iter().filter(|c| fits(c, wish));
+    let first = fitting.next()?;
+    fitting.next().is_none().then_some(first.meal_id)
+}
+
 fn is_fresh(candidate: &Candidate) -> bool {
     candidate
         .nearest_days
@@ -80,6 +109,17 @@ fn weight(candidate: &Candidate, wish: &Wish) -> f64 {
     let rest = candidate.nearest_days.map_or(1.0, |days| {
         (f64::from(days) / FORGOTTEN_AFTER_DAYS).clamp(0.05, 1.0)
     });
+    let is_similar = candidate
+        .similar_days
+        .is_some_and(|days| days < SIMILAR_GAP_DAYS);
+    let similar = if is_similar { TOO_SIMILAR } else { 1.0 };
+    let base = if candidate.same_base { MONOTONOUS } else { 1.0 };
+    let protein = if candidate.same_protein {
+        MONOTONOUS
+    } else {
+        1.0
+    };
+    let refused = 1.0 - REFUSED * candidate.refused;
     let unknown_time = wish.max_minutes.is_some() && candidate.minutes.is_none();
     let time = if unknown_time { 0.5 } else { 1.0 };
     let at_home = if wish.prefer_at_home && candidate.ingredients > 0 {
@@ -96,7 +136,7 @@ fn weight(candidate: &Candidate, wish: &Wish) -> f64 {
         0 => 0.000_001,
         foods => (foods * foods) as f64,
     };
-    rest * time * at_home * use_up
+    rest * similar * base * protein * refused * time * at_home * use_up
 }
 
 #[cfg(test)]
@@ -109,6 +149,10 @@ mod tests {
             minutes: Some(30),
             kids_eat: true,
             nearest_days: None,
+            similar_days: None,
+            same_base: false,
+            same_protein: false,
+            refused: 0.0,
             at_home: 0,
             ingredients: 4,
             uses_up: 0,
@@ -204,6 +248,59 @@ mod tests {
             ..wish
         };
         assert_eq!(reachable(&candidates, &refused).len(), 199);
+    }
+
+    /// How often of 1000 times the first of the meals is picked.
+    fn wins(candidates: &[Candidate]) -> usize {
+        (0..1000)
+            .filter(|step| {
+                pick(candidates, &Wish::default(), || f64::from(*step) / 1000.0)
+                    == Some(candidates[0].meal_id)
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_similar_or_refused_meal_waits_but_does_not_disappear() {
+        let similar = Candidate {
+            similar_days: Some(SIMILAR_GAP_DAYS - 1),
+            ..meal(1)
+        };
+        assert!(wins(&[similar.clone(), meal(2)]) <= 1);
+        assert_eq!(wins(&[similar]), 1000);
+        let later = Candidate {
+            similar_days: Some(SIMILAR_GAP_DAYS),
+            ..meal(1)
+        };
+        assert_eq!(wins(&[later, meal(2)]), 500);
+
+        let refused = |refused| Candidate { refused, ..meal(1) };
+        assert!((40..60).contains(&wins(&[refused(1.0), meal(2)])));
+        assert!((330..360).contains(&wins(&[refused(0.5), meal(2)])));
+        assert_eq!(wins(&[refused(1.0)]), 1000);
+
+        let monotonous = Candidate {
+            same_base: true,
+            same_protein: true,
+            ..meal(1)
+        };
+        assert!((100..120).contains(&wins(&[monotonous, meal(2)])));
+    }
+
+    #[test]
+    fn only_one_meal_fits() {
+        let adults = Candidate {
+            kids_eat: false,
+            ..meal(1)
+        };
+        let family = Wish {
+            for_kids: true,
+            ..Wish::default()
+        };
+        let list = [adults, meal(2)];
+        assert_eq!(only_fitting(&list, &family), Some(2));
+        assert_eq!(only_fitting(&list, &Wish::default()), None);
+        assert_eq!(only_fitting(&[], &family), None);
     }
 
     #[test]

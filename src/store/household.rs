@@ -1,0 +1,126 @@
+//! Who lives here and how they plan their weeks.
+
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use super::{Store, Who};
+use crate::error::AppError;
+
+const MOST_PEOPLE: u32 = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settings {
+    pub adults: u32,
+    pub children: u32,
+    /// Does a child eat as much as an adult? Otherwise half of it.
+    pub child_eats_whole: bool,
+}
+
+/// A day of the week, Monday is 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HabitDay {
+    pub weekday: i8,
+    /// Is it among the days the household plans?
+    pub chosen: bool,
+    pub who: Who,
+}
+
+impl Settings {
+    pub fn portions(&self, who: Who) -> f64 {
+        let child = if self.child_eats_whole { 1.0 } else { 0.5 };
+        match who {
+            Who::Two => f64::from(self.adults),
+            Who::Family => f64::from(self.adults) + child * f64::from(self.children),
+            Who::Nobody => 0.0,
+        }
+    }
+
+    /// Portions a new recipe is most likely written for.
+    pub fn usual_servings(&self) -> u32 {
+        let children = if self.child_eats_whole {
+            self.children
+        } else {
+            self.children.div_ceil(2)
+        };
+        self.adults + children
+    }
+}
+
+impl Store {
+    pub fn settings(&self) -> Result<Settings, AppError> {
+        let sql = "SELECT adults, children, child_halves FROM settings";
+        Ok(self.db.query_row(sql, [], |row| {
+            Ok(Settings {
+                adults: row.get(0)?,
+                children: row.get(1)?,
+                child_eats_whole: row.get::<_, u32>(2)? == 2,
+            })
+        })?)
+    }
+
+    pub fn set_settings(&self, settings: &Settings) -> Result<(), AppError> {
+        if !(1..=MOST_PEOPLE).contains(&settings.adults) {
+            return Err(AppError::invalid(format!(
+                "Dospělých musí být 1 až {MOST_PEOPLE}."
+            )));
+        }
+        if settings.children > MOST_PEOPLE {
+            return Err(AppError::invalid(format!(
+                "Dětí může být nejvýš {MOST_PEOPLE}."
+            )));
+        }
+        self.db.execute(
+            "UPDATE settings SET adults = ?1, children = ?2, child_halves = ?3",
+            params![
+                settings.adults,
+                settings.children,
+                if settings.child_eats_whole { 2 } else { 1 }
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The days of the week the household decided about so far.
+    pub fn habits(&self) -> Result<Vec<HabitDay>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT weekday, chosen, who FROM habit")?
+            .query_map([], |row| {
+                let who: String = row.get(2)?;
+                Ok(HabitDay {
+                    weekday: row.get(0)?,
+                    chosen: row.get(1)?,
+                    who: Who::from_column(&who),
+                })
+            })?
+            .collect::<Result<_, _>>()?)
+    }
+
+    pub fn set_habit(&self, day: &HabitDay) -> Result<(), AppError> {
+        self.db.execute(
+            "INSERT OR REPLACE INTO habit (weekday, chosen, who) VALUES (?1, ?2, ?3)",
+            params![day.weekday, day.chosen, day.who.as_str()],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_counts_as_half_a_portion_or_a_whole_one() {
+        let mut home = Settings {
+            adults: 2,
+            children: 3,
+            child_eats_whole: false,
+        };
+        assert_eq!(home.portions(Who::Two), 2.0);
+        assert_eq!(home.portions(Who::Family), 3.5);
+        assert_eq!(home.usual_servings(), 4);
+        home.child_eats_whole = true;
+        assert_eq!(home.portions(Who::Family), 5.0);
+        assert_eq!(home.usual_servings(), 5);
+    }
+}

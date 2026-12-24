@@ -1,9 +1,11 @@
 //! Everything the app remembers, in one SQLite file. The only module with SQL.
 
+mod household;
 mod migration;
 mod photos;
+mod refusals;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,12 +18,17 @@ use crate::error::AppError;
 use crate::food::Food;
 use crate::text::fold;
 
-const SCHEMA_VERSION: i64 = 2;
+pub use self::household::{HabitDay, Settings};
+pub use self::refusals::Refusal;
+
+const SCHEMA_VERSION: i64 = 3;
 /// How long to wait for another process that has the database locked. Short,
 /// because the only thread waits with it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 /// Longest name of a food at home, in characters.
 pub const PANTRY_NAME_CHARS: usize = 80;
+/// Longest group, base or protein of a meal, in characters.
+const TRAIT_CHARS: usize = 60;
 
 #[derive(Debug)]
 pub struct Store {
@@ -49,10 +56,33 @@ pub struct MealData {
     pub steps: String,
 }
 
+/// What makes meals alike. Free words, all optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Traits {
+    /// Meals of one group are nearly the same dinner.
+    pub group: Option<String>,
+    /// What fills the plate: rice, potatoes…
+    pub base: Option<String>,
+    pub protein: Option<String>,
+}
+
+/// Who changes a meal: an import must not undo what a person did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Editor {
+    Person,
+    Import,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Meal {
     pub id: i64,
     pub revision: i64,
+    /// An idea for a new dish, not one of the family's own meals yet.
+    pub tip: bool,
+    /// Was it changed in the app?
+    pub edited: bool,
+    #[serde(flatten)]
+    pub traits: Traits,
     /// The key of the meal outside the app, when it was imported.
     pub slug: Option<String>,
     /// Version of its photo, when it has one.
@@ -63,7 +93,15 @@ pub struct Meal {
 
 /// What `read_meal` reads.
 const SELECT_MEAL: &str = "SELECT id, name, servings, minutes, kids_eat, ingredients, steps,
-    revision, slug, (SELECT version FROM photo WHERE meal_id = meal.id) FROM meal";
+    revision, slug, (SELECT version FROM photo WHERE meal_id = meal.id),
+    tip, edited, group_name, base, protein FROM meal";
+
+/// How many meals there are to choose from.
+#[derive(Debug, Clone, Copy)]
+pub struct Counts {
+    pub meals: u32,
+    pub tips: u32,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct PlanDay {
@@ -116,22 +154,6 @@ pub struct PantryItem {
     pub use_up: bool,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct Settings {
-    pub portions_two: u32,
-    pub portions_family: u32,
-}
-
-impl Settings {
-    pub fn portions(&self, who: Who) -> u32 {
-        match who {
-            Who::Two => self.portions_two,
-            Who::Family => self.portions_family,
-            Who::Nobody => 0,
-        }
-    }
-}
-
 impl Who {
     fn as_str(self) -> &'static str {
         match self {
@@ -152,7 +174,7 @@ impl Who {
 
 impl MealData {
     fn checked(&self) -> Result<Self, AppError> {
-        let name = self.name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = spaced(&self.name);
         if name.is_empty() || name.chars().count() > 120 {
             return Err(AppError::invalid("Název jídla musí mít 1 až 120 znaků."));
         }
@@ -211,8 +233,11 @@ impl Store {
                 "{} PRAGMA user_version = {SCHEMA_VERSION};",
                 include_str!("schema.sql")
             ))?),
-            1 => {
-                self.migrate_from_1()?;
+            1 | 2 => {
+                if version == 1 {
+                    self.migrate_from_1()?;
+                }
+                self.migrate_from_2()?;
                 Ok(self
                     .db
                     .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?)
@@ -238,11 +263,21 @@ impl Store {
 
     // ── meals ──────────────────────────────────────────────────────────────
 
+    /// The family's own meals by name.
     pub fn meals(&self) -> Result<Vec<Meal>, AppError> {
+        self.listed(false)
+    }
+
+    /// Ideas for new dishes by name.
+    pub fn tips(&self) -> Result<Vec<Meal>, AppError> {
+        self.listed(true)
+    }
+
+    fn listed(&self, tips: bool) -> Result<Vec<Meal>, AppError> {
         let mut meals = self
             .db
-            .prepare_cached(&format!("{SELECT_MEAL} WHERE archived = 0"))?
-            .query_map([], read_meal)?
+            .prepare_cached(&format!("{SELECT_MEAL} WHERE archived = 0 AND tip = ?1"))?
+            .query_map([tips], read_meal)?
             .collect::<Result<Vec<_>, _>>()?;
         meals.sort_by_cached_key(|meal| fold(&meal.data.name));
         Ok(meals)
@@ -257,7 +292,31 @@ impl Store {
             .ok_or(AppError::NotFound)
     }
 
-    /// Is the meal still on the list, that is not removed?
+    pub fn counts(&self) -> Result<Counts, AppError> {
+        let sql = "SELECT count(*) FILTER (WHERE NOT tip), count(*) FILTER (WHERE tip)
+                   FROM meal WHERE archived = 0";
+        Ok(self.db.prepare_cached(sql)?.query_row([], |row| {
+            Ok(Counts {
+                meals: row.get(0)?,
+                tips: row.get(1)?,
+            })
+        })?)
+    }
+
+    /// What is known about each meal, also about the removed ones, which past
+    /// days still have.
+    pub fn traits(&self) -> Result<HashMap<i64, Traits>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT id, group_name, base, protein FROM meal
+                 WHERE coalesce(group_name, base, protein) IS NOT NULL",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, read_traits(row, 1)?)))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    /// Is the meal still there, that is not removed? A tip is, too.
     pub fn offers_meal(&self, id: i64) -> Result<bool, AppError> {
         Ok(self
             .db
@@ -299,7 +358,13 @@ impl Store {
 
     /// Fails when the meal is no longer at `revision`, the one the change was
     /// made from.
-    pub fn change_meal(&self, id: i64, revision: i64, data: &MealData) -> Result<(), AppError> {
+    pub fn change_meal(
+        &self,
+        id: i64,
+        revision: i64,
+        data: &MealData,
+        editor: Editor,
+    ) -> Result<(), AppError> {
         let data = data.checked()?;
         if !self.offers_meal(id)? {
             return Err(AppError::NotFound);
@@ -308,7 +373,7 @@ impl Store {
         let changed = self.db.execute(
             "UPDATE meal SET name = ?2, name_key = ?3, servings = ?4, minutes = ?5,
                              kids_eat = ?6, ingredients = ?7, steps = ?8,
-                             revision = revision + 1
+                             edited = edited OR ?10, revision = revision + 1
              WHERE id = ?1 AND revision = ?9",
             params![
                 id,
@@ -319,14 +384,75 @@ impl Store {
                 data.kids_eat,
                 data.ingredients,
                 data.steps,
-                revision
+                revision,
+                editor == Editor::Person
             ],
         )?;
-        if changed == 0 {
-            Err(AppError::conflict("Recept mezitím upravil někdo jiný."))
-        } else {
-            Ok(())
+        meal_changed(changed)
+    }
+
+    /// Notes whether children eat it, as a person said. Fails when the meal is
+    /// no longer at `revision`; answers the next one.
+    pub fn set_kids_eat(&self, id: i64, revision: i64, eat: bool) -> Result<i64, AppError> {
+        if !self.offers_meal(id)? {
+            return Err(AppError::NotFound);
         }
+        let changed = self.db.execute(
+            "UPDATE meal SET kids_eat = ?3, edited = 1, revision = revision + 1
+             WHERE id = ?1 AND revision = ?2",
+            params![id, revision, eat],
+        )?;
+        meal_changed(changed)?;
+        Ok(revision + 1)
+    }
+
+    /// Changes what is given; an empty word takes away the one that was there.
+    pub fn set_traits(&self, id: i64, traits: &Traits) -> Result<(), AppError> {
+        let words = [&traits.group, &traits.base, &traits.protein]
+            .map(|word| word.as_ref().map(|word| spaced(word)));
+        if words
+            .iter()
+            .flatten()
+            .any(|word| word.chars().count() > TRAIT_CHARS)
+        {
+            return Err(AppError::invalid(format!(
+                "Skupina jídla může mít nejvýš {TRAIT_CHARS} znaků."
+            )));
+        }
+        let [group, base, protein] = words;
+        self.db.execute(
+            "UPDATE meal SET group_name = nullif(ifnull(?2, group_name), ''),
+                             base = nullif(ifnull(?3, base), ''),
+                             protein = nullif(ifnull(?4, protein), '')
+             WHERE id = ?1",
+            params![id, group, base, protein],
+        )?;
+        Ok(())
+    }
+
+    /// Puts a new meal among the tips.
+    pub fn make_tip(&self, id: i64) -> Result<(), AppError> {
+        self.db
+            .execute("UPDATE meal SET tip = 1 WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    /// Makes a tip one of the family's own meals; those stay as they are.
+    pub fn adopt(&self, id: i64) -> Result<(), AppError> {
+        self.db.execute(
+            "UPDATE meal SET tip = 0, revision = revision + 1 WHERE id = ?1 AND tip",
+            [id],
+        )?;
+        Ok(())
+    }
+
+    /// The tip with this name, if there is one.
+    pub fn tip_named(&self, name: &str) -> Result<Option<i64>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT id FROM meal WHERE archived = 0 AND tip AND name_key = ?1")?
+            .query_row([fold(name)], |row| row.get(0))
+            .optional()?)
     }
 
     /// Gives a meal its key; one it already has never changes.
@@ -355,6 +481,11 @@ impl Store {
 
     fn refuse_taken_name(&self, name: &str, except: Option<i64>) -> Result<(), AppError> {
         if self.name_taken(name, except)? {
+            if self.tip_named(name)?.is_some() {
+                return Err(AppError::invalid(format!(
+                    "Jídlo „{name}“ už je mezi tipy na nová jídla."
+                )));
+            }
             return Err(AppError::invalid(format!(
                 "Jídlo „{name}“ už v seznamu je."
             )));
@@ -373,6 +504,7 @@ impl Store {
             return Err(AppError::NotFound);
         }
         self.forget_photo(id)?;
+        self.forget_refusals_of(id)?;
         self.db.execute(
             "UPDATE plan SET meal_id = NULL, revision = revision + 1
              WHERE meal_id = ?1 AND date >= ?2",
@@ -635,34 +767,6 @@ impl Store {
         Ok(removed > 0)
     }
 
-    // ── settings ───────────────────────────────────────────────────────────
-
-    pub fn settings(&self) -> Result<Settings, AppError> {
-        Ok(self.db.query_row(
-            "SELECT portions_two, portions_family FROM settings",
-            [],
-            |row| {
-                Ok(Settings {
-                    portions_two: row.get(0)?,
-                    portions_family: row.get(1)?,
-                })
-            },
-        )?)
-    }
-
-    pub fn set_settings(&self, settings: &Settings) -> Result<(), AppError> {
-        let allowed = 1..=20;
-        if !allowed.contains(&settings.portions_two) || !allowed.contains(&settings.portions_family)
-        {
-            return Err(AppError::invalid("Počet porcí musí být 1 až 20."));
-        }
-        self.db.execute(
-            "UPDATE settings SET portions_two = ?1, portions_family = ?2",
-            params![settings.portions_two, settings.portions_family],
-        )?;
-        Ok(())
-    }
-
     // ── sessions ───────────────────────────────────────────────────────────
 
     /// Remembers a login until `expires` and forgets the expired ones.
@@ -704,7 +808,32 @@ fn read_meal(row: &Row<'_>) -> rusqlite::Result<Meal> {
         revision: row.get(7)?,
         slug: row.get(8)?,
         photo: row.get(9)?,
+        tip: row.get(10)?,
+        edited: row.get(11)?,
+        traits: read_traits(row, 12)?,
     })
+}
+
+/// From three columns, the first of them at `column`.
+fn read_traits(row: &Row<'_>, column: usize) -> rusqlite::Result<Traits> {
+    Ok(Traits {
+        group: row.get(column)?,
+        base: row.get(column + 1)?,
+        protein: row.get(column + 2)?,
+    })
+}
+
+/// With single spaces and none around.
+fn spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Fails when a change made from an old revision changed no meal.
+fn meal_changed(changed: usize) -> Result<(), AppError> {
+    if changed == 0 {
+        return Err(AppError::conflict("Recept mezitím upravil někdo jiný."));
+    }
+    Ok(())
 }
 
 fn read_date(row: &Row<'_>, column: usize) -> rusqlite::Result<Date> {

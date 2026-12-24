@@ -7,7 +7,7 @@ in Czech. MIT licensed.*
 
 Co k večeři? Malá aplikace pro jednu domácnost, která běží na vlastním serveru.
 
-- Vybere večeři na dnešek nebo doplní prázdné dny v týdnu z vašeho seznamu jídel.
+- Vybere večeři na dnešek, nebo s vámi den po dni projde celý týden: „Beru“, nebo „Nemáme chuť“.
 - Umí počítat s tím, kdo jí (dva nebo rodina), s časem na vaření, s tím, co je doma,
   a s tím, co je potřeba spotřebovat.
 - Sestaví nákupní seznam a ukáže recept přepočtený na počet porcí.
@@ -80,6 +80,23 @@ Zálohujte data, v compose souboru změňte tag i digest a spusťte
 `docker compose up -d`. Starší verze neotevře databázi, kterou už převedla novější.
 Verze 0.2.0 databázi z 0.1 převede při prvním spuštění, zpátky na 0.1 se dá vrátit
 jen ze zálohy. Zámky dnů v jídelníčku zmizí, plánování naplánované dny samo nemění.
+Verze 0.3.0 databázi převede znovu, z 0.1 i z 0.2. Množství v receptech a nákupu
+zůstanou stejná.
+
+## Plánování týdne
+
+Tlačítko „Naplánovat týden“ se zeptá, které dny a kdo jí, a pak nabízí jedno jídlo
+po druhém. Do jídelníčku se nic nezapíše, dokud na konci neklepnete na „Uložit
+týden“. Rozdělané plánování si pamatuje telefon do konce dalšího dne, přežije tedy
+i zavření stránky nebo výpadek spojení.
+
+- Na co nebyla chuť, to se nabízí méně: po dvou týdnech platí odmítnutí z poloviny,
+  po sedmi vůbec. „Něco jiného“ na stránce Dnes platí polovičně.
+- Jídla ze stejné skupiny (v úpravě jídla „Podobná jídla“) se nenabízejí dřív než po
+  dvou týdnech, pokud je z čeho vybírat.
+- Tipy na nová jídla se nabídnou jen s volbou „Přidat i něco nového“, nejvýš dva do
+  týdne. Uložením týdne nebo tlačítkem „Přidat mezi naše“ se z tipu stane vaše jídlo.
+- Kolik je v domácnosti dospělých a dětí a kolik sní dítě, se zadává v nastavení.
 
 ## Co je doma
 
@@ -133,8 +150,13 @@ python3 tools/import.py ADRESAR https://menu.example.com
 
 Na heslo se zeptá, nebo ho vezme z proměnné `MENU_PASSWORD`. Spouštět se dá
 opakovaně: jídlo se stejným klíčem (`slug`) nebo názvem přeskočí a jen mu doplní
-chybějící fotku. S `--update` přepíše i recept a fotku tím, co je v souborech.
+chybějící fotku. S `--update` přepíše i recept a fotku tím, co je v souborech;
+jídla, která někdo upravil v aplikaci, nechá být.
 Jídlo, které jste v aplikaci odebrali, přidá znovu.
+
+`--tips SOUBOR` přidá tipy na nová jídla ve stejném formátu jako `recipes.json`.
+`--categories SOUBOR` doplní, která jídla jsou si podobná a jakou mají přílohu
+a maso, aby se sousední večeře lišily.
 
 Fotky ze souborů posílá tak, jak jsou, údaje o místě z nich odstraňte předem.
 Fotka má mít nejvýš 600 kB, náhled 40 kB.

@@ -2,6 +2,7 @@
 
 mod added;
 mod photos;
+mod planning;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -22,12 +23,13 @@ use tokio::sync::Semaphore;
 use self::added::{Added, AddedMeals};
 use crate::auth::{Auth, SESSION_SECONDS};
 use crate::config::Config;
+use crate::dates::monday_of;
 use crate::error::AppError;
-use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest, monday_of};
+use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest};
 use crate::recipe::{Recipe, recipe};
 use crate::shopping;
 use crate::stock::{self, Stock, StockedFood};
-use crate::store::{Amounts, MealData, Settings, Store, Who};
+use crate::store::{Amounts, Editor, MealData, Settings, Store, Traits, Who};
 use crate::{assets, text};
 
 const COOKIE: &str = "menu_session";
@@ -104,6 +106,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/settings", put(set_settings))
         .route("/meals", get(meals).post(add_meal))
         .route("/meals/names", post(add_names))
+        .route("/tips", get(tips))
         .route(
             "/meals/{id}",
             get(show_meal).put(change_meal).delete(remove_meal),
@@ -114,7 +117,18 @@ pub fn router(config: Config, store: Store) -> Router {
         )
         .route("/meals/{id}/photo/{version}", get(photos::large))
         .route("/meals/{id}/thumb/{version}", get(photos::small))
+        .route("/meals/{id}/kids", put(set_kids_eat))
+        .route("/meals/{id}/ours", post(adopt))
         .route("/suggest", post(suggest))
+        .route(
+            "/refusals/{meal_id}",
+            put(planning::refuse).delete(planning::take_back),
+        )
+        .route("/planning", get(planning::setup))
+        .route("/planning/start", post(planning::start))
+        .route("/planning/offer", post(planning::offer))
+        .route("/planning/review", post(planning::review))
+        .route("/planning/save", post(planning::save))
         .route("/week/{monday}", get(week).post(fill_week))
         .route("/day/{date}", put(set_day))
         .route("/pantry", get(pantry).post(add_to_pantry))
@@ -235,11 +249,19 @@ async fn logout(State(app): Shared, headers: HeaderMap) -> Result<Response, AppE
 async fn start(State(app): Shared) -> Answer<Value> {
     let today = app.today();
     let store = app.store()?;
+    let settings = store.settings()?;
+    let counts = store.counts()?;
     Ok(Json(json!({
         "today": today,
         "monday": monday_of(today),
-        "settings": store.settings()?,
-        "meal_count": store.meals()?.len(),
+        "settings": settings,
+        "portions": {
+            "two": settings.portions(Who::Two),
+            "family": settings.portions(Who::Family),
+            "recipe": settings.usual_servings(),
+        },
+        "meal_count": counts.meals,
+        "tip_count": counts.tips,
     })))
 }
 
@@ -255,6 +277,10 @@ async fn set_settings(
 
 async fn meals(State(app): Shared) -> Answer<Value> {
     Ok(Json(json!(app.store()?.meals()?)))
+}
+
+async fn tips(State(app): Shared) -> Answer<Value> {
+    Ok(Json(json!(app.store()?.tips()?)))
 }
 
 #[derive(Deserialize)]
@@ -287,6 +313,11 @@ struct NewMeal {
     form_key: Option<String>,
     /// Sent by the import only.
     slug: Option<String>,
+    /// An idea for a new dish, not one of the family's own meals yet.
+    #[serde(default)]
+    tip: bool,
+    #[serde(flatten)]
+    traits: Traits,
     #[serde(flatten)]
     data: MealData,
 }
@@ -320,6 +351,10 @@ async fn add_meal(State(app): Shared, Json(new): Json<NewMeal>) -> Answer<Value>
         if let Some(slug) = &new.slug {
             store.set_slug(id, slug)?;
         }
+        store.set_traits(id, &new.traits)?;
+        if new.tip {
+            store.make_tip(id)?;
+        }
         Ok(Added {
             id,
             revision: store.meal(id)?.revision,
@@ -338,7 +373,8 @@ struct Names {
     kids_eat: bool,
 }
 
-/// Adds many meals by name only; the ones already on the list are skipped.
+/// Adds many meals by name only; the ones already on the list are skipped. A
+/// tip with such a name becomes one of them.
 async fn add_names(State(app): Shared, Json(form): Json<Names>) -> Answer<Value> {
     let (added, skipped) = app.store()?.atomically(|store| {
         let (mut added, mut skipped) = (0, 0);
@@ -347,13 +383,18 @@ async fn add_names(State(app): Shared, Json(form): Json<Names>) -> Answer<Value>
             .lines()
             .filter(|name| !text::fold(name).is_empty())
         {
+            if let Some(tip) = store.tip_named(name)? {
+                store.adopt(tip)?;
+                added += 1;
+                continue;
+            }
             if store.has_meal_named(name)? {
                 skipped += 1;
                 continue;
             }
             store.add_meal(&MealData {
                 name: name.to_owned(),
-                servings: store.settings()?.portions_family,
+                servings: store.settings()?.usual_servings(),
                 minutes: None,
                 kids_eat: form.kids_eat,
                 ingredients: String::new(),
@@ -372,6 +413,11 @@ struct MealChange {
     revision: i64,
     /// Sent by the import only; for a meal that has none yet.
     slug: Option<String>,
+    /// Sent by the import, which is no change made by a person.
+    #[serde(default)]
+    imported: bool,
+    #[serde(flatten)]
+    traits: Traits,
     #[serde(flatten)]
     data: MealData,
 }
@@ -382,7 +428,13 @@ async fn change_meal(
     Json(change): Json<MealChange>,
 ) -> Answer<Value> {
     app.store()?.atomically(|store| {
-        store.change_meal(id, change.revision, &change.data)?;
+        let editor = if change.imported {
+            Editor::Import
+        } else {
+            Editor::Person
+        };
+        store.change_meal(id, change.revision, &change.data, editor)?;
+        store.set_traits(id, &change.traits)?;
         if let Some(slug) = &change.slug {
             store.set_slug(id, slug)?;
         }
@@ -390,6 +442,37 @@ async fn change_meal(
         let revision = store.meal(id)?.revision;
         Ok(Json(json!({ "id": id, "revision": revision })))
     })
+}
+
+#[derive(Deserialize)]
+struct KidsEat {
+    kids_eat: bool,
+    /// The revision of the meal the change was made from.
+    revision: i64,
+}
+
+/// Said over an offer, without opening the whole recipe.
+async fn set_kids_eat(
+    State(app): Shared,
+    Path(id): Path<i64>,
+    Json(change): Json<KidsEat>,
+) -> Answer<Value> {
+    let revision = app
+        .store()?
+        .atomically(|store| store.set_kids_eat(id, change.revision, change.kids_eat))?;
+    Ok(Json(json!({ "id": id, "revision": revision })))
+}
+
+/// Puts a tip among the family's own meals. Nothing is overwritten by it, and
+/// with one that already is there nothing happens, so no revision is needed.
+async fn adopt(State(app): Shared, Path(id): Path<i64>) -> Result<StatusCode, AppError> {
+    app.store()?.atomically(|store| {
+        if !store.offers_meal(id)? {
+            return Err(AppError::NotFound);
+        }
+        store.adopt(id)
+    })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn remove_meal(State(app): Shared, Path(id): Path<i64>) -> Result<StatusCode, AppError> {
@@ -402,7 +485,8 @@ async fn remove_meal(State(app): Shared, Path(id): Path<i64>) -> Result<StatusCo
 // ── plan ───────────────────────────────────────────────────────────────────
 
 async fn suggest(State(app): Shared, Json(request): Json<SuggestRequest>) -> Answer<Value> {
-    let suggestion = planner::suggest(&*app.store()?, request, random)?;
+    let today = app.today();
+    let suggestion = planner::suggest(&*app.store()?, request, today, random)?;
     Ok(Json(json!({ "suggestion": suggestion })))
 }
 

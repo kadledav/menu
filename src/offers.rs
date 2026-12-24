@@ -1,0 +1,303 @@
+//! What can be offered for a day, and why: brings together the meals, the plan
+//! around the day, the food at home and what was refused.
+
+use std::collections::{HashMap, HashSet};
+
+use jiff::civil::Date;
+use serde::Serialize;
+
+use crate::dates::days_between;
+use crate::error::AppError;
+use crate::food::Food;
+use crate::ingredient::needed_foods;
+use crate::picker::{self, Candidate, Wish};
+use crate::refusal;
+use crate::stock::Stock;
+use crate::store::{Meal, PlanDay, Store, Traits};
+use crate::text::fold;
+
+/// Dinners further away make no difference to a pick.
+const NEARBY_DAYS: i32 = 28;
+/// The most new dishes in one week.
+const MOST_NEW: usize = 2;
+/// The chance of a new dish on each day after one was turned down.
+const NEW_AFTER_REFUSAL: f64 = 1.0 / 3.0;
+/// The chance of a second new dish in a week, on each day.
+const SECOND_NEW: f64 = 0.15;
+
+#[derive(Debug, Serialize)]
+pub struct MealBrief {
+    pub id: i64,
+    pub name: String,
+    pub minutes: Option<u32>,
+    /// Version of its photo, when it has one.
+    pub photo: Option<String>,
+    /// A dish the family did not have yet.
+    pub tip: bool,
+    /// To be sent back with a change of the meal.
+    pub revision: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Suggestion {
+    pub meal: MealBrief,
+    /// Days since it was last eaten before the asked date.
+    pub days_since: Option<i32>,
+    /// How many of its `ingredients` are at home on that date.
+    pub at_home: usize,
+    pub ingredients: usize,
+    /// Names of the food to be used up that it needs.
+    pub uses_up: Vec<String>,
+}
+
+/// The new dishes of a week that is being planned.
+#[derive(Debug, Clone, Copy)]
+pub struct NewDishes {
+    /// Already in the week.
+    pub taken: usize,
+    pub refused: usize,
+    /// Days still without a meal, the one being picked included.
+    pub open_days: usize,
+}
+
+impl NewDishes {
+    /// The chance of a new dish. Whoever asks for one gets it for sure, on any
+    /// of the days alike; when it is refused, another one comes now and then.
+    fn chance(self) -> f64 {
+        match self.taken {
+            0 if self.refused == 0 => 1.0 / self.open_days.max(1) as f64,
+            0 => NEW_AFTER_REFUSAL,
+            taken if taken < MOST_NEW => SECOND_NEW,
+            _ => 0.0,
+        }
+    }
+}
+
+pub struct Offers<'a> {
+    store: &'a Store,
+    /// Tips among them only when they were asked for.
+    meals: Vec<(Meal, Vec<Food>)>,
+    alike: HashMap<i64, Traits>,
+    refused: HashMap<i64, f64>,
+    plan: Vec<PlanDay>,
+    stock: Stock,
+}
+
+impl<'a> Offers<'a> {
+    /// With this plan, its days in any order.
+    pub fn new(
+        store: &'a Store,
+        plan: Vec<PlanDay>,
+        today: Date,
+        with_tips: bool,
+    ) -> Result<Self, AppError> {
+        let mut meals = store.meals()?;
+        if with_tips {
+            meals.extend(store.tips()?);
+        }
+        let with_foods = |meal: Meal| {
+            let foods = needed_foods(&meal.data.ingredients);
+            (meal, foods)
+        };
+        Ok(Self {
+            store,
+            meals: meals.into_iter().map(with_foods).collect(),
+            alike: comparable(store.traits()?),
+            refused: refusal::in_force(store, today)?,
+            stock: Stock::planned(store, &plan)?,
+            plan,
+        })
+    }
+
+    /// Adds a dinner: it takes what is at home and keeps its distance.
+    pub fn plan(&mut self, day: PlanDay) -> Result<(), AppError> {
+        self.plan.push(day);
+        self.stock = Stock::planned(self.store, &self.plan)?;
+        Ok(())
+    }
+
+    pub fn is_tip(&self, id: i64) -> bool {
+        self.find(id).is_some_and(|(meal, _)| meal.tip)
+    }
+
+    /// Picks from the family's own meals, or from all when given `new` ones.
+    pub fn pick(
+        &self,
+        date: Date,
+        wish: &Wish,
+        new: Option<NewDishes>,
+        mut random: impl FnMut() -> f64,
+    ) -> Option<i64> {
+        let chance = new.map_or(0.0, NewDishes::chance);
+        if chance > 0.0 && random() < chance {
+            let tip = picker::pick(&self.candidates(date, true), wish, &mut random);
+            if tip.is_some() {
+                return tip;
+            }
+        }
+        let own = picker::pick(&self.candidates(date, false), wish, &mut random);
+        // Better a new dish than none, when they are welcome.
+        own.or_else(|| match chance > 0.0 {
+            true => picker::pick(&self.candidates(date, true), wish, random),
+            false => None,
+        })
+    }
+
+    /// How many own meals can be picked without a repeat.
+    pub fn choice(&self, date: Date, wish: &Wish) -> usize {
+        picker::choice(&self.candidates(date, false), wish)
+    }
+
+    /// How many own meals fit at all.
+    pub fn fitting(&self, date: Date, wish: &Wish) -> usize {
+        picker::fitting(&self.candidates(date, false), wish)
+    }
+
+    /// The own meal that fits when no other does.
+    pub fn only_fitting(&self, date: Date, wish: &Wish) -> Option<i64> {
+        picker::only_fitting(&self.candidates(date, false), wish)
+    }
+
+    /// A meal with the reasons for it.
+    pub fn suggestion(&self, id: i64, date: Date) -> Result<Suggestion, AppError> {
+        let (meal, foods) = self.find(id).ok_or(AppError::NotFound)?;
+        let days_since = self
+            .plan
+            .iter()
+            .filter(|day| day.meal_id == Some(id) && day.date < date)
+            .map(|day| days_between(day.date, date))
+            .min();
+        Ok(Suggestion {
+            meal: brief(meal),
+            days_since,
+            at_home: self.at_home(foods, date),
+            ingredients: foods.len(),
+            uses_up: self.stock.used_up_by(foods, date),
+        })
+    }
+
+    fn find(&self, id: i64) -> Option<&(Meal, Vec<Food>)> {
+        self.meals.iter().find(|(meal, _)| meal.id == id)
+    }
+
+    fn at_home(&self, foods: &[Food], date: Date) -> usize {
+        let is_there = |food: &&Food| self.stock.covers(food, date);
+        foods.iter().filter(is_there).count()
+    }
+
+    fn candidates(&self, date: Date, tips: bool) -> Vec<Candidate> {
+        let near = Nearby::of(date, &self.plan, &self.alike);
+        self.meals
+            .iter()
+            .filter(|(meal, _)| meal.tip == tips)
+            .map(|(meal, foods)| {
+                let alike = self.alike.get(&meal.id);
+                let group = alike.and_then(|alike| alike.group.as_deref());
+                let is_next = |words: &HashSet<&str>, word: Option<&String>| {
+                    word.is_some_and(|word| words.contains(word.as_str()))
+                };
+                Candidate {
+                    meal_id: meal.id,
+                    minutes: meal.data.minutes,
+                    kids_eat: meal.data.kids_eat,
+                    nearest_days: near.meals.get(&meal.id).copied(),
+                    similar_days: group.and_then(|group| near.groups.get(group).copied()),
+                    same_base: is_next(&near.bases, alike.and_then(|a| a.base.as_ref())),
+                    same_protein: is_next(&near.proteins, alike.and_then(|a| a.protein.as_ref())),
+                    refused: self.refused.get(&meal.id).copied().unwrap_or_default(),
+                    at_home: self.at_home(foods, date),
+                    ingredients: foods.len(),
+                    uses_up: self.stock.used_up_by(foods, date).len(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// The dinners around a day.
+#[derive(Default)]
+struct Nearby<'a> {
+    /// Days to the nearest dinner with a meal, and with one of a group.
+    meals: HashMap<i64, i32>,
+    groups: HashMap<&'a str, i32>,
+    /// Of the day before and the day after.
+    bases: HashSet<&'a str>,
+    proteins: HashSet<&'a str>,
+}
+
+impl<'a> Nearby<'a> {
+    fn of(date: Date, plan: &[PlanDay], alike: &'a HashMap<i64, Traits>) -> Self {
+        let mut near = Self::default();
+        for day in plan.iter().filter(|day| day.date != date) {
+            let days = days_between(day.date, date).abs();
+            let Some(id) = day.meal_id.filter(|_| days <= NEARBY_DAYS) else {
+                continue;
+            };
+            let nearest = near.meals.entry(id).or_insert(days);
+            *nearest = days.min(*nearest);
+            let Some(alike) = alike.get(&id) else {
+                continue;
+            };
+            if let Some(group) = &alike.group {
+                let nearest = near.groups.entry(group).or_insert(days);
+                *nearest = days.min(*nearest);
+            }
+            if days == 1 {
+                near.bases.extend(alike.base.as_deref());
+                near.proteins.extend(alike.protein.as_deref());
+            }
+        }
+        near
+    }
+}
+
+/// Words are compared as names are: without case and diacritics.
+fn comparable(traits: HashMap<i64, Traits>) -> HashMap<i64, Traits> {
+    let folded = |word: Option<String>| word.map(|word| fold(&word));
+    traits
+        .into_iter()
+        .map(|(id, traits)| {
+            let traits = Traits {
+                group: folded(traits.group),
+                base: folded(traits.base),
+                protein: folded(traits.protein),
+            };
+            (id, traits)
+        })
+        .collect()
+}
+
+pub fn brief(meal: &Meal) -> MealBrief {
+    MealBrief {
+        id: meal.id,
+        name: meal.data.name.clone(),
+        minutes: meal.data.minutes,
+        photo: meal.photo.clone(),
+        tip: meal.tip,
+        revision: meal.revision,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_dish_comes_for_sure_and_never_three_times() {
+        let new = |taken, refused, open_days| {
+            NewDishes {
+                taken,
+                refused,
+                open_days,
+            }
+            .chance()
+        };
+        assert_eq!(new(0, 0, 5), 0.2);
+        assert_eq!(new(0, 0, 1), 1.0);
+        assert_eq!(new(0, 0, 0), 1.0);
+        assert_eq!(new(0, 4, 1), NEW_AFTER_REFUSAL);
+        assert_eq!(new(1, 0, 1), SECOND_NEW);
+        assert_eq!(new(2, 0, 1), 0.0);
+        assert_eq!(new(7, 9, 3), 0.0);
+    }
+}

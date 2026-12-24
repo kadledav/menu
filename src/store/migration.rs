@@ -26,6 +26,49 @@ impl Store {
         self.rename_tick_keys()
     }
 
+    /// From version 0.2. There are tips, meals that are alike and refusals, and
+    /// the portions follow from the people of the household.
+    pub(super) fn migrate_from_2(&self) -> Result<(), AppError> {
+        let (two, family): (u32, u32) = self.db.query_row(
+            "SELECT portions_two, portions_family FROM settings",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        // A new meal has the revision 1, so another one was changed since.
+        self.db.execute_batch(
+            "ALTER TABLE meal ADD COLUMN tip INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE meal ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE meal ADD COLUMN group_name TEXT;
+             ALTER TABLE meal ADD COLUMN base TEXT;
+             ALTER TABLE meal ADD COLUMN protein TEXT;
+             UPDATE meal SET edited = revision > 1;
+             CREATE TABLE refusal (
+                 meal_id  INTEGER NOT NULL REFERENCES meal (id),
+                 date     TEXT NOT NULL,
+                 strength REAL NOT NULL,
+                 PRIMARY KEY (meal_id, date)
+             ) STRICT;
+             CREATE TABLE habit (
+                 weekday INTEGER PRIMARY KEY,
+                 chosen  INTEGER NOT NULL,
+                 who     TEXT NOT NULL
+             ) STRICT;
+             DROP TABLE settings;
+             CREATE TABLE settings (
+                 id           INTEGER PRIMARY KEY CHECK (id = 1),
+                 adults       INTEGER NOT NULL,
+                 children     INTEGER NOT NULL,
+                 child_halves INTEGER NOT NULL
+             ) STRICT;",
+        )?;
+        let (children, child_halves) = children_eating(family.saturating_sub(two));
+        self.db.execute(
+            "INSERT INTO settings VALUES (1, ?1, ?2, ?3)",
+            params![two, children, child_halves],
+        )?;
+        Ok(())
+    }
+
     /// What is one food now stays there once, under the name written first.
     fn rename_pantry_keys(&self) -> Result<(), AppError> {
         let foods: Vec<(i64, String)> = self
@@ -74,6 +117,15 @@ impl Store {
     }
 }
 
+/// The children, and the halves of a portion each of them eats, that make up
+/// the portions a family had on top of those for two.
+fn children_eating(portions: u32) -> (u32, u32) {
+    match portions {
+        1 => (2, 1),
+        _ => (portions, 2),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -85,14 +137,28 @@ mod tests {
     use crate::food::Food;
     use crate::photo::Size;
     use crate::shopping;
-    use crate::store::Who;
+    use crate::store::{Traits, Who};
 
     const OLD: &str = include_str!("../../tests/v0.1.0.sql");
+    const OLD_2: &str = include_str!("../../tests/v0.2.0.sql");
 
-    fn old() -> Connection {
+    fn old(dump: &str) -> Connection {
         let db = Connection::open_in_memory().expect("in-memory database");
-        db.execute_batch(OLD).expect("the old database");
+        db.execute_batch(dump).expect("the old database");
         db
+    }
+
+    fn assert_sound(store: &Store) {
+        assert_eq!(
+            columns(store),
+            columns(&Store::in_memory().expect("a new one"))
+        );
+        let sql = "SELECT count(*) FROM pragma_foreign_key_check";
+        let problems: i64 = store
+            .db
+            .query_row(sql, [], |row| row.get(0))
+            .expect("checked");
+        assert_eq!(problems, 0);
     }
 
     fn date(text: &str) -> Date {
@@ -117,18 +183,8 @@ mod tests {
 
     #[test]
     fn a_household_of_version_0_1_moves_with_everything() {
-        let store = Store::prepare(old()).expect("migrated");
-        assert_eq!(
-            columns(&store),
-            columns(&Store::in_memory().expect("a new one"))
-        );
-        let problems: i64 = store
-            .db
-            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| {
-                row.get(0)
-            })
-            .expect("checked");
-        assert_eq!(problems, 0);
+        let store = Store::prepare(old(OLD)).expect("migrated");
+        assert_sound(&store);
 
         assert_eq!(store.meals().expect("meals").len(), 5);
         let soup = store.meal(1).expect("the soup");
@@ -138,7 +194,9 @@ mod tests {
         let photo = store.photo_part(1, Size::Small, &version, 0, 100);
         assert_eq!(photo.expect("a photo").len(), 23);
         assert!(store.meal(6).is_ok(), "a removed meal stays");
-        assert_eq!(store.settings().expect("settings").portions_family, 5);
+        let settings = store.settings().expect("settings");
+        assert_eq!(settings.portions(Who::Two), 2.0);
+        assert_eq!(settings.portions(Who::Family), 5.0);
 
         let plan: Vec<_> = store
             .plan()
@@ -177,8 +235,66 @@ mod tests {
     }
 
     #[test]
+    fn a_household_of_version_0_2_moves_with_everything() {
+        let store = Store::prepare(old(OLD_2)).expect("migrated");
+        assert_sound(&store);
+
+        let meals = store.meals().expect("meals");
+        assert_eq!(meals.len(), 4);
+        assert!(store.tips().expect("tips").is_empty());
+        for meal in &meals {
+            assert_eq!(meal.traits, Traits::default());
+            // Only one was changed after it had been added.
+            assert_eq!(meal.edited, meal.id == 2, "{}", meal.data.name);
+        }
+        assert!(store.meal(1).expect("the soup").photo.is_some());
+        assert_eq!(store.plan().expect("a plan").len(), 5);
+        assert!(store.refusals().expect("refusals").is_empty());
+        assert!(store.habits().expect("habits").is_empty());
+
+        // The amounts are the same: 4 portions for the family, 2 for two.
+        let monday = date("2026-12-28");
+        let list = shopping::list(&store, monday, date("2026-12-24")).expect("a list");
+        let amount = |name: &str| {
+            let item = list.items.iter().find(|item| item.name == name);
+            item.and_then(|item| item.need.values().next().copied())
+        };
+        assert_eq!(amount("hladká mouka"), Some(250.0));
+        assert_eq!(amount("mleté maso"), Some(150.0));
+        let bought = list.items.iter().filter(|item| item.bought);
+        let bought: Vec<&str> = bought.map(|item| item.name.as_str()).collect();
+        assert_eq!(bought, ["těstoviny"]);
+        let pantry = store.pantry().expect("a pantry");
+        assert!(
+            pantry
+                .iter()
+                .any(|food| food.name == "vejce" && food.use_up)
+        );
+        assert!(pantry.iter().any(|food| food.bought_for.is_some()));
+    }
+
+    #[test]
+    fn a_family_keeps_its_portions() {
+        for two in 1..=20 {
+            for family in two..=20 {
+                let db = old(OLD_2);
+                db.execute(
+                    "UPDATE settings SET portions_two = ?1, portions_family = ?2",
+                    [two, family],
+                )
+                .expect("changed");
+                let store = Store::prepare(db).expect("migrated");
+                let settings = store.settings().expect("settings");
+                assert_eq!(settings.portions(Who::Two), f64::from(two));
+                assert_eq!(settings.portions(Who::Family), f64::from(family));
+                store.set_settings(&settings).expect("within the limits");
+            }
+        }
+    }
+
+    #[test]
     fn what_was_ticked_stays_ticked() {
-        let store = Store::prepare(old()).expect("migrated");
+        let store = Store::prepare(old(OLD)).expect("migrated");
         let (monday, today) = (date("2026-12-28"), date("2026-12-23"));
         let list = shopping::list(&store, monday, today).expect("a list");
         let bought: Vec<_> = list.items.iter().filter(|item| item.bought).collect();
@@ -222,7 +338,7 @@ mod tests {
         // One fails in the last step, the other comes from a newer version.
         for (change, is_newer) in [
             ("UPDATE bought SET since = 'nikdy'", false),
-            ("PRAGMA user_version = 3", true),
+            ("PRAGMA user_version = 4", true),
         ] {
             let db = Connection::open(&file).expect("a file");
             db.execute_batch(OLD).expect("the old database");

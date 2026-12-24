@@ -3,8 +3,9 @@
 import { ApiError, Conflict, LoginNeeded, get } from './api.js';
 import { closeSheets, h, hasUnsavedInput, icon, notice, sheet } from './dom.js';
 import { login, loginAgain } from './views/login.js';
-import { mealForm, meals, namesForm } from './views/meals.js';
+import { mealForm, meals, namesForm, tips } from './views/meals.js';
 import { pantry } from './views/pantry.js';
+import { planning } from './views/planning.js';
 import { recipe } from './views/recipe.js';
 import { settings } from './views/settings.js';
 import { shopping } from './views/shopping.js';
@@ -24,11 +25,13 @@ const TABS = [
 const ROUTES = [
   [/^$/, '', tonight],
   [/^tyden(?:\/([\d-]+))?$/, 'tyden', week],
+  [/^planovani(?:\/([\d-]+))?$/, 'tyden', planning],
   [/^nakup(?:\/([\d-]+))?$/, 'nakup', shopping],
   [/^doma$/, 'doma', pantry],
   [/^jidla$/, 'jidla', meals],
   [/^jidla\/nove$/, 'jidla', mealForm],
   [/^jidla\/seznam$/, 'jidla', namesForm],
+  [/^jidla\/tipy$/, 'jidla', tips],
   [/^jidla\/(\d+)\/upravit$/, 'jidla', mealForm],
   [/^jidla\/(\d+)(?:\/(two|family)(?:\/([\d-]+))?)?$/, 'jidla', recipe],
   [/^nastaveni$/, 'jidla', settings],

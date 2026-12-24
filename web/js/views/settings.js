@@ -1,26 +1,46 @@
-import { post, put } from '../api.js';
-import { h, notice } from '../dom.js';
+import { get, post, put } from '../api.js';
+import { choices, h, notice } from '../dom.js';
+import { portions } from '../format.js';
+import { dropWalk } from '../walk.js';
 
-export function settings({ settings: saved }) {
-  const count = (value) => h('input', { type: 'number', inputmode: 'numeric', min: 1, max: 20, required: true, value });
-  const two = count(saved.portions_two);
-  const family = count(saved.portions_family);
+export function settings({ settings: saved, portions: counted }) {
+  const count = (value, min) => h('input', {
+    type: 'number', inputmode: 'numeric', min, max: 20, required: true, value,
+  });
+  const adults = count(saved.adults, 1);
+  const children = count(saved.children, 0);
+  let whole = saved.child_eats_whole;
+  const result = h('p', { class: 'meta', role: 'status' });
+  const explain = ({ two, family }) => {
+    result.textContent = `Pro dva se počítá na ${portions(two)}, pro rodinu na ${portions(family)}.`;
+  };
+  explain(counted);
   const submit = async (event) => {
     event.preventDefault();
-    await put('/settings', { portions_two: two.valueAsNumber, portions_family: family.valueAsNumber });
+    await put('/settings', {
+      adults: adults.valueAsNumber, children: children.valueAsNumber, child_eats_whole: whole,
+    });
+    explain((await get('/start')).portions);
     notice('Uloženo.');
   };
   const logout = async () => {
     await post('/logout');
+    dropWalk();
     location.hash = '#/';
   };
   return h('section', {},
     h('h1', {}, 'Nastavení'),
     h('form', { onsubmit: submit },
-      h('p', {}, 'Podle počtu porcí se přepočítávají recepty i nákup.'),
+      h('p', {}, 'Podle toho, kolik vás je, se přepočítávají recepty i nákup.'),
       h('div', { class: 'pair' },
-        h('label', { class: 'field' }, 'Porcí pro dva', two),
-        h('label', { class: 'field' }, 'Porcí pro rodinu', family)),
+        h('label', { class: 'field' }, 'Dospělí', adults),
+        h('label', { class: 'field' }, 'Děti', children)),
+      choices({
+        name: 'child', legend: 'Kolik sní dítě?', value: whole ? 'whole' : 'half',
+        options: [['half', 'Půl porce'], ['whole', 'Celou porci']],
+        onpick: (value) => { whole = value === 'whole'; },
+      }),
+      result,
       h('div', { class: 'actions' }, h('button', { class: 'primary' }, 'Uložit'))),
     h('h2', {}, 'Tohle zařízení'),
     h('button', { onclick: logout }, 'Odhlásit'));

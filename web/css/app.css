@@ -165,6 +165,7 @@ label { font-weight: 600; }
 /* ── tab bar ──────────────────────────────────────────────────────────── */
 
 #tabs {
+  z-index: 2;
   position: fixed;
   inset: auto 0 0;
   display: flex;
@@ -202,34 +203,98 @@ label { font-weight: 600; }
 .plate .meta + .meta { margin-top: 0; }
 form.plate { text-align: left; margin: 12vh auto 0; }
 form.plate h1 { text-align: center; }
-/* As high as with a photo and a name on two lines, so that the buttons below
-   stay under the thumb from one offer to the next. The photo takes what the
-   screen leaves over after the rest, at most 4:3. */
-.offer {
-  --offer-photo: clamp(6rem,
-    100dvh - var(--offer-rest, 32.5rem) - env(safe-area-inset-top) - env(safe-area-inset-bottom),
-    (min(100vw, 38rem) - 3.75rem) * 0.75);
-  display: grid;
-  align-content: center;
-  min-height: calc(var(--offer-photo) + 11.5rem);
+
+/* An offer fills the screen: the photo gives way to the rest, so the buttons
+   stay under the thumb from one offer to the next and nothing scrolls. */
+section:has(.offer) {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 5.75rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  min-height: 25.5rem;
+  max-height: 52rem;
 }
-.offer .photo { height: var(--offer-photo); aspect-ratio: auto; }
+main:has(.offer) { padding-top: calc(0.5rem + env(safe-area-inset-top)); padding-bottom: 0; }
+.tonight:has(.offer), .deal { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.offer { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
+.offer .photo { flex: 1 1 0; height: 0; min-height: 5rem; max-height: calc(min(100vw, 38rem) - 3.75rem); aspect-ratio: auto; }
+.offer .meta { margin-top: 0.4rem; }
+.offer.served { justify-content: start; }
+.offer.served h1 { margin-top: 0.75rem; }
+.offer + .actions { margin: 0.75rem 0 0; }
 .offer + .actions > * { flex-basis: 8rem; }
-/* A short screen: less air around the offer, more of it left for the photo. */
-@media (max-height: 700px) {
-  .offer { --offer-rest: 30.75rem; }
-  .tonight .given { margin-bottom: 0.75rem; }
-  .offer.served h1 { margin-top: 0.6rem; }
-  .offer .meta { margin-top: 0.5rem; }
-  .offer .meta + .meta { margin-top: 0; }
-  .offer.served .meta:last-child { margin-bottom: 0.5rem; }
-  .offer + .actions { margin-top: 0.75rem; }
+.date:has(+ .tonight .offer) { margin: 0.25rem 0 0.5rem; }
+.tonight:has(.offer) .given { margin-bottom: 0.75rem; }
+/* The answers used less often. */
+.more { display: flex; gap: 0.4rem; min-height: 2.75rem; margin-top: 0.5rem; }
+.more .chip { flex: 1 1 auto; padding: 0.25rem; font-size: 0.85rem; line-height: 1.15; overflow-wrap: normal; }
+.badge { display: table; margin: 0 auto 0.5rem; padding: 0.2rem 0.75rem; border-radius: 1rem; background: var(--mustard); color: #17213a; font: 700 0.85rem/1.4 var(--round); }
+@media (max-width: 359px) { .more .chip { font-size: 0.8rem; } }
+section > h1 > .badge { margin-left: 0; }
+
+/* Lying on its side: the photo beside the name, all the buttons in one row. */
+@media (max-height: 480px) and (min-width: 560px) {
+  section:has(.offer) { min-height: 16rem; }
+  section:has(.given) { min-height: 20rem; }
+  section:has(> .offer), .deal { display: grid; grid-template: 1fr auto / 4fr 5fr; gap: 0.5rem 1rem; }
+  section:has(> .offer) { grid-template-rows: auto 1fr auto; }
+  .walk-header { grid-column: 1 / -1; margin: 0; }
+  .offer { grid-column: 1 / -1; }
+  .offer.served { display: grid; grid-template: 1fr auto auto 1fr / 2fr 3fr; }
+  .offer.served .photo { grid-area: 1 / 1 / -1; height: 100%; min-height: 0; }
+  .offer.served h1 { grid-area: 1 / 2; align-self: end; margin-top: 0; font-size: 1.6rem; }
+  .offer.served .meta { grid-area: 2 / 2; margin-bottom: 0; }
+  .offer.served .meta + .meta { grid-area: 3 / 2; }
+  .offer.served .plain { grid-area: 4 / 2; align-self: start; }
+  .offer + .actions, .deal .more, section > .more { margin: 0; flex-wrap: nowrap; }
 }
-@media (max-height: 600px) {
-  .date:has(+ .tonight) { margin-bottom: 0.5rem; }
-  .tonight .given { margin-bottom: 0.5rem; }
-  .offer + .actions { margin-top: 0.5rem; }
-}
+
+/* ── planning a week ──────────────────────────────────────────────────── */
+
+.planning[aria-busy] .actions, .planning[aria-busy] .more { opacity: 0.6; transition: opacity 0.2s 0.3s; }
+.walk-header { display: flex; align-items: center; gap: 0.5rem; min-height: 3.25rem; margin-bottom: 0.5rem; }
+.walk-header > div { flex: 1; min-width: 0; }
+.walk-header .icon-button { margin-left: -0.5rem; }
+.walk-header p { margin: 0; line-height: 1.3; }
+.walk-day { font: 700 1.3rem/1.2 var(--round); }
+.walk-day::first-letter { text-transform: uppercase; }
+
+.setup { margin: 0; gap: 0.75rem; }
+.setup h1 { margin: 0; }
+.setup .two-lines small { color: inherit; opacity: 0.85; }
+.setup-days { border: 3px solid var(--rim); border-radius: 1.25rem; background: var(--enamel); overflow: hidden; }
+.setup-days li { display: flex; align-items: center; gap: 0.5rem; min-height: 3rem; padding: 0 0.6rem 0 0.9rem; border-top: 1px solid var(--line); }
+.setup-days li:first-child { border-top: 0; }
+.setup-days .check { flex: 1; min-width: 0; gap: 0.65rem; }
+.setup-day { display: grid; min-width: 0; line-height: 1.25; }
+.setup-day b { display: inline-block; min-width: 1.6rem; font-family: var(--round); text-transform: capitalize; }
+.setup-day > span { white-space: nowrap; }
+.setup-days .choices { flex: none; width: 9rem; }
+@media (max-width: 359px) { .setup-days .choices { width: 8rem; } }
+/* What stands around the choices says enough to those who see it. */
+.setup legend:not(details legend) { position: absolute; clip-path: inset(50%); }
+.setup-days .choices-row { border-color: var(--line); }
+details { border-radius: 0.75rem; }
+summary { min-height: 2.75rem; padding: 0.65rem 0; color: var(--rim); font-weight: 600; cursor: pointer; }
+details[open] { display: grid; gap: 0.75rem; }
+/* The button that goes on stays in view over a longer list. */
+.dock { position: sticky; z-index: 1; bottom: calc(4.2rem + env(safe-area-inset-bottom)); display: grid; margin-inline: -0.5rem; padding: 0.5rem; background: linear-gradient(transparent, var(--ground) 0.5rem); }
+.dock > :only-child { min-height: 3.25rem; font-size: 1.1rem; }
+.actions.dock { display: flex; margin-block: 0.75rem 0; }
+.dock .primary:disabled { opacity: 1; background: var(--line); border-color: var(--line); color: var(--muted); }
+.plain { border-color: transparent; }
+button:disabled { opacity: 0.45; cursor: default; }
+.again { text-align: center; }
+
+.overview { margin-top: 1rem; }
+.overview > li { flex-wrap: wrap; padding-right: 1rem; }
+.overview .icon { flex: none; color: var(--rim); }
+.dish-name { display: block; min-height: 0; padding: 0.2rem 0; border: 0; border-radius: 0.25rem; color: var(--ink); font: inherit; font-weight: 600; text-align: left; }
+.dish-name:disabled { opacity: 1; }
+/* The whole row changes the day. */
+.dish-name:not(:disabled)::after { content: ""; position: absolute; inset: 0; }
+.as-it-was .dish-name { color: var(--muted); font-weight: 400; }
+.clash { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0 0 0.5rem 0.85rem; }
+.clash p { flex-basis: 100%; margin: 0; }
 
 /* A photo lies inside the ring of the plate. */
 .photo { display: block; width: 100%; height: auto; aspect-ratio: 1 / var(--photo-height); object-fit: cover; border-radius: 1.3rem; background: var(--ground); }
@@ -352,4 +417,6 @@ span.food { min-height: 0; color: var(--muted); }
   pointer-events: none;
   visibility: hidden;
 }
+/* It must not lie over the buttons it is about. */
+body:has(.offer, .dock) #notice { inset-block: calc(0.75rem + env(safe-area-inset-top)) auto; z-index: 3; }
 #notice.shown { visibility: visible; }

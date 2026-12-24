@@ -2,8 +2,9 @@
 
 import { get, post, put } from '../api.js';
 import { dotted, h, redraw } from '../dom.js';
-import { TIME_LIMITS, dayMonth, fewNames, forWhom, lastEaten, minutes, tied, weekday } from '../format.js';
+import { TIME_LIMITS, dayMonth, fewNames, forWhom, minutes, tied, weekday } from '../format.js';
 import { photo } from '../photo.js';
+import { notForKids, offerPlate, refuse, takeBack, undoButton } from './offer.js';
 import { recipeBody } from './recipe.js';
 
 const QUESTIONS = [
@@ -19,6 +20,8 @@ export async function tonight({ today, monday, meal_count: count }) {
   const body = h('div', { class: 'tonight' });
   const answers = {};
   let refused = [];
+  // Answers to the offers that can be taken back, the last one at the end.
+  let undo = [];
 
   const showPlanned = async (id, who) => {
     const recipe = await get(`/meals/${id}?who=${who}`);
@@ -42,13 +45,18 @@ export async function tonight({ today, monday, meal_count: count }) {
 
   const answer = async (key, value) => {
     answers[key] = value;
-    refused = [];
+    forget();
     if (key === 'who' && value === 'nobody') {
       await save('nobody', null);
       showNobody();
     } else {
       await step();
     }
+  };
+
+  const forget = () => {
+    refused = [];
+    undo = [];
   };
 
   const reopen = (key) => {
@@ -90,34 +98,54 @@ export async function tonight({ today, monday, meal_count: count }) {
     redraw(body, given(), suggestion ? offer(suggestion) : nothingLeft());
   };
 
-  const offer = ({ meal, days_since: days, at_home: home, ingredients, uses_up: usesUp }) => h('div', {},
-    h('div', { class: meal.photo ? 'plate offer served' : 'plate offer', 'aria-live': 'polite' },
-      photo(meal),
-      h('h1', {}, tied(meal.name)),
-      h('p', { class: 'meta' }, dotted(minutes(meal.minutes) ?? 'doba neuvedena', lastEaten(days))),
-      usesUp.length
-        ? h('p', { class: 'meta' }, `Spotřebuje se: ${fewNames(usesUp)}`)
-        : ingredients > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`)),
+  /** Turns the offer down in a way that can be taken back, and brings the next one. */
+  const turnDown = async (shown, say) => {
+    // Already said when only the next offer did not come the last time.
+    if (undo.at(-1)?.offer.meal.id !== shown.meal.id) {
+      const said = await say(shown);
+      undo.push(said);
+      if (said.kind === 'refused') refused.push(shown.meal.id);
+    }
+    await step();
+  };
+
+  const undoLast = async () => {
+    const shown = await takeBack(undo.at(-1));
+    undo.pop();
+    refused = refused.filter((id) => id !== shown.meal.id);
+    redraw(body, given(), offer(shown));
+  };
+
+  const more = (...buttons) => h('div', { class: 'more' }, undo.length > 0 && undoButton(undo.at(-1), undoLast), buttons);
+
+  const offer = (shown) => h('div', { class: 'deal' },
+    offerPlate(shown),
     h('div', { class: 'actions' },
       h('button', {
         class: 'primary', 'data-focus': 'accept', 'data-autofocus': true,
         onclick: async () => {
-          await save(answers.who, meal.id);
-          await showPlanned(meal.id, answers.who);
+          await save(answers.who, shown.meal.id);
+          await showPlanned(shown.meal.id, answers.who);
           scrollTo(0, 0);
         },
       }, 'Dáme si to'),
-      h('button', { 'data-focus': 'accept-other', onclick: () => { refused.push(meal.id); return step(); } }, 'Něco jiného')));
+      h('button', {
+        'data-focus': 'accept-other', onclick: () => turnDown(shown, (meal) => refuse(meal, 'tonight')),
+      }, 'Něco jiného')),
+    more(answers.who === 'family' && h('button', {
+      class: 'chip', 'data-focus': 'kids', onclick: () => turnDown(shown, notForKids),
+    }, 'Děti to nejedí')));
 
   const nothingLeft = () => h('div', {},
     h('div', { class: 'plate' },
       h('h1', {}, refused.length ? 'Další takové jídlo už v seznamu není.' : 'Nic takového v seznamu není'),
       h('p', { class: 'meta' }, 'Klepnutím nahoře změníš odpověď.')),
-    refused.length > 0 && h('button', { onclick: () => { refused = []; return step(); } }, 'Projít je znovu'));
+    refused.length > 0 && h('button', { onclick: () => { forget(); return step(); } }, 'Projít je znovu'),
+    more());
 
   const restart = () => {
     for (const { key } of QUESTIONS) delete answers[key];
-    refused = [];
+    forget();
     return step();
   };
 

@@ -1,9 +1,7 @@
-import { get, remove } from '../api.js';
+import { get, post, remove } from '../api.js';
 import { dotted, h, notice } from '../dom.js';
-import { forWhom, minutes, plural, tied } from '../format.js';
+import { forWhom, minutes, portions, tied } from '../format.js';
 import { photo } from '../photo.js';
-
-const portions = (count) => plural(count, 'porce', 'porce', 'porcí');
 
 /** Of a planned dinner when `who` and `date` are given. */
 export async function recipe({ today }, id, who, date) {
@@ -12,14 +10,20 @@ export async function recipe({ today }, id, who, date) {
     if (!confirm(`Odebrat „${meal.name}“ ze seznamu? Zmizí i z naplánovaných dnů.`)) return;
     await remove(`/meals/${id}`);
     notice('Jídlo je odebrané.');
-    location.hash = '#/jidla';
+    location.hash = meal.tip ? '#/jidla/tipy' : '#/jidla';
+  };
+  const adopt = async () => {
+    await post(`/meals/${id}/ours`);
+    notice('Přidáno mezi vaše jídla.');
+    location.hash = '#/jidla/tipy';
   };
   return h('section', {},
     meal.photo && h('div', { class: 'plate served' }, photo(meal)),
-    h('h1', {}, tied(meal.name)),
+    h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
     h('p', { class: 'meta' }, dotted(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé')),
     recipeBody(meal),
     h('div', { class: 'actions' },
+      meal.tip && h('button', { class: 'primary', onclick: adopt }, 'Přidat mezi naše'),
       h('a', { class: 'button', href: `#/jidla/${id}/upravit` }, 'Upravit'),
       h('button', { class: 'danger', onclick: drop }, 'Odebrat')));
 }
