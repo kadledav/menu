@@ -28,6 +28,11 @@ pub fn less(whole: &Amounts, part: &Amounts) -> Amounts {
         .collect()
 }
 
+/// The part of one that the other has, too.
+pub fn common(one: &Amounts, other: &Amounts) -> Amounts {
+    less(one, &less(one, other))
+}
+
 pub fn add(sum: &mut Amounts, more: &Amounts) {
     for (unit, amount) in more {
         *sum.entry(unit.clone()).or_default() += amount;

@@ -481,7 +481,7 @@ impl Household {
                 "already": null, "marks": [], "own": []
             }),
         };
-        let mut change = match chance.below(12) {
+        let mut change = match chance.below(15) {
             0 | 1 => json!({ "kind": "add", "text": chance.text(4) }),
             2..=4 => {
                 let absurd = json!({
@@ -525,6 +525,15 @@ impl Household {
                     "kind": "untick", "week": list["monday"], "key": item["key"], "marks": [mark]
                 })
             }
+            11 | 12 => json!({
+                "kind": chance.one(&["uncooked", "cooked"]), "date": chance.date(),
+                "meal_id": 1 + chance.below(12),
+                "to": if chance.once_in(2) { json!(chance.date()) } else { json!(null) }
+            }),
+            13 => json!({
+                "kind": "freezer", "date": chance.date(), "meal_id": 1 + chance.below(12),
+                "keys": [item["key"]], "out": !chance.once_in(3)
+            }),
             _ => json!({
                 "kind": "edit", "ids": item["own"][0]["ids"], "text": chance.text(3)
             }),
@@ -606,6 +615,74 @@ impl Household {
         let place = json!({ "meal_id": chance.below(MEALS), "on": on, "who": chance.who() });
         self.call("POST", "/api/move", wish).await;
         self.call("POST", "/api/place", place).await;
+        self.cook_twice().await;
+    }
+
+    /// No time tonight, and sometimes there is after all.
+    async fn hurry(&mut self) {
+        let shown = self.get("/api/today").await;
+        let mut wish = json!({ "date": today(), "revision": shown["day"]["revision"] });
+        let instead = [
+            json!(null),
+            json!("nobody"),
+            json!({ "meal": self.chance.meal() }),
+            json!({ "dinner": { "date": self.chance.date(), "revision": 1 } }),
+        ];
+        wish["instead"] = self.chance.one(&instead).clone();
+        self.call("POST", "/api/today/hurry", wish).await;
+        if self.chance.once_in(2) {
+            let shown = self.get("/api/today").await;
+            let back = json!({ "date": today(), "revision": shown["day"]["revision"] });
+            self.call("POST", "/api/today/hurry/back", back).await;
+        }
+    }
+
+    /// The dinner of a day for the next evening, too, sometimes as the page shows them, and
+    /// something that takes a change back.
+    async fn cook_twice(&mut self) {
+        let chance = &mut self.chance;
+        let day = today() + i64::try_from(chance.below(6)).expect("small").days();
+        let next = day.saturating_add(1.day());
+        let mut shown = Vec::new();
+        for date in [day, next] {
+            let week = self.get(&format!("/api/week/{date}")).await;
+            let days = week.as_array().cloned().unwrap_or_default();
+            let known = days.into_iter().find(|day| day["date"] == json!(date));
+            shown.push(
+                json!({ "date": date, "revision": known.map(|day| day["revision"].clone()) }),
+            );
+        }
+        let chance = &mut self.chance;
+        let other = json!({ "date": chance.date(), "revision": chance.below(4) });
+        let other = if chance.once_in(3) {
+            other
+        } else {
+            Value::Null
+        };
+        let wish = json!({ "cooked": shown[0], "again": shown[1], "other_to": other });
+        let cooked_on = if chance.once_in(2) {
+            json!(chance.date())
+        } else {
+            Value::Null
+        };
+        let before = json!({
+            "date": next, "who": chance.who(), "meal_id": chance.meal(), "portions": chance.below(9),
+            "cooked_on": cooked_on, "revision": chance.below(4)
+        });
+        self.call("POST", "/api/twice", wish.clone()).await;
+        if self.chance.once_in(4) {
+            let week = self.get(&format!("/api/week/{day}")).await;
+            let days = week.as_array().cloned().unwrap_or_default();
+            let known = days.into_iter().find(|known| known["date"] == json!(day));
+            let revision = known.map(|day| day["revision"].clone());
+            let once = json!({ "cooked": { "date": day, "revision": revision }, "again": next });
+            self.call("POST", "/api/once", once).await;
+        }
+        self.call("POST", "/api/undo", json!({ "days": [before] }))
+            .await;
+        if self.chance.once_in(3) {
+            self.hurry().await;
+        }
     }
 
     async fn plan_week(&mut self) {

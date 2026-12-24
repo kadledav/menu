@@ -2,13 +2,14 @@
 
 import { Conflict, get, put, remove } from '../api.js';
 import { dotted, h, sheet } from '../dom.js';
-import { fewNames, foodFor, lastEaten, minutes, tied } from '../format.js';
+import { fewNames, foodFor, foodTaken, lastEaten, minutes, tied } from '../format.js';
 import { photo } from '../photo.js';
 import { recipeBody } from './recipe.js';
 
 /** The plate with the meal and the reasons for it; one from the list has none. */
 export function offerPlate({ meal, days_since: days, never_eaten: isNew, uses_up: usesUp = [], for_weekend: long, ...food }) {
   const says = foodFor(food);
+  const taken = foodTaken(food.takes);
   return h('div', { class: meal.photo ? 'plate offer served' : 'plate offer', 'aria-live': 'polite' },
     photo(meal),
     h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
@@ -16,6 +17,7 @@ export function offerPlate({ meal, days_since: days, never_eaten: isNew, uses_up
       minutes(meal.minutes) ?? 'doba neuvedena', !meal.tip && (days ? lastEaten(days) : isNew && 'v plánu ještě nebylo'))),
     usesUp.length > 0 && h('p', { class: 'meta' }, `Spotřebuje se: ${fewNames(usesUp)}`),
     says && h('p', { class: 'meta' }, says),
+    taken && h('p', { class: 'meta' }, taken),
     long && h('p', { class: 'meta' }, 'Hodí se spíš na víkend'),
     // Nobody knows a new dish by its name.
     meal.tip && h('button', { class: 'plain', onclick: () => showRecipe(meal) }, 'Ukázat recept'));
@@ -63,7 +65,7 @@ async function setKidsEat(offer, eat) {
 
 /** The button that takes back the last answer. */
 export const undoButton = (last, onclick) => h('button', {
-  class: 'chip', 'data-focus': 'undo', onclick, 'aria-label': `Vrátit ${last.offer.meal.name}`,
+  class: 'chip', 'data-focus': 'undo', onclick, 'aria-label': last.offers ? 'Vrátit předchozí tři jídla' : `Vrátit ${last.offer.meal.name}`,
 }, 'Vrátit');
 
 /** A choice from the family's own meals; `extra` options go first. */

@@ -19,10 +19,14 @@ use crate::need::{Need, is_sold, needs_of};
 use crate::own::{self, Wish};
 use crate::stock::{self, Share, Stock};
 use crate::store::{
-    Brought, Had, HadDinner, OwnItem, PANTRY_NAME_CHARS, PlanDay, Purchase, Store, Tick,
+    Brought, Had, HadDinner, OwnItem, PANTRY_NAME_CHARS, PlanDay, Purchase, Store, Tick, Twice,
 };
 use crate::supply::{SOME, Supply};
 use crate::text::{fold, whole_words};
+
+mod eaten;
+
+pub use eaten::{eat, give_back, is_remembered};
 
 /// How long somebody is reminded of ticked things that were not put away. Food
 /// bought for a dinner is gone by then.
@@ -173,7 +177,10 @@ pub fn list(store: &Store, monday: Date, today: Date) -> Result<List, AppError> 
             true => None,
             false => in_words(&item.part, &[]),
         };
-        item.department = Department::placed(&placements, &item.key, &item.name);
+        item.department = match is_all_in_tins(item) {
+            true => Department::placed_in_tins(&placements, &item.key, &item.name),
+            false => Department::placed(&placements, &item.key, &item.name),
+        };
         item.tonight = with_own(item);
     }
     items.sort_by_cached_key(|item| fold(&item.name));
@@ -201,6 +208,15 @@ pub fn list(store: &Store, monday: Date, today: Date) -> Result<List, AppError> 
             .filter(|week| *week < monday)
             .collect(),
     })
+}
+
+/// "2 plechovky", and nobody wants it any other way.
+fn is_all_in_tins(item: &Item) -> bool {
+    let amounts = || std::iter::once(&item.part).chain(item.own.iter().map(|own| &own.amounts));
+    let is_tin = |unit: &String| Unit::from_code(unit).is_some_and(Unit::is_tin);
+    amounts().any(|amounts| !amounts.is_empty())
+        && item.own.iter().all(|own| !own.amounts.is_empty())
+        && amounts().flat_map(Amounts::keys).all(is_tin)
 }
 
 /// What of a line is for tonight together with what was added by hand, in words.
@@ -608,6 +624,7 @@ fn note_had(store: &Store, monday: Date, seen: &Seen, mark: &str) -> Result<(), 
         date: wanted.need.date,
         meal_id: wanted.need.meal_id,
         on_top_of: wanted.share.here(),
+        twice: !wanted.need.again().is_empty(),
     });
     let had = Had {
         mark: mark.to_owned(),
@@ -871,6 +888,7 @@ pub fn untick(
         return Ok(!had.is_empty());
     }
     if left.iter().any(|purchase| purchase.seen.is_none()) {
+        store.forget_eaten(key)?;
         // From before version 0.4: nobody knows how much of it that one was.
         for purchase in &taken {
             store.remove_purchase(purchase)?;
@@ -878,19 +896,52 @@ pub fn untick(
         return Ok(true);
     }
     settle(store, today)?;
+    // Nobody bought it, so it does not come back from a dinner that was not cooked, either.
+    let eaten = store.take_eaten_of(monday, key)?;
+    let basket = || -> Result<Amounts, AppError> {
+        let tick = ticked(store, monday, key)?;
+        Ok(tick.map_or_else(Amounts::new, |tick| tick.amounts))
+    };
+    let before = basket()?;
     if let ([last], [_, ..]) = (&taken[..], &left[..])
         && take_off(store, monday, today, last, &left)?
     {
-        return store.remove_purchase(last).map(|()| true);
-    }
-    store.remove_tick(monday, key)?;
-    for purchase in left {
-        if let Some(seen) = purchase.seen {
-            let seen = read_seen(&seen)?;
-            tick(store, monday, today, &seen, &purchase.mark)?;
+        store.remove_purchase(last)?;
+    } else {
+        store.remove_tick(monday, key)?;
+        for purchase in &left {
+            if let Some(seen) = &purchase.seen {
+                let seen = read_seen(seen)?;
+                tick(store, monday, today, &seen, &purchase.mark)?;
+            }
         }
     }
+    let unticked = eaten::Unticked {
+        before,
+        after: basket()?,
+        taken: bought_by(&taken)?,
+        left: bought_by(&left)?.unwrap_or_default(),
+    };
+    eaten::take_elsewhere(store, &unticked, eaten, today)?;
     Ok(true)
+}
+
+/// How much these ticks were together. Those that knew of the same ones before them were
+/// the very same purchase, ticked on two phones. `None` when one of them does not tell.
+fn bought_by(purchases: &[Purchase]) -> Result<Option<Amounts>, AppError> {
+    let mut parts: BTreeMap<Vec<String>, Amounts> = BTreeMap::new();
+    for purchase in purchases {
+        let Some(seen) = &purchase.seen else {
+            return Ok(None);
+        };
+        let seen = read_seen(seen)?;
+        let (known, already) = seen
+            .already
+            .map_or_else(Default::default, |already| (already.marks, already.amounts));
+        let part = buyable(&less(&seen.need, &already));
+        at_least(parts.entry(known).or_default(), &part);
+    }
+    Ok(Some(sum(parts.into_values())))
 }
 
 /// Takes the last tick of a line off when it was on top of all the others: nothing
@@ -944,7 +995,16 @@ pub fn stock_bought(
     keys: &HashSet<String>,
 ) -> Result<(), AppError> {
     let mut items = for_dinners(store, monday, today)?;
-    items.retain(|item| item.bought && !item.had && keys.contains(&item.key));
+    items.retain(|item| item.bought && !item.had);
+    // The page may be of an older version. A food that had one key with this one is on the
+    // list by its own name, if at all.
+    let is_there = |key: &String| items.iter().any(|item| item.key == *key);
+    let today_of = |key: &String| {
+        let mut keys = food::keys_today(key, food::ANY_SCHEMA).into_iter();
+        keys.find(is_there).unwrap_or_else(|| key.clone())
+    };
+    let keys: &HashSet<String> = &keys.iter().map(today_of).collect();
+    items.retain(|item| keys.contains(&item.key));
     if items.len() < keys.len() {
         return Err(AppError::conflict(
             "Nákupní seznam se mezitím změnil. Zkontrolujte ho a zkuste to znovu.",
@@ -1134,13 +1194,20 @@ pub fn note_eaten(store: &Store, today: Date) -> Result<(), AppError> {
 /// stock as it was.
 fn settle(store: &Store, today: Date) -> Result<Stock, AppError> {
     let stock = Stock::of(store)?;
+    settle_as(store, &stock, today)?;
+    eaten::forget_old(store, today)?;
+    Ok(stock)
+}
+
+/// The same with the stock as some plan says.
+fn settle_as(store: &Store, stock: &Stock, today: Date) -> Result<(), AppError> {
     stock.settle(store, today)?;
     // Baskets that nobody put away for months have many ticks in a few weeks.
     let mut weeks = BTreeMap::new();
     for mut tick in store.ticks()? {
         let wanted = match weeks.entry(tick.week) {
             Entry::Occupied(known) => known.into_mut(),
-            Entry::Vacant(new) => new.insert(wanted(store, &stock, tick.week)?),
+            Entry::Vacant(new) => new.insert(wanted(store, stock, tick.week)?),
         };
         let takers = wanted.get(&tick.key).into_iter().flatten();
         let takers = takers.filter(|wanted| wanted.share.basket.is_some());
@@ -1152,6 +1219,7 @@ fn settle(store: &Store, today: Date) -> Result<Stock, AppError> {
             None if eaten.is_empty() && ahead.is_empty() => 1,
             None => count(&days_of(&ahead)),
         });
+        eaten::note(store, &tick, &eaten)?;
         for (unit, amount) in sum(eaten.iter().map(|wanted| wanted.basket())) {
             if let Some(bought) = tick.amounts.get_mut(&unit) {
                 *bought = (*bought - amount).max(0.0);
@@ -1160,7 +1228,7 @@ fn settle(store: &Store, today: Date) -> Result<Stock, AppError> {
         tick.since = today;
         store.set_tick(&tick)?;
     }
-    Ok(stock)
+    Ok(())
 }
 
 /// Drops the ticks of food that is at home now until somebody removes it.
@@ -1189,7 +1257,8 @@ fn without_ingredients(
 ) -> Result<Vec<MealName>, AppError> {
     let mut found = Vec::new();
     for day in days_of_week(store, monday)? {
-        let Some(id) = day.meal_id.filter(|_| day.date >= today) else {
+        let is_cooked = day.date >= today && !matches!(day.twice, Twice::Again(_));
+        let Some(id) = day.meal_id.filter(|_| is_cooked) else {
             continue;
         };
         let meal = store.meal(id)?.data;
@@ -1357,6 +1426,7 @@ mod tests {
                 meal_id,
                 revision: planned.map_or(0, |day| day.revision),
                 portions: planned.and_then(|day| day.portions),
+                twice: Twice::No,
             };
             self.store.set_day(&day).expect("planned");
         }
@@ -1883,6 +1953,36 @@ mod tests {
     }
 
     #[test]
+    fn vegetables_in_tins_are_not_among_the_fresh_ones() {
+        let week = Week::new();
+        let department = |name: &str| {
+            let items = list(&week.store, week.monday, week.day(0)).expect("a list");
+            let mut items = items.items.into_iter();
+            let item = items.find(|item| item.key == key_of(name));
+            item.expect("listed").department
+        };
+        let tins = "1 plechovka ananas\n2 konzervy rajčata\n1 sklenice okurky";
+        week.plan(0, &format!("{tins}\n3 papriky"));
+        assert_eq!(department("ananas"), Department::Pantry);
+        assert_eq!(department("rajčata"), Department::Pantry);
+        assert_eq!(department("okurky"), Department::Pantry);
+        assert_eq!(department("papriky"), Department::Produce);
+        // Fresh ones for another dinner, or just some that somebody typed.
+        week.plan(1, "500 g rajčata");
+        assert_eq!(department("rajčata"), Department::Produce);
+        let typed = |text| own::add_typed(&week.store, text, text, week.day(0)).expect("typed");
+        typed("1 plechovka ananas");
+        assert_eq!(department("ananas"), Department::Pantry);
+        typed("ananas");
+        assert_eq!(department("ananas"), Department::Produce);
+        // The household knows best.
+        week.store
+            .place(&key_of("okurky"), "produce")
+            .expect("placed");
+        assert_eq!(department("okurky"), Department::Produce);
+    }
+
+    #[test]
     fn a_line_with_two_foods_is_at_home_when_both_are() {
         let week = Week::new();
         week.plan(0, "sůl a pepř");
@@ -2061,6 +2161,8 @@ mod tests {
         /// Does the dinner of the day need broccoli?
         needs: Vec<bool>,
         portions: usize,
+        /// How many dinners of the past were cooked from what is ticked, by the Monday.
+        eaten: HashMap<i32, usize>,
         /// What a phone without a connection bought and could not tell yet: the
         /// Monday of the list and the line as it showed it.
         untold: Option<(i32, Seen)>,
@@ -2106,6 +2208,7 @@ mod tests {
                 today: 0,
                 needs: vec![false; 100],
                 portions: 0,
+                eaten: HashMap::new(),
                 untold: None,
                 untold_left: 0,
                 has_untold_shopping: false,
@@ -2285,11 +2388,14 @@ mod tests {
             }
         }
 
-        /// It was not bought after all.
+        /// It was not bought after all. Then the dinners that were cooked from it took
+        /// what else was there.
         fn untick(&mut self, monday: i32) {
             let start = self.week.day(monday);
             if let Some(tick) = self.ticks().into_iter().find(|tick| tick.week == start) {
                 self.portions -= self.unspent(&tick).0;
+                let eaten = self.eaten.remove(&monday).unwrap_or_default();
+                self.portions = self.portions.saturating_sub(eaten);
                 take_back(
                     &self.week.store,
                     start,
@@ -2434,6 +2540,10 @@ mod tests {
                             }
                         }
                     }
+                    let ticked: HashSet<Date> = self.ticks().iter().map(|it| it.week).collect();
+                    let week = &self.week;
+                    self.eaten
+                        .retain(|monday, _| ticked.contains(&week.day(*monday)));
                     self.check().map_err(|error| {
                         format!("day {}, {} there: {error}", self.today, self.portions)
                     })?;
@@ -2449,6 +2559,10 @@ mod tests {
                         return Err(format!("day {}: NOTHING TO EAT", self.today));
                     }
                     self.portions -= 1;
+                    let today = self.week.day(self.today);
+                    if is_from_basket(&self.week, &self.stock(), today) {
+                        *self.eaten.entry(self.monday(0)).or_default() += 1;
+                    }
                 }
                 self.today += 1;
             }

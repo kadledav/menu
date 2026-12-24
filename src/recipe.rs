@@ -12,6 +12,7 @@ use crate::offers::is_for_weekend;
 use crate::spoken::{Spoken, spoken};
 use crate::stock::Stock;
 use crate::store::Meal;
+use crate::twice::is_worth_it;
 
 #[derive(Debug, Serialize)]
 pub struct Recipe {
@@ -26,6 +27,8 @@ pub struct Recipe {
     pub alike: Vec<String>,
     /// It takes long for a working day.
     pub for_weekend: bool,
+    /// It is worth cooking for two evenings.
+    pub for_two_evenings: bool,
     /// Names of what still has to be bought, when it is for dinner today. It is up
     /// to the shopping list, so whoever shows that dinner adds it.
     pub missing: Vec<String>,
@@ -142,6 +145,7 @@ pub fn recipe(
     let scaled: Vec<Line> = rows.iter().map(line).collect();
     Recipe {
         for_weekend: is_for_weekend(&meal),
+        for_two_evenings: is_worth_it(&meal),
         spoken: amounts_in(&meal.data.steps, &scaled),
         meal,
         portions,

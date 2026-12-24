@@ -4,6 +4,9 @@ mod always;
 mod before;
 mod brief;
 mod brought;
+mod eaten;
+mod food_state;
+mod freezer;
 mod had;
 mod household;
 mod left;
@@ -11,7 +14,11 @@ mod migration;
 mod own;
 mod photos;
 mod refusals;
+mod renaming;
+mod stand_in;
 mod tastes;
+mod twice;
+mod uncooked;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -33,14 +40,19 @@ use crate::text::fold;
 
 pub use self::always::Known;
 pub use self::brought::Brought;
+pub use self::eaten::{Eaten, Part};
+pub use self::food_state::FoodState;
+pub use self::freezer::TakenOut;
 pub use self::had::{Had, HadDinner};
 pub use self::household::{HabitDay, Settings};
 pub use self::left::LeftFood;
 pub use self::own::{OwnItem, OwnPurchase};
 pub use self::refusals::Refusal;
 pub use self::tastes::Taste;
+pub use self::twice::{Amount, Twice};
+pub use self::uncooked::{Fell, FoodBefore, Later, Uncooked};
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 const MOST_FOODS: usize = 200;
 /// How long to wait for another process that has the database locked. Short,
 /// because the only thread waits with it.
@@ -66,7 +78,7 @@ pub enum Who {
     Nobody,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MealData {
     pub name: String,
     /// Portions the ingredients are written for.
@@ -137,6 +149,7 @@ pub struct PlanDay {
     pub revision: i64,
     /// For how many it is cooked that evening, when `who` does not say it.
     pub portions: Option<u32>,
+    pub twice: Twice,
 }
 
 /// A ticked item of the shopping list.
@@ -325,7 +338,12 @@ impl Store {
                 if version <= 6 {
                     self.migrate_from_6()?;
                 }
-                self.migrate_from_7()?;
+                if version <= 7 {
+                    self.migrate_from_7()?;
+                }
+                self.migrate_from_8()?;
+                // After all the other steps: it looks for the tables that name a food.
+                self.rename_foods(version)?;
                 Ok(self
                     .db
                     .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?)
@@ -347,6 +365,21 @@ impl Store {
         let result = work(self)?;
         transaction.commit()?;
         Ok(result)
+    }
+
+    /// What `work` would find out if its changes were made. None of them is. It may ask the
+    /// same again on top of its own changes.
+    pub fn as_if<T>(&self, work: impl FnOnce(&Self) -> Result<T, AppError>) -> Result<T, AppError> {
+        if !self.db.is_autocommit() {
+            self.db.execute_batch("SAVEPOINT as_if")?;
+            let result = work(self);
+            self.db.execute_batch("ROLLBACK TO as_if; RELEASE as_if")?;
+            return result;
+        }
+        let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let result = work(self);
+        transaction.rollback()?;
+        result
     }
 
     // ── meals ──────────────────────────────────────────────────────────────
@@ -468,6 +501,13 @@ impl Store {
         let data = data.checked()?;
         if !self.offers_meal(id)? {
             return Err(AppError::NotFound);
+        }
+        if editor == Editor::Import {
+            // The files are sent again and again, and mostly nothing in them is new.
+            let known = self.meal(id)?;
+            if known.revision == revision && known.data == data {
+                return Ok(());
+            }
         }
         self.refuse_taken_name(&data.name, Some(id))?;
         let changed = self.db.execute(
@@ -607,7 +647,7 @@ impl Store {
         self.forget_photo(id)?;
         self.forget_refusals_of(id)?;
         self.db.execute(
-            "UPDATE plan SET meal_id = NULL, revision = revision + 1
+            "UPDATE plan SET meal_id = NULL, cooked_on = NULL, revision = revision + 1
              WHERE meal_id = ?1 AND date >= ?2",
             params![id, today.to_string()],
         )?;
@@ -618,33 +658,54 @@ impl Store {
 
     /// Every planned day, past and future, oldest first.
     pub fn plan(&self) -> Result<Vec<PlanDay>, AppError> {
-        Ok(self
+        let mut cooked_for = Vec::new();
+        let mut plan = self
             .db
             .prepare_cached(
-                "SELECT date, who, meal_id, revision, portions FROM plan ORDER BY date",
+                "SELECT date, who, meal_id, revision, portions, cooked_on, cooked_for
+                 FROM plan WHERE who <> '' ORDER BY date",
             )?
             .query_map([], |row| {
                 let who: String = row.get(1)?;
+                let date = read_date(row, 0)?;
+                if let Some(portions) = row.get(6)? {
+                    cooked_for.push((date, portions));
+                }
                 Ok(PlanDay {
-                    date: read_date(row, 0)?,
+                    date,
                     who: Who::from_column(&who),
                     meal_id: row.get(2)?,
                     revision: row.get(3)?,
                     portions: row.get(4)?,
+                    twice: read_optional_date(row, 5)?.map_or(Twice::No, Twice::Again),
                 })
             })?
-            .collect::<Result<_, _>>()?)
+            .collect::<Result<Vec<_>, _>>()?;
+        twice::link(&mut plan, &cooked_for);
+        Ok(plan)
     }
 
     /// Fails when the stored day is no longer at `day.revision`, the one the
     /// change was made from.
     pub fn set_day(&self, day: &PlanDay) -> Result<(), AppError> {
         day.portions.map_or(Ok(()), check_portions)?;
+        let cooked_on = match day.twice {
+            Twice::Again(date) => Some(date.to_string()),
+            Twice::No | Twice::Cooked { .. } => None,
+        };
         let sql = if day.revision == 0 {
-            "INSERT INTO plan (date, who, meal_id, revision, portions)
-             VALUES (?1, ?2, ?3, ?4 + 1, ?5) ON CONFLICT DO NOTHING"
+            "INSERT INTO plan (date, who, meal_id, revision, portions, cooked_on)
+             VALUES (?1, ?2, ?3, ?4 + 1, ?5, ?6)
+             ON CONFLICT (date) DO UPDATE
+             SET who = excluded.who,
+                 meal_id = excluded.meal_id,
+                 portions = excluded.portions,
+                 cooked_on = excluded.cooked_on,
+                 revision = plan.revision + 1
+             WHERE plan.who = ''"
         } else {
-            "UPDATE plan SET who = ?2, meal_id = ?3, revision = revision + 1, portions = ?5
+            "UPDATE plan SET who = ?2, meal_id = ?3, revision = revision + 1, portions = ?5,
+                             cooked_on = ?6
              WHERE date = ?1 AND revision = ?4"
         };
         let changed = self.db.execute(
@@ -654,7 +715,8 @@ impl Store {
                 day.who.as_str(),
                 day.meal_id,
                 day.revision,
-                day.portions
+                day.portions,
+                cooked_on
             ],
         )?;
         if changed == 0 {
@@ -664,6 +726,28 @@ impl Store {
         } else {
             Ok(())
         }
+    }
+
+    /// The day is as if nobody had planned it yet, unless it is no longer at `revision`.
+    pub fn unplan(&self, date: Date, revision: i64) -> Result<(), AppError> {
+        self.db.execute(
+            "UPDATE plan SET who = '', meal_id = NULL, portions = NULL, cooked_on = NULL,
+                             revision = revision + 1
+             WHERE date = ?1 AND revision = ?2",
+            params![date.to_string(), revision],
+        )?;
+        Ok(())
+    }
+
+    /// What was written down on the day `from` counts from the day `to` on.
+    pub fn count_food_from(&self, from: Date, to: Date) -> Result<(), AppError> {
+        for table in ["pantry", "bought"] {
+            self.db.execute(
+                &format!("UPDATE {table} SET since = ?2 WHERE since = ?1"),
+                [from.to_string(), to.to_string()],
+            )?;
+        }
+        Ok(())
     }
 
     // ── food at home ───────────────────────────────────────────────────────
@@ -868,8 +952,14 @@ impl Store {
     }
 
     /// Fails when the food is no longer at `revision`, the one the page showed.
-    /// One that is not there at all is fine.
+    /// One that is not there at all is fine. Nor does it come back with a dinner that was
+    /// not cooked.
     pub fn remove_from_pantry(&self, id: i64, revision: i64) -> Result<(), AppError> {
+        let mut pantry = self.pantry()?.into_iter();
+        if let Some(item) = pantry.find(|item| (item.id, item.revision) == (id, revision)) {
+            self.forget_eaten(&item.food.key())?;
+            self.forget_all_taken_out(&item.food.key())?;
+        }
         let removed = self.db.execute(
             "DELETE FROM pantry WHERE id = ?1 AND revision = ?2",
             [id, revision],

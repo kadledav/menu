@@ -4,6 +4,8 @@ import { Conflict, get, post } from '../api.js';
 import { choices, h, notice, redraw } from '../dom.js';
 import { EATERS, TIME_LIMITS, addDays, dayMonth, shortDay, tied, weekday } from '../format.js';
 import { dropWalk, keepWalk, newWalk, openWalk, review, whatChanged } from '../walk.js';
+import { changed } from './move.js';
+import { leaveUndo } from './undo.js';
 import { walkScreen } from './walk.js';
 import { noMeals } from './week.js';
 
@@ -107,11 +109,12 @@ function setupForm({ monday: first, weeks, has_tips: hasTips, workday_minutes: u
   const planAtOnce = async () => {
     await remember();
     try {
-      await post(`/week/${monday}`, {
+      const answer = await post(`/week/${monday}`, {
         days: chosen().map(({ day, who }) => ({ date: day.date, who, revision: day.revision })),
         ...options(), replan: true,
       });
       dropWalk();
+      leaveUndo(changed('Týden je naplánovaný.', answer));
     } catch (error) {
       if (!(error instanceof Conflict)) throw error;
       // Maybe it was this very request, and only its answer got lost before.

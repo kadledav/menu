@@ -500,10 +500,10 @@ fn years_of_opinions(seed: u64, days: usize, weeks: i64) -> Years {
         for day in 1..=days {
             let today = monday + (day as i64).days();
             let asked = taste::to_ask(&store, &plan, today).expect("a question");
-            if let Some(meal) = asked.filter(|_| dice.roll() < 0.5) {
-                let number = number_of(meal.id);
+            if let Some(evening) = asked.filter(|_| dice.roll() < 0.5) {
+                let number = number_of(evening.meal_id);
                 let opinion = opinion(number);
-                taste::say(&store, meal.id, Some(opinion)).expect("said");
+                taste::say(&store, evening.meal_id, Some(opinion)).expect("said");
                 if opinion == Taste::Never {
                     years.given_up[number] = Some(week);
                 }

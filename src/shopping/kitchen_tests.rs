@@ -9,16 +9,21 @@ use serde_json::{Value, json};
 
 use super::{Item, list, note_eaten, stock_bought};
 use crate::changes;
+use crate::changing::{self, DayBefore, put_back};
+use crate::error::AppError;
 use crate::moving::{Move, Shown, move_dinner};
 use crate::need::needs_of;
 use crate::placing::{Place, place_meal};
 use crate::planner::{find, portions_kept, revision};
 use crate::recipe::{Kitchen, recipe};
 use crate::stock::{self, Stock};
-use crate::store::{Editor, MealData, PlanDay, Settings, Store, Who};
+use crate::store::{Editor, MealData, PlanDay, Settings, Store, Twice, Who};
 use crate::today;
+use crate::twice::{self, cook_twice};
 
 mod said;
+mod taken_back;
+mod two_evenings;
 mod years;
 
 /// A family of two adults and two children who eat as much as they do. Days are
@@ -90,16 +95,39 @@ impl Home {
             meal_id: (!ingredients.is_empty()).then(|| self.meal(ingredients)),
             revision: revision(before.as_ref()),
             portions: portions_kept(before.as_ref(), who),
+            twice: Twice::No,
         };
-        self.store.set_day(&day).expect("planned");
+        self.change(|store| store.set_day(&day));
+    }
+
+    /// A change of the plan as the server makes it.
+    fn change(&self, change: impl FnOnce(&Store) -> Result<(), AppError>) -> Vec<DayBefore> {
+        let today = Self::day(self.today);
+        let done = self
+            .store
+            .atomically(|store| changing::change(store, today, change));
+        done.expect("changed").1.undo
+    }
+
+    /// Cooks the dinner of a day for the next evening, too. What is there now goes to
+    /// another day, or it is dropped.
+    fn twice(&self, offset: i32, other_to: Option<i32>) -> Vec<DayBefore> {
+        let wish = twice::Wish {
+            cooked: self.shown(offset),
+            again: self.shown(offset + 1),
+            other_to: other_to.map(|offset| self.shown(offset)),
+        };
+        self.change(|store| cook_twice(store, &wish, Self::day(self.today)))
+    }
+
+    fn put_back(&self, days: &[DayBefore]) {
+        self.change(|store| put_back(store, days, Self::day(self.today)));
     }
 
     fn cook_for(&self, offset: i32, portions: u32) {
         let day = self.planned(offset).expect("a day");
         let portions = Some(portions);
-        self.store
-            .set_day(&PlanDay { portions, ..day })
-            .expect("set");
+        self.change(|store| store.set_day(&PlanDay { portions, ..day }));
     }
 
     /// Changes the recipe of the dinner of a day, on all the days it is planned for.
@@ -123,27 +151,23 @@ impl Home {
 
     /// Plans a meal from its recipe. The dinner that is there goes to another day, or
     /// it is dropped.
-    fn place(&self, offset: i32, ingredients: &str, other_to: Option<i32>) {
+    fn place(&self, offset: i32, ingredients: &str, other_to: Option<i32>) -> Vec<DayBefore> {
         let wish = Place {
             meal_id: self.meal(ingredients),
             on: self.shown(offset),
             other_to: other_to.map(|offset| self.shown(offset)),
             who: None,
         };
-        self.store
-            .atomically(|store| place_meal(store, &wish, Self::day(self.today)))
-            .expect("placed");
+        self.change(|store| place_meal(store, &wish, Self::day(self.today)))
     }
 
-    fn swap(&self, one: i32, other: i32) {
+    fn swap(&self, one: i32, other: i32) -> Vec<DayBefore> {
         let wish = Move {
             from: self.shown(one),
             to: self.shown(other),
             nobody_cooks: false,
         };
-        self.store
-            .atomically(|store| move_dinner(store, &wish, Self::day(self.today)))
-            .expect("moved");
+        self.change(|store| move_dinner(store, &wish, Self::day(self.today)))
     }
 
     fn items(&self, week: i32) -> Vec<Item> {
@@ -169,7 +193,7 @@ impl Home {
 
     /// What a phone sends when somebody ticks the line, all of it or the part for
     /// tonight.
-    fn change(&self, week: i32, item: &Item, only_tonight: bool) -> Value {
+    fn ticked(&self, week: i32, item: &Item, only_tonight: bool) -> Value {
         let mut change = json!(item);
         change["kind"] = "tick".into();
         change["week"] = json!(Self::day(7 * week));
@@ -209,11 +233,11 @@ impl Home {
     }
 
     fn buy(&mut self, week: i32, name: &str) -> String {
-        self.send(self.change(week, &self.to_buy(week, name), false))
+        self.send(self.ticked(week, &self.to_buy(week, name), false))
     }
 
     fn have(&mut self, week: i32, name: &str) -> String {
-        let mut change = self.change(week, &self.to_buy(week, name), false);
+        let mut change = self.ticked(week, &self.to_buy(week, name), false);
         change["had"] = true.into();
         self.send(change)
     }
@@ -653,7 +677,7 @@ fn a_spoon_that_is_left_of_a_late_tick_is_no_dinner() {
     let mut home = Home::new();
     home.plan(0, Who::Family, "200 g rýže");
     home.plan(3, Who::Family, "1 lžíce rýže");
-    let untold = home.change(0, &home.to_buy(0, "rýže"), false);
+    let untold = home.ticked(0, &home.to_buy(0, "rýže"), false);
     // It is told after the first dinner took all the grams.
     home.today = 1;
     home.send(untold);
@@ -726,7 +750,7 @@ fn what_they_have_this_time_is_not_for_a_meal_that_came_to_the_day_since() {
         let mut home = Home::new();
         home.plan(1, Who::Family, "200 g rýže");
         home.plan(3, Who::Family, "100 g rýže");
-        let mut change = home.change(0, &home.to_buy(0, "rýže"), false);
+        let mut change = home.ticked(0, &home.to_buy(0, "rýže"), false);
         change["had"] = true.into();
         if is_old_page {
             change["meals"].take();
@@ -874,7 +898,7 @@ fn a_dinner_takes_its_own_amount_to_another_week() {
     home.today = 1;
     home.plan(1, Who::Family, "200 g rýže");
     home.plan(3, Who::Family, "500 g rýže");
-    home.send(home.change(0, &home.to_buy(0, "rýže"), true));
+    home.send(home.ticked(0, &home.to_buy(0, "rýže"), true));
     let lines = ["rýže 500 g BUY", "rýže 200 g BASKET"];
     assert_eq!(home.lines(0), lines);
     home.swap(1, 8);
@@ -916,7 +940,7 @@ fn what_both_bought_is_there_once_though_the_dinner_moved_away() {
     let mut home = Home::new();
     home.plan(2, Who::Family, "200 g rýže");
     // The other phone has no signal in the shop.
-    let other = home.change(0, &home.to_buy(0, "rýže"), false);
+    let other = home.ticked(0, &home.to_buy(0, "rýže"), false);
     home.buy(0, "rýže");
     home.swap(2, 9);
     home.send(other.clone());
@@ -938,7 +962,7 @@ fn what_both_bought_is_there_once_though_the_dinner_moved_away() {
 fn who_ticks_again_what_somebody_put_away_has_it_once() {
     let mut home = Home::new();
     home.plan(3, Who::Two, "400 g rýže");
-    let mut again = home.change(0, &home.to_buy(0, "rýže"), false);
+    let mut again = home.ticked(0, &home.to_buy(0, "rýže"), false);
     home.buy(0, "rýže");
     // One phone takes its tick back and ticks once more, without a signal. The other
     // one has put the rice away meanwhile.
@@ -965,10 +989,10 @@ fn tonight_and_the_rest_ticked_without_a_signal_are_both_there_the_next_day() {
         let shown = names.map(|name| home.to_buy(0, name));
         let mut untold = shown
             .iter()
-            .map(|item| home.change(0, item, true))
+            .map(|item| home.ticked(0, item, true))
             .collect::<Vec<_>>();
         for (item, part) in shown.iter().zip(untold.clone()) {
-            let mut rest = home.change(0, item, false);
+            let mut rest = home.ticked(0, item, false);
             // As lines.js puts it: all of it, a part of which was ticked before.
             let sent = home.sent + 1 + u32::try_from(untold.len()).expect("few");
             let first = sent - 3;
@@ -1186,7 +1210,7 @@ fn some_of_it_that_both_phones_bought_on_top_is_one_purchase() {
     home.plan(1, Who::Family, "253 g máslo\n1 lžíce máslo");
     home.buy(0, "máslo");
     home.plan(2, Who::Family, "máslo");
-    let late = home.change(0, &home.to_buy(0, "máslo"), false);
+    let late = home.ticked(0, &home.to_buy(0, "máslo"), false);
     home.buy(0, "máslo");
     home.put_away(0);
     home.send(late);

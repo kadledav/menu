@@ -46,12 +46,18 @@ CREATE TABLE photo (
 -- revision of a day only grows.
 CREATE TABLE plan (
     date     TEXT PRIMARY KEY,
+    -- Empty for a day that is as if nobody had planned it yet.
     who      TEXT NOT NULL,
     meal_id  INTEGER REFERENCES meal (id),
     revision INTEGER NOT NULL,
     -- For how many it is cooked that evening, when it is another number than
     -- `who` makes.
-    portions INTEGER
+    portions INTEGER,
+    -- The dish was cooked on this day before, for both evenings; nobody cooks.
+    cooked_on TEXT,
+    -- For how many portions it was cooked for both evenings, once that day is over:
+    -- what becomes of the other one changes nothing of it any more.
+    cooked_for REAL
 ) STRICT;
 
 -- Rows are deleted, and AUTOINCREMENT never gives their id to another food: a
@@ -85,6 +91,45 @@ CREATE TABLE pantry (
     kept     TEXT NOT NULL DEFAULT '[]'
 ) STRICT;
 
+-- What the dinners of the last days took, written down when they are taken off the
+-- food: for a dinner that was not cooked after all. See `Eaten` in store/eaten.rs.
+CREATE TABLE eaten (
+    day      TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    -- Monday of the list where it was ticked, empty for food from the kitchen.
+    week     TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    -- How much it was and what was known of it, JSON.
+    part     TEXT NOT NULL,
+    PRIMARY KEY (day, item_key, week)
+) STRICT;
+
+-- Dinners of the past that were planned and not cooked: how the day was planned, to be
+-- put back when somebody takes that back. Their days in `plan` are empty.
+CREATE TABLE uncooked (
+    date     TEXT PRIMARY KEY,
+    meal_id  INTEGER NOT NULL REFERENCES meal (id),
+    who      TEXT NOT NULL,
+    portions INTEGER,
+    -- As in `plan`: then it was the second evening of a dish that is there, cooked.
+    cooked_on TEXT,
+    -- Where the dinner was put instead, JSON.
+    later    TEXT,
+    -- The second evening of the dish, which there was none for then, JSON.
+    fell     TEXT,
+    -- All that was known of the food before, and a digest of what was known after, JSON.
+    food     TEXT
+) STRICT;
+
+-- Meat and fish that somebody took out of the freezer for this dinner. When it is not
+-- planned any more, the food is not frozen any more either.
+CREATE TABLE taken_out (
+    date     TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    meal_id  INTEGER NOT NULL REFERENCES meal (id),
+    PRIMARY KEY (date, item_key, meal_id)
+) STRICT;
+
 -- Changes sent by phones that said a food is always at home, and what was known
 -- of it before that, as in `pantry`: to be put back when somebody takes it back.
 CREATE TABLE always_home (
@@ -104,6 +149,8 @@ CREATE TABLE always_home (
 CREATE TABLE home_before (
     mark     TEXT NOT NULL,
     item_key TEXT NOT NULL,
+    -- Its number in `pantry`, which it gets back. Empty when it was not at home.
+    food     INTEGER,
     -- Empty when it was not at home.
     name     TEXT,
     since    TEXT,
@@ -260,6 +307,14 @@ CREATE TABLE left_food (
     -- The day it was left.
     day      TEXT NOT NULL,
     answered INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
+-- The planned dinner that something quick stands in for on this evening, and where it was
+-- put, JSON. See `Back` in hurry.rs.
+CREATE TABLE stand_in (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    date    TEXT NOT NULL,
+    planned TEXT NOT NULL
 ) STRICT;
 
 -- The household. A child eats one or two halves of a portion. `workday_minutes` says

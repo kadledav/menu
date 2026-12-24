@@ -12,6 +12,8 @@
 //! A spoon, or a food without an amount, takes nothing that is worth counting. It is
 //! there as long as more is there than rounding leaves, whoever that is for.
 
+use serde::{Deserialize, Serialize};
+
 use crate::amounts::{Amounts, add, less};
 use crate::ingredient::{Quantity, Unit};
 use crate::need::is_sold;
@@ -20,7 +22,7 @@ use crate::need::is_sold;
 /// oil. One packet does for each of them, however much they take.
 pub const SOME: &str = "";
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Supply {
     /// For how many dinners it does, whatever they need.
     pub dinners: u32,
@@ -88,6 +90,18 @@ impl Supply {
         add(&mut self.amounts, &more.amounts);
     }
 
+    /// What is left without `part`.
+    pub fn without(&self, part: &Self) -> Self {
+        let mut left = Self {
+            dinners: self.dinners.saturating_sub(part.dinners),
+            amounts: less(&self.amounts, &part.amounts),
+            measured: self.measured.saturating_sub(part.measured),
+        };
+        // By what amounts it was bought is not forgotten.
+        add(&mut left.amounts, &self.all_gone().amounts);
+        left
+    }
+
     /// The rest of it, which somebody still found: it does for one dinner, whatever that
     /// needs.
     pub fn for_one_more(&self) -> Self {
@@ -106,15 +120,32 @@ impl Supply {
         }
     }
 
-    /// Gives a dinner what it asks for, or as much of it as there is. `is_first` is
+    /// Gives a dinner what it asks for, or as much of it as there is. Asking for more than
+    /// one `evening` needs it is cooked for two, which count as two dinners. `is_first` is
     /// false when the same dinner has taken some already.
-    pub fn take(&mut self, asked: &Amounts, is_first: bool) -> Taken {
+    pub fn take(&mut self, asked: &Amounts, evening: &Amounts, is_first: bool) -> Taken {
         if self.dinners > 0 {
+            let is_any = |amounts: &Amounts| amounts.keys().any(|unit| is_sold(unit));
             // A spoon of butter uses no butter up.
-            if asked.keys().any(|unit| is_sold(unit)) {
-                self.dinners -= 1;
+            if !is_any(asked) {
+                return Taken::Whatever;
             }
-            return Taken::Whatever;
+            self.dinners -= 1;
+            let mut again = less(asked, evening);
+            again.remove(SOME);
+            if !is_any(&again) {
+                return Taken::Whatever;
+            }
+            if self.dinners > 0 {
+                self.dinners -= 1;
+                return Taken::Whatever;
+            }
+            // It does for one of the evenings only.
+            let mut taken = less(asked, &again);
+            if let Taken::Amounts(more) = self.take(&again, &again, is_first) {
+                add(&mut taken, &more);
+            }
+            return Taken::Amounts(taken);
         }
         let missing = less(asked, &self.amounts);
         let mut taken = less(asked, &missing);
@@ -179,7 +210,7 @@ mod tests {
 
     /// What a dinner gets that has nothing of the food from elsewhere.
     fn take(supply: &mut Supply, need: &Amounts) -> Taken {
-        supply.take(need, true)
+        supply.take(need, need, true)
     }
 
     #[test]

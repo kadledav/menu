@@ -16,7 +16,7 @@ use crate::planner::{
     DayView, check_week, eaters, find, from_home_for_week, portions_kept, refuse_past, revision,
     settle_day, view, week,
 };
-use crate::store::{HabitDay, PlanDay, Store, Who};
+use crate::store::{HabitDay, PlanDay, Store, Twice, Who};
 
 /// The days a household plans when it did not choose any yet: Monday to Friday.
 const FIRST_CHOSEN: std::ops::Range<i8> = 0..5;
@@ -273,6 +273,7 @@ pub fn offer(
         meal_id: day.meal_id,
         revision: 0,
         portions: None,
+        twice: Twice::No,
     }));
     let offers = Offers::new(store, plan, today, question.new_dishes)?;
 
@@ -388,6 +389,7 @@ pub fn save(store: &Store, agreed: &Agreed, today: Date) -> Result<Vec<Double>, 
                 meal_id: day.meal_id.filter(|_| day.who != Who::Nobody),
                 revision: day.revision,
                 portions: portions_kept(find(&plan, day.date), day.who),
+                twice: Twice::No,
             },
         )?;
     }
@@ -401,7 +403,9 @@ fn doubles(store: &Store, saved: &[AgreedDay]) -> Result<Vec<Double>, AppError> 
     let mut others: HashMap<i64, Date> = HashMap::new();
     for day in store.plan()? {
         let is_ours = saved.iter().any(|saved| saved.date == day.date);
-        if let Some(id) = day.meal_id.filter(|_| !is_ours)
+        // Food cooked before is there twice on purpose.
+        let is_again = matches!(day.twice, Twice::Again(_));
+        if let Some(id) = day.meal_id.filter(|_| !is_ours && !is_again)
             && monday_of(day.date) == monday
         {
             others.insert(id, day.date);

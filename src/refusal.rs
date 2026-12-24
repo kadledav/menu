@@ -22,6 +22,10 @@ pub enum During {
     /// Tonight something else was wanted. That says less about the meal: there
     /// may be no time for it, or it is too hot for a soup.
     Tonight,
+    /// None of the three offered at once. One refusal of an evening divided among them:
+    /// nobody said which of them it was about.
+    #[serde(skip_deserializing)]
+    Three,
 }
 
 impl During {
@@ -29,6 +33,7 @@ impl During {
         match self {
             Self::Planning => 1.0,
             Self::Tonight => 0.5,
+            Self::Three => 0.5 / 3.0,
         }
     }
 }
@@ -94,6 +99,19 @@ pub fn refuse(
         strength: during.strength(),
         only_workdays,
     })
+}
+
+/// Takes back what was said on `date` that way. A stronger refusal of that day stays, it
+/// was said another time.
+pub fn take_back(store: &Store, meal_id: i64, during: During, date: Date) -> Result<(), AppError> {
+    let refusals = store.refusals()?;
+    let is_it = |refusal: &&Refusal| {
+        refusal.meal_id == meal_id && refusal.date == date && refusal.strength <= during.strength()
+    };
+    match refusals.iter().find(is_it) {
+        Some(_) => store.remove_refusal(meal_id, date),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

@@ -237,7 +237,7 @@ async fn who_cooks_after_all_cooks_for_those_who_usually_eat() {
     assert_eq!(today_page["day"]["who"], "nobody");
     assert_eq!(today_page["eaters"], "family");
     let day = client.day(today()).await;
-    assert_eq!(client.place(soup, &day, None).await, 204);
+    assert_eq!(client.place(soup, &day, None).await, 200);
     assert_eq!(client.day(today()).await["who"], "family");
 }
 
@@ -249,7 +249,7 @@ async fn a_meal_is_planned_from_its_recipe() {
     let rice = client.add_meal("Rizoto", true, "").await;
     let monday = next_monday();
     let empty = client.day(monday).await;
-    assert_eq!(client.place(soup, &empty, None).await, 204);
+    assert_eq!(client.place(soup, &empty, None).await, 200);
     let day = client.day(monday).await;
     assert_eq!(
         (&day["meal"]["id"], &day["who"]),
@@ -262,7 +262,7 @@ async fn a_meal_is_planned_from_its_recipe() {
     let tuesday = client.day(monday + 1.day()).await;
     assert_eq!(client.set_day(&tuesday, "nobody", None).await.status, 200);
     let tuesday = client.day(monday + 1.day()).await;
-    assert_eq!(client.place(pasta, &day, Some(&tuesday)).await, 204);
+    assert_eq!(client.place(pasta, &day, Some(&tuesday)).await, 200);
     let (first, second) = (client.day(monday).await, client.day(monday + 1.day()).await);
     assert_eq!(first["meal"]["id"], pasta);
     assert_eq!(
@@ -274,7 +274,7 @@ async fn a_meal_is_planned_from_its_recipe() {
     assert_eq!(client.place(rice, &first, Some(&second)).await, 409);
     assert_eq!(client.day(monday).await, first);
     // Dropped knowingly.
-    assert_eq!(client.place(rice, &first, None).await, 204);
+    assert_eq!(client.place(rice, &first, None).await, 200);
     assert_eq!(client.day(monday).await["meal"]["id"], rice);
     let past = json!({ "date": today() - 1.day(), "revision": 0 });
     assert_eq!(client.place(rice, &past, None).await, 409);
@@ -288,7 +288,7 @@ async fn a_meal_is_planned_from_its_recipe() {
     });
     assert_eq!(
         client.call("POST", "/api/place", wish).await.status,
-        StatusCode::NO_CONTENT
+        StatusCode::OK
     );
     let (first, third) = (client.day(monday).await, client.day(monday + 2.day()).await);
     assert_eq!(
@@ -341,10 +341,326 @@ async fn dinners_of_the_week_change_places_and_go_back() {
     });
     assert_eq!(
         client.call("POST", "/api/move", swap.clone()).await.status,
-        204
+        200
     );
     assert_eq!(client.day(today()).await["meal"]["id"], salmon);
     assert_eq!(client.day(tomorrow).await["meal"]["id"], soup);
     // The other phone shows it as it was before.
     assert_eq!(client.call("POST", "/api/move", swap).await.status, 409);
+}
+
+#[tokio::test]
+async fn three_are_offered_and_refused_together() {
+    let client = Client::logged_in().await;
+    let mut meals = Vec::new();
+    for name in ["Polévka", "Rizoto", "Losos", "Pizza", "Kari"] {
+        meals.push(client.add_meal(name, true, "").await);
+    }
+    let offers = async |exclude: &[i64]| -> Vec<i64> {
+        let ask = json!({
+            "date": today(), "who": "family", "max_minutes": 30, "prefer_at_home": false,
+            "exclude": exclude,
+        });
+        let answer = client.call("POST", "/api/today/three", ask).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        let offers = answer.body["offers"].as_array().expect("offers").clone();
+        let ids = offers
+            .iter()
+            .map(|offer| offer["meal"]["id"].as_i64().expect("an id"));
+        ids.collect()
+    };
+    let first = offers(&[]).await;
+    assert_eq!(first.len(), 3);
+    let said = client
+        .call("POST", "/api/today/three/none", json!({ "meals": first }))
+        .await;
+    assert_eq!(
+        (said.status, &said.body["date"]),
+        (StatusCode::OK, &json!(today()))
+    );
+    // The next ones are others, until there are no more.
+    let second = offers(&first).await;
+    assert_eq!(second.len(), 2);
+    assert!(second.iter().all(|id| !first.contains(id)));
+    assert_eq!(offers(&meals).await, Vec::<i64>::new());
+
+    let back = json!({ "meals": first, "date": today() });
+    let taken = client.call("POST", "/api/today/three/back", back).await;
+    assert_eq!(taken.status, StatusCode::NO_CONTENT);
+    let all = client
+        .call("POST", "/api/today/three/none", json!({ "meals": meals }))
+        .await;
+    assert_eq!(all.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn something_quick_comes_instead_and_goes_back() {
+    let client = Client::logged_in().await;
+    let is_sunday = today() + 1.day() == next_monday();
+    let goulash = client.add_meal("Guláš", true, "500 g hovězí maso").await;
+    let toast = client.add_meal("Topinky", true, "chleba\nsýr").await;
+    client.plan_day(today(), "family", goulash).await;
+    let recipe = client.get(&format!("/api/meals/{toast}")).await;
+    let mut quick = recipe.clone();
+    quick["minutes"] = json!(15);
+    let changed = client
+        .call("PUT", &format!("/api/meals/{toast}"), quick)
+        .await;
+    assert_eq!(changed.status, StatusCode::OK, "{}", changed.body);
+
+    let hurry = async |day: &Value, instead: Value| {
+        let wish = json!({
+            "date": day["date"], "revision": day["revision"], "instead": instead,
+        });
+        client.call("POST", "/api/today/hurry", wish).await
+    };
+    let planned = client.day(today()).await;
+    // Nothing is ready, and looking for it changes nothing.
+    let answer = hurry(&planned, json!(null)).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["done"], json!(null));
+    assert_eq!(answer.body["nearest"]["meal"]["id"], toast);
+    assert_eq!(answer.body["nearest"]["missing"], json!(["chléb", "sýr"]));
+    assert_eq!(client.day(today()).await, planned);
+
+    let food = json!({ "names": "chleba, sýr" });
+    assert_eq!(client.call("POST", "/api/pantry", food).await.status, 200);
+    let answer = hurry(&planned, json!(null)).await;
+    assert_eq!(client.day(today()).await["meal"]["id"], toast);
+    let tomorrow = today() + 1.day();
+    if is_sunday {
+        assert_eq!(answer.body["done"]["moved_to"], json!(null));
+    } else {
+        assert_eq!(answer.body["done"]["moved_to"], json!(tomorrow));
+        assert_eq!(client.day(tomorrow).await["meal"]["id"], goulash);
+    }
+    // The other phone, which still shows the goulash, hurries as well.
+    assert_eq!(hurry(&planned, json!("nobody")).await.status, 409);
+    assert_eq!(client.day(today()).await["meal"]["id"], toast);
+
+    // Both phones know what the toast stands in for, and take it back.
+    let seen = client.get("/api/today").await;
+    assert_eq!(seen["waiting"]["meal"]["id"], goulash);
+    assert_eq!(seen["waiting"]["moved_to"], answer.body["done"]["moved_to"]);
+    let back = json!({ "date": seen["day"]["date"], "revision": seen["day"]["revision"] });
+    let put_back = client
+        .call("POST", "/api/today/hurry/back", back.clone())
+        .await;
+    assert_eq!(put_back.status, StatusCode::NO_CONTENT);
+    assert_eq!(client.day(today()).await["meal"]["id"], goulash);
+    assert_eq!(client.day(tomorrow).await["meal"], json!(null));
+    let again = client.call("POST", "/api/today/hurry/back", back).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+
+    // Agreed with the one that lacks something, or with nothing at all.
+    let day = client.day(today()).await;
+    let answer = hurry(&day, json!({ "meal": toast })).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let day = client.day(today()).await;
+    assert_eq!(day["meal"]["id"], toast);
+    assert_eq!(hurry(&day, json!("nobody")).await.status, 200);
+    assert_eq!(client.day(today()).await["who"], "nobody");
+}
+
+#[tokio::test]
+async fn a_second_hurry_replaces_the_first() {
+    let client = Client::logged_in().await;
+    let goulash = client.add_meal("Guláš", true, "500 g hovězí maso").await;
+    let toast = client.add_meal("Topinky", true, "chleba").await;
+    let eggs = client.add_meal("Vejce", true, "vejce").await;
+    client.plan_day(today(), "family", goulash).await;
+    let hurry = async |instead: i64| {
+        let day = client.day(today()).await;
+        let wish = json!({
+            "date": day["date"], "revision": day["revision"], "instead": { "meal": instead },
+        });
+        client.call("POST", "/api/today/hurry", wish).await
+    };
+    let first = hurry(toast).await.body["done"].clone();
+    let second = hurry(eggs).await;
+    assert_eq!(second.status, StatusCode::OK, "{}", second.body);
+    let second = second.body["done"].clone();
+    assert_eq!(second["moved_to"], first["moved_to"]);
+    assert_eq!(client.day(today()).await["meal"]["id"], eggs);
+    let day = client.day(today()).await;
+    let back = json!({ "date": day["date"], "revision": day["revision"] });
+    let taken = client.call("POST", "/api/today/hurry/back", back).await;
+    assert_eq!(taken.status, StatusCode::NO_CONTENT);
+    assert_eq!(client.day(today()).await["meal"]["id"], goulash);
+    let tomorrow = client.day(today() + 1.day()).await;
+    assert_eq!(tomorrow["meal"], json!(null));
+}
+
+#[tokio::test]
+async fn the_same_offers_are_shown_again_as_they_are_now() {
+    let client = Client::logged_in().await;
+    let mut meals = Vec::new();
+    for name in ["Polévka", "Rizoto", "Losos", "Pizza"] {
+        meals.push(client.add_meal(name, true, "mrkev").await);
+    }
+    let shown = [meals[2], meals[0], meals[1]];
+    let look = async || {
+        let ask = json!({ "who": "family", "meals": shown });
+        let answer = client.call("POST", "/api/today/three/shown", ask).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        let offers = answer.body["offers"].as_array().expect("offers").clone();
+        let seen = offers
+            .iter()
+            .map(|offer| (offer["meal"]["id"].clone(), offer["missing"].clone()));
+        seen.collect::<Vec<_>>()
+    };
+    let lacks = |id: i64| (json!(id), json!(["mrkev"]));
+    assert_eq!(look().await, shown.map(lacks));
+    // Somebody bought the carrots and took one dish off the list.
+    let food = json!({ "names": "mrkev" });
+    assert_eq!(client.call("POST", "/api/pantry", food).await.status, 200);
+    let recipe = client.get(&format!("/api/meals/{}", meals[0])).await;
+    let path = format!("/api/meals/{}?revision={}", meals[0], recipe["revision"]);
+    let removed = client.call("DELETE", &path, json!(null)).await;
+    assert_eq!(removed.status, StatusCode::NO_CONTENT, "{}", removed.body);
+    let ready = |id: i64| (json!(id), json!([]));
+    assert_eq!(look().await, [ready(meals[2]), ready(meals[1])]);
+    let many = json!({ "who": "family", "meals": meals });
+    let answer = client.call("POST", "/api/today/three/shown", many).await;
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// The day as somebody sees it, to be sent back.
+fn shown(day: &Value) -> Value {
+    json!({ "date": day["date"], "revision": day["revision"] })
+}
+
+#[tokio::test]
+async fn a_dish_is_cooked_for_tomorrow_too_and_not_offered_or_filled_over() {
+    let client = Client::logged_in().await;
+    let tomorrow = today() + 1.day();
+    let goulash = client.add_meal("Guláš", true, "400 g hovězího masa").await;
+    let salmon = client.add_meal("Losos", true, "300 g lososa").await;
+    client.plan_day(today(), "family", goulash).await;
+    let portions = async |date: Date, who: &str| {
+        let path = format!("/api/meals/{goulash}?who={who}&date={date}");
+        client.get(&path).await["portions"]
+            .as_f64()
+            .expect("a number")
+    };
+    let one = portions(today(), "family").await;
+    let wish = json!({
+        "cooked": shown(&client.day(today()).await), "again": shown(&client.day(tomorrow).await),
+    });
+    // Both phones say it at once.
+    let (first, second) = tokio::join!(
+        client.call("POST", "/api/twice", wish.clone()),
+        client.call("POST", "/api/twice", wish),
+    );
+    let mut said = [first.status.as_u16(), second.status.as_u16()];
+    said.sort_unstable();
+    assert_eq!(said, [200, 409]);
+    let answer = if first.status == 200 { first } else { second };
+
+    let evenings = [client.day(today()).await, client.day(tomorrow).await];
+    assert_eq!(evenings[0]["again"], json!(tomorrow));
+    assert_eq!(evenings[1]["cooked_on"], json!(today()));
+    assert_eq!(evenings[1]["meal"]["id"], goulash);
+    let other = portions(tomorrow, evenings[1]["who"].as_str().expect("who")).await;
+    assert!((portions(today(), "family").await - one - other).abs() < 1e-9);
+    let path = format!("/api/meals/{goulash}?who=family&date={tomorrow}");
+    assert_eq!(client.get(&path).await["missing"], json!([]));
+    // It cannot be had tonight in place of itself.
+    client.plan_day(today(), "family", goulash).await;
+    assert_eq!(client.get("/api/today/swaps").await, json!([]));
+    assert_eq!(client.day(tomorrow).await["cooked_on"], json!(today()));
+
+    // Filling the week leaves that evening alone.
+    let day = client.day(tomorrow).await;
+    let fill = json!({
+        "days": [{ "date": tomorrow, "who": day["who"], "revision": day["revision"] }],
+        "workday_minutes": null, "prefer_at_home": false,
+    });
+    let path = format!(
+        "/api/week/{}",
+        tomorrow - i64::from(tomorrow.weekday().to_monday_zero_offset()).days()
+    );
+    let filled = client.call("POST", &path, fill).await;
+    assert_eq!(filled.status, 200, "{}", filled.body);
+    assert_eq!(client.day(tomorrow).await["cooked_on"], json!(today()));
+
+    // Back it goes only as long as nobody changed the days.
+    let undo = json!({ "days": answer.body["undo"] });
+    let undone = client.call("POST", "/api/undo", undo.clone()).await;
+    assert_eq!(undone.status, 200, "{}", undone.body);
+    assert_eq!(client.day(tomorrow).await["meal"], json!(null));
+    assert_eq!(client.call("POST", "/api/undo", undo).await.status, 409);
+
+    // Something else instead of the dish: tomorrow has no dinner either.
+    let wish = json!({
+        "cooked": shown(&client.day(today()).await), "again": shown(&client.day(tomorrow).await),
+    });
+    assert_eq!(client.call("POST", "/api/twice", wish).await.status, 200);
+    client.plan_day(today(), "family", salmon).await;
+    assert_eq!(client.day(tomorrow).await["meal"], json!(null));
+    assert_eq!(client.day(today()).await["again"], json!(null));
+}
+
+impl Client {
+    /// What a phone sends of the first screen; answers what was refused.
+    async fn answer(&self, id: &str, mut change: Value) -> Value {
+        change["id"] = json!(id);
+        let changes = json!({ "week": null, "changes": [change] });
+        let made = self.call("POST", "/api/shopping/changes", changes).await;
+        assert_eq!(made.status, StatusCode::OK, "{}", made.body);
+        made.body["refused"].clone()
+    }
+}
+
+#[tokio::test]
+async fn only_a_dinner_of_the_past_may_not_have_been_cooked() {
+    let client = Client::logged_in().await;
+    let soup = client.add_meal("Polévka", true, "").await;
+    client.plan_day(today(), "two", soup).await;
+    // Neither tonight nor a day of which nothing is known.
+    for offset in [0, -1] {
+        let date = today() + offset.days();
+        let evening = client.get(&format!("/api/evening/{date}")).await;
+        assert_eq!(evening, json!(null));
+    }
+    assert_eq!(client.question().await, json!(null));
+
+    let tonight = json!({ "kind": "uncooked", "date": today(), "meal_id": soup });
+    let refused = client.answer("a", tonight).await;
+    assert_eq!(refused[0]["id"], "a");
+    let yesterday = today() - 1.days();
+    for kind in ["uncooked", "cooked"] {
+        let change = json!({ "kind": kind, "date": yesterday, "meal_id": soup });
+        assert_eq!(client.answer(kind, change).await, json!([]));
+    }
+    assert_eq!(client.day(today()).await["meal"]["id"], soup);
+}
+
+#[tokio::test]
+async fn cooking_it_once_leaves_the_dinner_of_the_other_phone() {
+    let client = Client::logged_in().await;
+    let tomorrow = today() + 1.day();
+    let goulash = client.add_meal("Guláš", true, "").await;
+    let salmon = client.add_meal("Losos", true, "").await;
+    client.plan_day(today(), "family", goulash).await;
+    let twice = async || {
+        let wish = json!({
+            "cooked": shown(&client.day(today()).await), "again": shown(&client.day(tomorrow).await),
+        });
+        client.call("POST", "/api/twice", wish).await
+    };
+    assert_eq!(twice().await.status, 200);
+    // One phone shows both evenings, and the other one plans something else.
+    let once = json!({ "cooked": shown(&client.day(today()).await), "again": tomorrow });
+    client.plan_day(tomorrow, "family", salmon).await;
+    let answer = client.call("POST", "/api/once", once).await;
+    assert_eq!(answer.status, 409);
+    assert_eq!(client.day(tomorrow).await["meal"]["id"], salmon);
+
+    assert_eq!(twice().await.status, 200);
+    let once = json!({ "cooked": shown(&client.day(today()).await), "again": tomorrow });
+    let answer = client.call("POST", "/api/once", once).await;
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert_eq!(client.day(tomorrow).await["meal"], json!(null));
+    assert_eq!(client.day(today()).await["meal"]["id"], goulash);
 }

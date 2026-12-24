@@ -1,4 +1,5 @@
 import { ApiError, Unreachable } from '../api.js';
+import { toBuy } from '../bunches.js';
 import { calmOf } from '../calm.js';
 import { choices, folded, h, icon, keptRows, notice } from '../dom.js';
 import { addDays, dayMonth, plural, tied, todayHere } from '../format.js';
@@ -7,6 +8,7 @@ import {
   putAwayOf, sorted, stillOf, tickOf,
 } from '../lines.js';
 import { sliding } from '../refresh.js';
+import { share as sendText } from '../share.js';
 import { shop } from '../shop.js';
 import { statusText } from '../status.js';
 import { addingForm } from './adding.js';
@@ -58,7 +60,7 @@ export async function shopping(_, asked) {
     h('label', { class: 'check' },
       h('input', { type: 'checkbox', checked: line.bought, 'data-focus': line.id, onchange: (event) => toggle(line, event) }),
       h('span', { class: 'thing' }, tied(line.name)),
-      h('span', { class: 'quantity' }, line.quantity ?? '')),
+      h('span', { class: 'quantity' }, toBuy(line) ?? '')),
     extra);
   const row = (line) => boxRow(line, [
     // What somebody wrote to it has to be bought in any case.
@@ -267,17 +269,9 @@ export async function shopping(_, asked) {
   };
 
   const send = async () => {
-    const text = asText(shown);
-    try {
-      if (navigator.share) await navigator.share({ text });
-      else {
-        await navigator.clipboard.writeText(text);
-        notice('Seznam je zkopírovaný, stačí ho vložit do zprávy.');
-      }
-    } catch (error) {
-      // Closed without sending is all right.
-      if (error.name !== 'AbortError') notice('Seznam se nepodařilo poslat.');
-    }
+    await sendText(asText(shown), {
+      copied: 'Seznam je zkopírovaný, stačí ho vložit do zprávy.', failed: 'Seznam se nepodařilo poslat.',
+    });
   };
 
   // ── drawing ─────────────────────────────────────────────────────────────

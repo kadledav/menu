@@ -5,20 +5,22 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 
 use crate::error::AppError;
-use crate::planner::find;
-use crate::store::{Meal, PlanDay, Store, Taste};
+use crate::store::{PlanDay, Store, Taste};
+use crate::uncooked::{self, Evening};
 
-/// The dinner of yesterday, when nobody said yet how they like it. Nobody has to
-/// answer: tomorrow it is not asked about any more.
-pub fn to_ask(store: &Store, plan: &[PlanDay], today: Date) -> Result<Option<Meal>, AppError> {
+/// The dinner of yesterday, when nobody said yet how they like it nor that it was not
+/// cooked. Nobody has to answer: tomorrow it is not asked about any more.
+pub fn to_ask(store: &Store, plan: &[PlanDay], today: Date) -> Result<Option<Evening>, AppError> {
     let yesterday = today.saturating_sub(1.day());
-    let Some(id) = find(plan, yesterday).and_then(|day| day.meal_id) else {
+    let Some(evening) = uncooked::evening(store, plan, yesterday, today)? else {
         return Ok(None);
     };
-    if !store.offers_meal(id)? {
-        return Ok(None);
-    }
-    Ok(Some(store.meal(id)?).filter(|meal| meal.taste.is_none()))
+    // Of a dish that is eaten once more somebody hears after that.
+    let is_asked = !evening.is_uncooked
+        && evening.again.is_none()
+        && store.offers_meal(evening.meal_id)?
+        && store.meal(evening.meal_id)?.taste.is_none();
+    Ok(is_asked.then_some(evening))
 }
 
 /// Answers what was said before, for taking it back. To be run atomically.

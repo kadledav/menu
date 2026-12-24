@@ -97,6 +97,8 @@ pub fn answer(
             Answer::Gone => store.remove_from_pantry(item.id, item.revision)?,
         }
     }
+    // Whatever was taken out for a dinner that was called off, this is later.
+    store.forget_all_taken_out(key)?;
     store.answer_left_food(key)
 }
 

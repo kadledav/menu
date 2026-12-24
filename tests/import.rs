@@ -155,13 +155,26 @@ async fn imports_once_and_updates_only_when_asked() {
     assert!(second[0].photo.is_some());
 
     let (ok, said) = import(&folder.0, &server, &["--update"]).await;
-    assert!(ok && said.contains("přepsáno: 2"), "{said}");
+    assert!(ok && said.contains("beze změny: 1, přepsáno: 1"), "{said}");
     let third = stored(&folder);
     assert_eq!(third.len(), 2);
     assert_eq!(third[1].id, first[1].id);
     assert_eq!(third[1].data.name, "Palačinky s džemem");
     assert_eq!(third[1].data.steps, "Jinak.");
     assert_eq!(third[1].photo, first[1].photo);
+
+    // The same files again: nothing is changed, and it says so.
+    let (ok, said) = import(&folder.0, &server, &["--update"]).await;
+    assert!(ok && said.contains("beze změny: 2"), "{said}");
+    let revisions = |meals: &[menu::store::Meal]| -> Vec<i64> {
+        meals.iter().map(|meal| meal.revision).collect()
+    };
+    assert_eq!(revisions(&stored(&folder)), revisions(&third));
+    // Of two only the one with another photo is written again.
+    folder.write_photo("gulas.jpg", 7000);
+    let (ok, said) = import(&folder.0, &server, &["--update"]).await;
+    assert!(ok && said.contains("beze změny: 1, přepsáno: 1"), "{said}");
+    assert_ne!(stored(&folder)[0].photo, third[0].photo);
 }
 
 #[tokio::test]
@@ -190,7 +203,7 @@ async fn a_name_does_not_stand_for_another_slug() {
                 assert!(said.contains("Jídlo „Segedín“ už v seznamu je."), "{said}");
                 assert_eq!(meals.len(), 1);
             } else {
-                let done = ["přepsáno: 1, přidáno: 1", "přepsáno: 2"][run];
+                let done = ["přepsáno: 1, přidáno: 1", "beze změny: 2"][run];
                 assert!(ok && said.contains(done), "{said}");
                 assert_eq!(gulas.data.name, "Guláš");
                 assert!(meals.iter().any(|meal| {
@@ -405,7 +418,7 @@ async fn tips_and_categories_come_from_their_own_files() {
     let (ok, said) = import(&folder.0, &server, &options).await;
     assert!(ok, "{said}");
     assert!(
-        said.contains("ponecháno, jak je upravené v aplikaci: 1, přepsáno: 3"),
+        said.contains("beze změny: 2, ponecháno, jak je upravené v aplikaci: 1, přepsáno: 1"),
         "{said}"
     );
     let ours = stored(&folder);

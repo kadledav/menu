@@ -2,13 +2,15 @@
 
 import { Conflict, post } from '../api.js';
 import { dotted, h, icon, lookAt, notice, redraw, sheet } from '../dom.js';
-import { addDays, dayMonth, daysAsObject, forWhom, listed, minutes, outOf, plural, shortDay, tied, weekday } from '../format.js';
+import { addDays, dayMonth, daysAsObject, forWhom, fromDay, listed, minutes, outOf, plural, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
 import {
-  agreed, dropWalk, ending, isClash, isDecided, isOfferValid, keepWalk, question, review, whatChanged, withChange,
-  withDay, withOpened, withOurs, withRefused, withTheirs, withoutRefused,
+  agreed, dropWalk, ending, isClash, isDecided, isOfferValid, keepWalk, losesDinner, question, review, whatChanged,
+  withChange, withDay, withOpened, withOurs, withRefused, withTheirs, withoutRefused,
 } from '../walk.js';
+import { changed } from './move.js';
 import { mealSelect, notForKids, offerPlate, refuse, takeBack, undoButton } from './offer.js';
+import { leaveUndo } from './undo.js';
 
 const STATES = { meal: 'vybráno', nobody: 'nevaříme', left: 'beze změny' };
 
@@ -192,21 +194,23 @@ export function walkScreen({ body, today, showSetup }) {
   const row = (now, eaters, day, at) => {
     const isOurs = Boolean(day) && isDecided(day);
     const isUnsettled = Boolean(day) && isClash(day);
+    const isLost = !isOurs && losesDinner(walk, now);
     const { who, meal } = isOurs
       ? { who: day.state === 'nobody' ? 'nobody' : day.who, meal: day.state === 'meal' && day.offer.meal }
-      : now;
+      : { who: now.who, meal: !isLost && now.meal };
     const open = day
       ? () => show(withOpened(walk, at))
       : () => show(withDay(walk, now, eaters));
-    return h('li', { class: isOurs ? null : 'as-it-was', 'data-look': isUnsettled },
+    return h('li', { class: isOurs || isLost ? null : 'as-it-was', 'data-look': isUnsettled },
       h('span', { class: 'day' }, shortDay(now.date), h('small', {}, dayMonth(now.date))),
       meal ? thumb(meal) : h('span', { class: 'thumb none' }),
       h('div', { class: 'dish' },
         h('button', {
           class: 'dish-name', 'data-focus': `day-${now.date}`, disabled: isUnsettled, onclick: step(open),
         }, meal ? tied(meal.name) : who === 'nobody' ? 'Nevaříme' : 'Zatím nic'),
+        isLost && h('small', {}, `odpadne ${tied(now.meal.name)} ${fromDay(now.cooked_on)}`),
         meal && h('small', {}, dotted(
-          isOurs ? meal.tip && 'nové jídlo' : 'už naplánováno', forWhom(who), minutes(meal.minutes)))),
+          isOurs ? meal.tip && 'nové jídlo' : 'už naplánováno', forWhom(who), (isOurs || !now.cooked_on) && minutes(meal.minutes)))),
       isUnsettled ? clash(day) : icon('edit'));
   };
 
@@ -231,9 +235,9 @@ export function walkScreen({ body, today, showSetup }) {
   };
 
   const save = async () => {
-    let doubles = [];
+    let answer = null;
     try {
-      ({ doubles } = await post('/planning/save', { days: agreed(walk) }));
+      answer = await post('/planning/save', { days: agreed(walk) });
     } catch (error) {
       if (!(error instanceof Conflict)) throw error;
       const found = await review(walk);
@@ -245,8 +249,14 @@ export function walkScreen({ body, today, showSetup }) {
       }
     }
     finish();
-    notice(['Týden je uložený.', ...doubles.map(({ name, days }) =>
-      `Dvakrát v něm teď je: ${name} (${listed(days.map(weekday))}).`)].join(' '));
+    const isSaved = 'Týden je uložený.';
+    if (!answer) {
+      notice(isSaved);
+      return;
+    }
+    const says = [isSaved, ...answer.doubles.map(({ name, days }) =>
+      `Dvakrát v něm teď je: ${name} (${listed(days.map(weekday))}).`)].join(' ');
+    leaveUndo(changed(says, answer));
   };
 
   const showChanged = (found) => {

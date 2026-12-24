@@ -90,6 +90,17 @@ impl Shelf {
         (bought_for, taken.unwrap_or_default())
     }
 
+    /// What the dinner of this day takes, in place of all that is kept.
+    pub(super) fn part_for(&self, date: Date) -> Option<Kept> {
+        let after = &self.uses.iter().find(|used| used.date == date)?.left;
+        let before = self.left_on(date);
+        Some(Kept {
+            amounts: less(&before.amounts, &after.amounts),
+            dinners: before.dinners.saturating_sub(after.dinners),
+            ..self.kept
+        })
+    }
+
     /// The day the last of it is eaten, when that is planned.
     pub(super) fn last_use(&self) -> Option<Date> {
         if supply_of(&self.kept).is_used_up() {
@@ -184,9 +195,4 @@ pub(super) fn of_bought(left: &Supply, until: Date) -> Option<Kept> {
         dinners,
         until,
     })
-}
-
-/// The part of one that the other has, too.
-pub(super) fn common(one: &Amounts, other: &Amounts) -> Amounts {
-    less(one, &less(one, other))
 }

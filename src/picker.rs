@@ -35,6 +35,12 @@ const MOST_MISSED: f64 = 5.0;
 /// What the household wants often. It rests after a dinner as any other meal, and
 /// only then it comes sooner than the others.
 const LIKED: f64 = 5.0;
+/// For a meal that waits for its season, such as asparagus. It does not matter then how long
+/// it was missed: that is what the season is for.
+const OUT_OF_SEASON: f64 = 0.02;
+/// For one that the household wants often, or that needs what is to be used up. What they
+/// said goes before the season.
+const OUT_OF_SEASON_BUT_WANTED: f64 = 0.5;
 /// On a working day. Now and then somebody has the time.
 const TOO_LONG: f64 = 0.1;
 /// For a meal that needs what is to be used up, when nobody asked for one.
@@ -44,6 +50,9 @@ const LEAST_AT_HOME: f64 = 1.0 / 3.0;
 /// With less than this left of its chance a meal waits for its turn, however much of
 /// it is at home: it was eaten or refused lately, or it is like the dinner of yesterday.
 const WAITS_BELOW: f64 = 0.4;
+/// Next to others the best one from what is at home gives way to one that is unlike them
+/// and has only so much less of its foods at home.
+const FOR_A_CHANGE: f64 = 0.25;
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -70,6 +79,10 @@ pub struct Candidate {
     pub liked: bool,
     /// It takes too long for the evening.
     pub too_long: bool,
+    /// What it is made of is not in the shops that month, and not at home either.
+    pub out_of_season: bool,
+    /// How many times more likely it is because of the time of the year: see `weather`.
+    pub lean: f64,
     /// Of its foods how many are at home, from 0 to 1, without the basics. `None` when
     /// nobody knows what it needs, or when nobody asked.
     pub at_home: Option<f64>,
@@ -102,11 +115,89 @@ pub struct Wish {
     pub exclude: HashSet<i64>,
 }
 
+/// What two meals have in common; the more, the less of a choice they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Alike {
+    /// As far as anybody knows.
+    Nothing,
+    Base,
+    Protein,
+    Group,
+}
+
 /// Picks a meal, or `None` when no meal fits. `random` returns 0.0..1.0.
-pub fn pick(candidates: &[Candidate], wish: &Wish, mut random: impl FnMut() -> f64) -> Option<i64> {
-    let suitable = candidates.iter().filter(|c| suits(c, wish)).count();
-    let rest_days = rest_days(suitable);
-    let fitting = || candidates.iter().filter(|c| fits(c, wish));
+pub fn pick(candidates: &[Candidate], wish: &Wish, random: impl FnMut() -> f64) -> Option<i64> {
+    pick_of(candidates, wish, |_| true, random)
+}
+
+/// Picks a meal to be offered next to others: one as unlike them as possible. The wish goes
+/// before that, and so does what was not eaten or refused lately. `alike` says how much a
+/// meal is like the most similar of the others.
+pub fn pick_apart(
+    candidates: &[Candidate],
+    wish: &Wish,
+    alike: impl Fn(i64) -> Alike,
+    random: impl FnMut() -> f64,
+) -> Option<i64> {
+    let rest_days = rest_days_of(candidates, wish);
+    let in_turn: Vec<&Candidate> = candidates
+        .iter()
+        .filter(|c| fits(c, wish) && is_fresh(c) && turn(c, wish, rest_days) >= WAITS_BELOW)
+        .collect();
+    let uses_up = wish.use_up && in_turn.iter().any(|c| c.uses_up > 0);
+    let most_at_home = in_turn.iter().filter_map(|c| c.at_home).fold(0.0, f64::max);
+    let enough = (most_at_home - FOR_A_CHANGE).max(LEAST_AT_HOME);
+    let is_wanted = |c: &Candidate| {
+        (!uses_up || c.uses_up > 0)
+            && (wish.from_home == FromHome::Anything || c.at_home.is_some_and(|at| at >= enough))
+    };
+    let good: HashSet<i64> = in_turn
+        .into_iter()
+        .filter(|c| is_wanted(c))
+        .map(|c| c.meal_id)
+        .collect();
+    match good.iter().map(|id| alike(*id)).min() {
+        Some(least) => pick_of(
+            candidates,
+            wish,
+            |c| good.contains(&c.meal_id) && alike(c.meal_id) == least,
+            random,
+        ),
+        None => pick(candidates, wish, random),
+    }
+}
+
+/// How soon a meal may come again. What is first goes before the others.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Turn {
+    Now,
+    /// It was eaten or refused lately, or it is like the dinners around.
+    Later,
+    /// It is in the plan a few days before or after.
+    Repeat,
+}
+
+/// Every meal that fits the wish.
+pub fn turns(candidates: &[Candidate], wish: &Wish) -> Vec<(i64, Turn)> {
+    let rest_days = rest_days_of(candidates, wish);
+    let turn_of = |c: &Candidate| match is_fresh(c) {
+        false => Turn::Repeat,
+        true if turn(c, wish, rest_days) < WAITS_BELOW => Turn::Later,
+        true => Turn::Now,
+    };
+    let fitting = candidates.iter().filter(|c| fits(c, wish));
+    fitting.map(|c| (c.meal_id, turn_of(c))).collect()
+}
+
+/// Picks one of the meals that are `allowed`.
+fn pick_of(
+    candidates: &[Candidate],
+    wish: &Wish,
+    allowed: impl Fn(&Candidate) -> bool,
+    mut random: impl FnMut() -> f64,
+) -> Option<i64> {
+    let rest_days = rest_days_of(candidates, wish);
+    let fitting = || candidates.iter().filter(|c| fits(c, wish) && allowed(c));
     let mut pool: Vec<&Candidate> = fitting().filter(|c| is_fresh(c)).collect();
     if pool.is_empty() {
         pool = fitting().collect();
@@ -137,10 +228,8 @@ pub fn pick(candidates: &[Candidate], wish: &Wish, mut random: impl FnMut() -> f
 fn best_at_home<'a>(pool: &[&'a Candidate], wish: &Wish, rest_days: f64) -> Vec<&'a Candidate> {
     let rank = |candidate: &Candidate| {
         let share = candidate.at_home.filter(|share| *share >= LEAST_AT_HOME)?;
-        let chance = rest(candidate, wish, rest_days)
-            * variety(candidate)
-            * refusal(candidate, rest_days)
-            * if candidate.too_long { TOO_LONG } else { 1.0 };
+        let long = if candidate.too_long { TOO_LONG } else { 1.0 };
+        let chance = turn(candidate, wish, rest_days) * long;
         Some((chance >= WAITS_BELOW, share))
     };
     let ranked = pool.iter().filter_map(|c| Some((rank(c)?, *c)));
@@ -206,6 +295,32 @@ fn rest_days(suitable: usize) -> f64 {
         .clamp(f64::from(REPEAT_GAP_DAYS), f64::from(LONGEST_REST_DAYS))
 }
 
+fn rest_days_of(candidates: &[Candidate], wish: &Wish) -> f64 {
+    rest_days(candidates.iter().filter(|c| suits(c, wish)).count())
+}
+
+/// What is left of the chance of a meal because of the dinners around, of what was refused
+/// and of the season.
+fn turn(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
+    rest(candidate, wish, rest_days)
+        * variety(candidate)
+        * refusal(candidate, rest_days)
+        * season(candidate)
+}
+
+fn season(candidate: &Candidate) -> f64 {
+    match candidate.out_of_season {
+        true if is_wanted(candidate) => OUT_OF_SEASON_BUT_WANTED,
+        true => OUT_OF_SEASON,
+        false => 1.0,
+    }
+}
+
+/// Did the household say something for it?
+fn is_wanted(candidate: &Candidate) -> bool {
+    candidate.liked || candidate.uses_up > 0
+}
+
 /// What is left of the chance of a meal that is near in the plan.
 fn rest(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
     // Whoever cooks from what is at home puts up with an earlier repeat.
@@ -256,7 +371,10 @@ fn weight(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
         foods => (foods * foods) as f64,
     };
     let missed_days = (candidate.missed_days - LONGEST_REST_DAYS).max(0);
-    let missed = (1.0 + f64::from(missed_days) / MISSED_DAYS).min(MOST_MISSED);
+    let missed = match candidate.out_of_season && !is_wanted(candidate) {
+        true => 1.0,
+        false => (1.0 + f64::from(missed_days) / MISSED_DAYS).min(MOST_MISSED),
+    };
     let liked = if candidate.liked && rest >= 1.0 {
         LIKED
     } else {
@@ -277,6 +395,8 @@ fn weight(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
     rest * variety(candidate)
         * protein
         * refusal(candidate, rest_days)
+        * season(candidate)
+        * candidate.lean
         * missed
         * liked
         * long
@@ -302,6 +422,8 @@ mod tests {
             refused: 0.0,
             liked: false,
             too_long: false,
+            out_of_season: false,
+            lean: 1.0,
             at_home: None,
             uses_up: 0,
         }
@@ -360,6 +482,26 @@ mod tests {
             wish.exclude.insert(meal);
         }
         order
+    }
+
+    #[test]
+    fn for_a_change_a_little_less_may_be_at_home() {
+        let with = |meal_id, share| Candidate {
+            at_home: Some(share),
+            ..meal(meal_id)
+        };
+        let wish = Wish {
+            from_home: FromHome::Only,
+            ..Wish::default()
+        };
+        // The one with everything at home is like the dinner that is offered already.
+        let alike = |id| match id {
+            1 => Alike::Group,
+            _ => Alike::Nothing,
+        };
+        let next = |other| pick_apart(&[with(1, 1.0), with(2, other)], &wish, alike, || 0.0);
+        assert_eq!(next(0.76), Some(2));
+        assert_eq!(next(0.74), Some(1));
     }
 
     #[test]
@@ -579,6 +721,43 @@ mod tests {
         };
         assert!((80..100).contains(&long_wins(&[short])));
         assert_eq!(long_wins(&[meal(2)]), 1000);
+    }
+
+    #[test]
+    fn out_of_season_only_what_the_household_said_helps() {
+        let out = Candidate {
+            out_of_season: true,
+            ..meal(1)
+        };
+        assert_eq!(wins(&[out.clone(), meal(2)]), 20);
+        let missed = Candidate {
+            missed_days: 5000,
+            ..out.clone()
+        };
+        assert_eq!(wins(&[missed, meal(2)]), 20);
+        assert_eq!(wins(std::slice::from_ref(&out)), 1000);
+        // It still comes more often than a meal nobody said anything about.
+        let liked = Candidate {
+            liked: true,
+            ..out.clone()
+        };
+        assert_eq!(wins(&[liked.clone(), meal(2)]), 715);
+        let using = Candidate { uses_up: 1, ..out };
+        assert_eq!(wins(&[using, meal(2)]), 800);
+        // And it is one to be offered among others.
+        let turn = turns(&[liked, meal(2)], &Wish::default())[0].1;
+        assert_eq!(turn, Turn::Now);
+    }
+
+    #[test]
+    fn the_time_of_the_year_changes_the_chance_a_little() {
+        let leaning = |lean| Candidate { lean, ..meal(1) };
+        assert_eq!(wins(&[leaning(1.5), meal(2)]), 600);
+        assert_eq!(wins(&[leaning(1.0 / 1.5), meal(2)]), 400);
+        // Nobody waits for the summer when there is nothing else.
+        assert_eq!(wins(&[leaning(0.1)]), 1000);
+        let turn = turns(&[leaning(0.1)], &Wish::default())[0].1;
+        assert_eq!(turn, Turn::Now);
     }
 
     #[test]

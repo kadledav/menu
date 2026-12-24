@@ -334,15 +334,23 @@ class Server:
         return added["id"]
 
     def change(self, known, data):
-        """Overwrites a stored meal, unless it was changed since it was read."""
+        """Overwrites a stored meal, unless it was changed since it was read. Says
+        whether its recipe was another one."""
         body = data | {"revision": known["revision"], "imported": True}
-        self.call("PUT", f"/meals/{known['id']}", body)
+        changed = self.call("PUT", f"/meals/{known['id']}", body)
+        if not isinstance(changed, dict) or "revision" not in changed:
+            raise self.stranger()
+        return changed["revision"] != known["revision"]
 
     def put_photo(self, meal_id, meal, shown=None):
-        """Replaces the photo of version `shown`; fails if it is not there now."""
+        """Replaces the photo of version `shown`; fails if it is not there now. Says
+        whether it was another one."""
         thumb, photo = meal.upload()
         path = f"/meals/{meal_id}/photo?shown={shown or 'none'}&thumb={len(thumb)}"
-        self.call("PUT", path, thumb + photo)
+        stored = self.call("PUT", path, thumb + photo)
+        if not isinstance(stored, dict) or "photo" not in stored:
+            raise self.stranger()
+        return stored["photo"] != shown
 
 
 def send(server, meal, known, update):
@@ -363,13 +371,16 @@ def send(server, meal, known, update):
         return "přidáno"
     if update and not known["edited"]:
         # A word that is not in the file any more goes away; the app takes "" for it.
-        server.change(known, meal.data | {field: word or "" for field, word in meal.categories.items()})
+        words = {field: word or "" for field, word in meal.categories.items()}
+        is_new = server.change(known, meal.data | words)
+        is_new |= any(word != (known[field] or "") for field, word in words.items())
+        is_new |= known["slug"] is None and meal.slug is not None
         if meal.pictures:
             try:
-                server.put_photo(known["id"], meal, known["photo"])
+                is_new |= server.put_photo(known["id"], meal, known["photo"])
             except Refused as problem:
                 raise Refused(f"přepsáno, ale bez fotky: {problem}") from None
-        return "přepsáno"
+        return "přepsáno" if is_new else "beze změny"
     given = []
     # An empty word was taken away in the app, so it is known as well.
     if any(meal.categories.values()) and all(known[field] is None for field in CATEGORIES):

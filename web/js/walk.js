@@ -106,6 +106,13 @@ function isSame(day, now) {
   return now.who === day.who && now.meal?.id === day.offer.meal.id;
 }
 
+/**
+ * Will the dinner `now` in the plan go away with the walk? It is the other evening of a
+ * dish whose own evening gets something else.
+ */
+export const losesDinner = (walk, now) => Boolean(now.meal && now.cooked_on) && walk.days.some((day) =>
+  day.date === now.cooked_on && isDecided(day) && (day.state === 'nobody' || day.offer.meal.id !== now.meal.id));
+
 /** Did somebody else decide about this day in another way? */
 export const isClash = (day) => Boolean(day.theirs) && isDecided(day) && !isSame(day, day.theirs);
 

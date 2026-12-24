@@ -124,6 +124,7 @@ const THINGS: &[(Department, &[&str])] = &[
             "krém",
             "leštidlo",
             "mýdlo",
+            "špejle",
             "myčka",
             "nádobí",
             "osvěžovač",
@@ -271,7 +272,32 @@ const THINGS: &[(Department, &[&str])] = &[
     (
         Spices,
         &[
+            "česnekový prášek",
+            "chilli prášek",
+            "cibulový prášek",
+            "dochucovadlo",
+            "fenyklové semínko",
+            "hořčičné semínko",
+            "jalovec",
+            "kari prášek",
             "koření",
+            "koření pěti vůní",
+            "koriandrové semínko",
+            "kuličky jalovce",
+            "kuličky pepře",
+            "maggi",
+            "masala",
+            "muškátový květ",
+            "pískavice",
+            "ras el hanout",
+            "semínka koriandru",
+            "sušená petrželka",
+            "sušené bylinky",
+            "sušené chilli",
+            "sušené papričky",
+            "sušený estragon",
+            "sušený libeček",
+            "sušený zázvor",
             "bobkový list",
             "černý kmín",
             "chilli vločky",
@@ -303,6 +329,7 @@ const THINGS: &[(Department, &[&str])] = &[
             "sušená máta",
             "sušená pažitka",
             "sušená šalvěj",
+            "mletá šalvěj",
         ],
     ),
     (
@@ -311,7 +338,10 @@ const THINGS: &[(Department, &[&str])] = &[
             "edamame",
             "hranolky",
             "krokety",
+            "meruňkový knedlík",
             "rybí prsty",
+            "špenátový protlak",
+            "švestkový knedlík",
             "těsto na gyoza",
             "plněné taštičky",
             "americké brambory",
@@ -325,39 +355,57 @@ const THINGS: &[(Department, &[&str])] = &[
     (
         Pantry,
         &[
+            "balzamikový krém",
+            "bambusové výhonky",
             "bonbon",
             "bujon",
             "čaj",
             "čipsy",
             "chipsy",
             "čokoláda",
+            "datlový sirup",
             "džem",
             "kakao",
             "káva",
+            "kokosová smetana",
+            "kokosový krém",
             "kompot",
+            "kompotovaný",
             "konzerva",
+            "konzervovaný",
             "křupky",
+            "kvašený",
+            "limetková šťáva",
             "lupínky",
             "majonéza",
             "marmeláda",
             "müsli",
             "nakládaný",
             "nudle",
+            "olej ve spreji",
             "omáčka",
             "papriková pasta",
+            "pasírovaný",
             "pasta",
             "pesto",
             "piškot",
+            "plechovka ananasu",
+            "plechovka rajčat",
             "polévka",
             "protlak",
             "puding",
             "pyré",
+            "rýžové víno",
+            "sekaná rajčata",
+            "sekané ořechy",
             "semínko",
             "sterilovaný",
             "strouhaný kokos",
             "strouhaný perník",
             "sušenka",
             "sušený",
+            "ve vlastní šťávě",
+            "zálivka",
             "škrob",
             "těstoviny",
             "vločky",
@@ -365,7 +413,6 @@ const THINGS: &[(Department, &[&str])] = &[
             "zavařenina",
             "želatina",
             "arašídové máslo",
-            "balsamikový krém",
             "citronová šťáva",
             "drcená rajčata",
             "kokosové mléko",
@@ -491,15 +538,29 @@ const THINGS: &[(Department, &[&str])] = &[
     (
         Deli,
         &[
+            "bacon",
+            "bresaola",
+            "pečené kuře",
+            "grilované kuře",
+            "čabajka",
+            "jamón",
+            "kabanos",
             "klobása",
             "chorizo",
+            "mortadella",
+            "nakládaný hermelín",
             "paštika",
+            "roastbeef",
+            "škvarky",
             "párek",
             "pomazánka",
             "prosciutto",
             "salám",
+            "salsiccia",
+            "serrano",
             "slanina",
             "šunka",
+            "sušená šunka",
             "špek",
             "tlačenka",
             "uzený",
@@ -538,12 +599,16 @@ const THINGS: &[(Department, &[&str])] = &[
     (
         Dairy,
         &[
+            "brynza",
+            "sádlo",
             "sýr",
             "čerstvý sýr",
+            "uzené tofu",
             "uzený sýr",
             "jogurt",
             "kefír",
             "tvaroh",
+            "vejce",
             "smetana",
             "tofu",
             "listové těsto",
@@ -556,7 +621,6 @@ const THINGS: &[(Department, &[&str])] = &[
             "proteinový pudink",
             "apetito",
             "šlehačka ve spreji",
-            "bryndza",
             "camembert",
             "cheddar",
             "ementál",
@@ -595,22 +659,34 @@ const THINGS: &[(Department, &[&str])] = &[
     (
         Drinks,
         &[
+            "amaretto",
+            "bourbon",
+            "brandy",
+            "calvados",
+            "citronáda",
             "cola",
             "džus",
+            "kávový likér",
             "kofola",
+            "ležák",
             "limonáda",
             "malinovka",
+            "marsala",
             "minerálka",
             "minerální",
             "mošt",
             "nápoj",
             "pivo",
+            "portské",
             "prosecco",
             "rum",
             "sekt",
+            "sherry",
             "sirup",
             "šťáva",
+            "tequila",
             "tonik",
+            "vermut",
             "víno",
             "vodka",
             "voda",
@@ -657,6 +733,7 @@ const THINGS: &[(Department, &[&str])] = &[
         Bakery,
         &[
             "bageta",
+            "brioška",
             "buchta",
             "bulka",
             "focaccia",
@@ -665,6 +742,12 @@ const THINGS: &[(Department, &[&str])] = &[
             "chlebíček",
             "knedlík",
             "koláč",
+            "krutony",
+            "naan",
+            "panko",
+            "piadina",
+            "tramezzini",
+            "wrap",
             "kobliha",
             "loupák",
             "muffin",
@@ -713,8 +796,30 @@ const THINGS: &[(Department, &[&str])] = &[
     (
         Meat,
         &[
+            "bažant",
             "biftek",
+            "daňčí",
+            "dršťky",
+            "halibut",
+            "humr",
+            "kančí",
+            "květová špička",
+            "ledvinky",
+            "mořské plody",
+            "mušle",
             "ossobuco",
+            "pangasius",
+            "platýs",
+            "rib eye",
+            "rumpsteak",
+            "sépie",
+            "srnčí",
+            "štika",
+            "sumec",
+            "tatarák",
+            "tilápie",
+            "zajíc",
+            "zvěřina",
             "bůček",
             "candát",
             "filé",
@@ -780,19 +885,62 @@ const THINGS: &[(Department, &[&str])] = &[
             "angrešt",
             "artyčok",
             "avokádo",
+            "baklažán",
             "banán",
             "batát",
             "bazalka",
+            "bedly",
+            "blumy",
+            "bok choy",
             "borůvka",
             "brambora",
             "brokolice",
             "broskev",
+            "brukev",
             "bylinky",
             "celer",
+            "celerová nať",
+            "černý kořen",
             "cibule",
             "cibulka",
             "citron",
+            "citronová kůra",
+            "citronová tráva",
             "cuketa",
+            "cukrový hrášek",
+            "daikon",
+            "enoki",
+            "grapefruit",
+            "hokkaidó",
+            "hrachové lusky",
+            "hřiby",
+            "jalapeño",
+            "kadeřávek",
+            "kapustička",
+            "karotka",
+            "kokosový ořech",
+            "kopřivy",
+            "kukuřice v klasu",
+            "libeček",
+            "liči",
+            "limeta",
+            "mladý špenát",
+            "mučenka",
+            "mungo klíčky",
+            "naklíčené mungo",
+            "papája",
+            "petrželová nať",
+            "pomerančová kůra",
+            "portobello",
+            "radicchio",
+            "rebarbora",
+            "romanesco",
+            "shiitake",
+            "špenátové listy",
+            "šťáva z citronu",
+            "šťáva z limetky",
+            "štěrbák",
+            "výhonky",
             "čekanka",
             "česnek",
             "dýně",
@@ -878,6 +1026,8 @@ const THINGS: &[(Department, &[&str])] = &[
             "petrželka",
             "rajčátko",
             "salátovka",
+            // Leaves for saltimbocca; the dried one says so.
+            "šalvěj",
             "topinambury",
             "pytel brambor",
         ],
@@ -897,30 +1047,50 @@ const THINGS: &[(Department, &[&str])] = &[
         Dairy,
         &[
             "acidofilní",
+            "balkán",
+            "bílek",
             "brie",
             "burrata",
             "čedar",
+            "cream cheese",
+            "crème fraîche",
             "droždí",
             "eidam",
             "feta",
+            "ghee",
+            "ghí",
+            "gorgonzola",
             "gouda",
+            "grana padano",
             "gruyère",
             "halloumi",
+            "hera",
             "hermelín",
             "lučina",
             "margarín",
             "mascarpone",
             "máslo",
             "mléko",
+            "mozzarela",
             "mozzarella",
             "niva",
+            "paneer",
             "parmazán",
+            "parmigiano",
+            "pecorino",
+            "philadelphia",
             "podmáslí",
+            "provolone",
+            "raclette",
             "ricotta",
-            "sádlo",
+            "romadúr",
+            "roquefort",
             "šlehačka",
-            "vejce",
+            "syreček",
+            "syrovátka",
+            "tempeh",
             "žervé",
+            "žloutek",
             "activia",
             "actimel",
             "cottage",
@@ -941,14 +1111,15 @@ const THINGS: &[(Department, &[&str])] = &[
         &[
             "anýz",
             "badyán",
-            "garam masala",
             "hřebíček",
             "chilli",
             "kardamom",
             "kari",
             "kmín",
+            "kumín",
             "kurkuma",
             "majoránka",
+            "muškát",
             "oregano",
             "pepř",
             "rozmarýn",
@@ -957,7 +1128,6 @@ const THINGS: &[(Department, &[&str])] = &[
             "sůl",
             "sumak",
             "šafrán",
-            "šalvěj",
             "tymián",
             "vanilka",
             "vegeta",
@@ -967,11 +1137,55 @@ const THINGS: &[(Department, &[&str])] = &[
     (
         Pantry,
         &[
+            "agar",
+            "amarant",
             "ančovičky",
             "arašídy",
+            "arborio",
+            "basmati",
+            "brusinky",
+            "bucatini",
             "bulgur",
+            "buráky",
+            "cannelloni",
+            "citronka",
             "cizrna",
+            "conchiglie",
             "cukr",
+            "farfalle",
+            "fettuccine",
+            "flíčky",
+            "fusilli",
+            "harissa",
+            "hoisin",
+            "jíška",
+            "kimchi",
+            "kyselina citronová",
+            "maizena",
+            "makarony",
+            "melasa",
+            "noky",
+            "orecchiette",
+            "orzo",
+            "pelati",
+            "piniová jádra",
+            "polpa",
+            "ramen",
+            "ravioli",
+            "robi",
+            "sambal",
+            "spaghetti",
+            "sugo",
+            "tabasco",
+            "tagliatelle",
+            "tagliolini",
+            "tapioka",
+            "tarhoňa",
+            "teriyaki",
+            "tortiglioni",
+            "udon",
+            "vřetena",
+            "wakame",
             "čatní",
             "čočka",
             "dashi",
@@ -1054,22 +1268,28 @@ const FRESH: &[(Department, &[&str])] = &[
     (
         Produce,
         &[
+            "brusinky",
             "chilli",
+            "datle",
+            "fazolky",
+            "feferonky",
             "hrášek",
+            "kukuřice",
+            "kurkuma",
             "majoránka",
             "oregano",
             "rozmarýn",
-            "šalvěj",
             "špenát",
             "tymián",
         ],
     ),
-    (Meat, &["krevety"]),
+    (Meat, &["krevety", "tuňák"]),
 ];
 
-/// "Sáček jablek" is where apples are. Without diacritics.
+/// "Sáček jablek" is where apples are, and "palička česneku" is no drumstick. Without
+/// diacritics.
 const PACKED: &[&str] = &[
-    "pytel", "pytle", "pytlik", "pytliky", "sacek", "sacky", "sitka", "sitky",
+    "palicka", "palicky", "pytel", "pytle", "pytlik", "pytliky", "sacek", "sacky", "sitka", "sitky",
 ];
 
 /// What lasts for weeks though it is among what does not.
@@ -1090,8 +1310,15 @@ const LASTING: &[&str] = &[
     "řepa",
     "sýr",
     "eidam",
+    "ghee",
+    "ghí",
     "gouda",
+    "grana padano",
+    "hera",
     "parmazán",
+    "parmigiano",
+    "pecorino",
+    "sádlo",
     "vejce",
     "zázvor",
     "zelí",
@@ -1153,6 +1380,15 @@ impl Department {
         placed.unwrap_or_else(|| Self::of(name))
     }
 
+    /// The same for food in tins and jars, where fruit and vegetables are not among the
+    /// fresh ones.
+    pub fn placed_in_tins(placements: &HashMap<String, String>, key: &str, name: &str) -> Self {
+        match Self::placed(placements, key, name) {
+            Produce if !placements.contains_key(key) => Pantry,
+            department => department,
+        }
+    }
+
     /// Does food from there last for weeks in a cupboard?
     pub const fn keeps(self) -> bool {
         matches!(self, Pantry | Spices | Drinks)
@@ -1166,6 +1402,27 @@ impl Department {
         let mut parts = name.split(" a ");
         is_placed(key, name)
             || (!placements.contains_key(key) && parts.any(|part| is_placed(&key_of(part), part)))
+    }
+
+    /// Is it meat or fish that has to thaw before it is cooked, once it is in the freezer?
+    /// What is bought to be fried frozen does not.
+    pub fn has_to_thaw(placements: &HashMap<String, String>, key: &str, name: &str) -> bool {
+        const FRIED_FROZEN: [&str; 4] = ["prst", "nuget", "obalen", "obalovan"];
+        let folded = fold(name);
+        let is_fried = |word: &str| FRIED_FROZEN.iter().any(|start| word.starts_with(start));
+        !folded.split(' ').any(is_fried)
+            && (Self::is_meat(placements, key, name) || Self::is_bought_frozen(name))
+    }
+
+    /// Is it meat or fish that is bought frozen, by its name?
+    pub fn is_bought_frozen(name: &str) -> bool {
+        let is_frozen = |word: &str| {
+            let word = fold(word);
+            word.starts_with("mrazen") || word.starts_with("zmrazen")
+        };
+        let words = name.split(' ');
+        let (frozen, plain): (Vec<&str>, Vec<&str>) = words.partition(|word| is_frozen(word));
+        !frozen.is_empty() && Self::of(&plain.join(" ")) == Meat
     }
 
     /// Does a food from there have to be eaten in a few days? Fresh cheese does,
@@ -1260,6 +1517,13 @@ mod tests {
                     "ledový salát",
                     "hroznové víno",
                     "zázvor",
+                    "palička česneku",
+                    "paličky česneku",
+                    "šalvěj",
+                    "lístky šalvěje",
+                    "čerstvá šalvěj",
+                    "naklíčené mungo",
+                    "růžičková kapusta",
                 ][..],
             ),
             (
@@ -1286,6 +1550,11 @@ mod tests {
                     "treska filé",
                     "vepřová krkovice",
                     "uzený losos",
+                    "paličky",
+                    "kuřecí paličky na česneku",
+                    "paličky na medu",
+                    "kuře",
+                    "pečené kuřecí stehno",
                 ],
             ),
             (
@@ -1297,6 +1566,8 @@ mod tests {
                     "uzené maso",
                     "párky",
                     "vlašský salát",
+                    "pečené kuře",
+                    "pečeného kuřete",
                 ],
             ),
             (
@@ -1459,6 +1730,71 @@ mod tests {
     }
 
     #[test]
+    fn recipes_have_more_than_the_usual_foods() {
+        for (department, names) in [
+            (
+                Produce,
+                "mungo klíčky, klíčky fazolí mungo, sójové klíčky, hokkaidó, dýně hokaido, \
+                 celerová nať, petrželová nať, daikon, kadeřávek, čerstvé shiitake, hřiby, \
+                 čerstvé hřiby, kukuřičné klasy, kukuřice v klasu, čerstvá kukuřice, \
+                 cukrový hrášek, čerstvé fazolky, čerstvá kurkuma, čerstvé brusinky, limeta, \
+                 citronová kůra, šťáva z citronu, jalapeño, rebarbora, baklažán, ananas, \
+                 čerstvá feferonka, čerstvé chilli, čili paprička",
+            ),
+            (
+                Bakery,
+                "krutony, wrapy, naan, brioška, panko, panko strouhanka, piadina, tramezzini",
+            ),
+            (
+                Meat,
+                "rumpsteak, srnčí kýta, zvěřina, pangasius, štika, mušle, mořské plody, \
+                 čerstvý tuňák, tatarák, slepice, husí stehna, bažant, daňčí hřbet, dršťky, \
+                 halibut, humr, kančí na šípkové, květová špička, ledvinky, platýs, rib eye, \
+                 sépie, sumec, tilápie, zajíc",
+            ),
+            (
+                Deli,
+                "sušená šunka, nakládaný hermelín, mortadella, bacon, jamón serrano, bresaola, \
+                 čabajka, kabanos, roastbeef, salsiccia, škvarky, grilované kuře",
+            ),
+            (
+                Dairy,
+                "brynza, brynzu, bryndza, pecorino, pecorino romano, parmigiano reggiano, \
+                 grana padano, gorgonzola, balkánský sýr, ghí, žloutky, vaječné žloutky, bílek, \
+                 slepičí vejce, vepřové sádlo, husí sádlo, uzené tofu, mozzarela, paneer, \
+                 philadelphia, provolone, raclette, romadúr, roquefort, syrečky, syrovátka, \
+                 tempeh",
+            ),
+            (
+                Pantry,
+                "orecchiette, makarony, makaróny, fusilli, tagliatelle, spaghetti, tarhoňa, \
+                 basmati, balsamikový ocet, balzamikový ocet, balsamikový krém, \
+                 balzamikový krém, kokosová smetana, kokosový krém, ananas v konzervě, \
+                 konzervovaný ananas, ananas ve vlastní šťávě, kousky ananasu ve vlastní šťávě, \
+                 ananasový kompot, plechovka ananasu, konzervovaná rajčata, sekaná rajčata, \
+                 pasírovaná rajčata, kvašené zelí, brusinky, mungo, kukuřice, tuňák, müsli, \
+                 tabasco, limetková šťáva, bambusové výhonky, sušené datle",
+            ),
+            (
+                Spices,
+                "kuličky pepře, čili, čili vločky, chilli prášek, česnekový prášek, kumín, \
+                 sušený zázvor, sušené chilli, sušená petrželka, fenyklové semínko, \
+                 koriandrová semínka, muškátový květ, koření pěti vůní, tandoori masala, \
+                 sušená šalvěj, mletá šalvěj, tymián, rozmarýn",
+            ),
+            (
+                Frozen,
+                "mražený ananas, špenátový protlak, švestkové knedlíky",
+            ),
+            (Drinks, "rum, marsala, portské, kávový likér, ledové kafe"),
+        ] {
+            for name in names.split(", ") {
+                assert_eq!(Department::of(name), department, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn what_spoils_is_not_what_lasts() {
         let spoils = |name: &str| Department::of(name).spoils(name);
         for name in [
@@ -1480,6 +1816,8 @@ mod tests {
             "červená cibule",
             "brambory",
             "strouhaný sýr",
+            "pecorino",
+            "sádlo",
             "vejce",
             "máslo",
             "rýže",

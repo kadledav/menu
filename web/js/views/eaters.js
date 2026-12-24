@@ -1,7 +1,7 @@
 // Who eats one evening and for how many it is cooked.
 
 import { choices, h } from '../dom.js';
-import { WHO, plural } from '../format.js';
+import { WHO, alsoOn, plural } from '../format.js';
 import { portionsField } from './portions.js';
 
 /** "2 dospělí + 2 děti po půl porci" */
@@ -12,16 +12,22 @@ function household(who, { adults, children, child_eats_whole: whole }) {
 }
 
 /** The fields for the `day`; the household and its usual portions come from the start. */
-export function eatersField(day, { settings, portions: usual }) {
+export function eatersField(day, { today, settings, portions: usual }) {
   let { who } = day;
   const cooked = portionsField(usual[who] ?? usual.family, day.portions);
   const why = h('p', { class: 'meta' });
+  /** What the portions mean for a dish that is cooked for two evenings. */
+  const together = () => {
+    if (day.again) return ` Vaří se ${alsoOn(day.again)}, ty porce se přičtou.`;
+    if (!day.cooked_on) return '';
+    return day.cooked_on < today ? ' Už je uvařeno: víc se nevaří ani nekupuje.' : ' Vaří se dřív, ty porce se přičtou.';
+  };
   const update = () => {
     cooked.element.hidden = who === 'nobody';
     why.hidden = who === 'nobody';
     if (who === 'nobody') return;
     const count = usual[who].toLocaleString('cs-CZ');
-    why.textContent = `Obvykle ${count}: ${household(who, settings)}.`;
+    why.textContent = `Obvykle ${count}: ${household(who, settings)}.${together()}`;
   };
   update();
   return {

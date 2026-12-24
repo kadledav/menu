@@ -222,7 +222,10 @@ pub fn still_there(
     let last = dinners.pop();
     dinners.retain(uses_it_up);
     dinners.extend(last);
-    let dinners = u32::try_from(dinners.len()).unwrap_or(u32::MAX);
+    let evenings = dinners
+        .iter()
+        .map(|need| if need.again().is_empty() { 1 } else { 2 });
+    let dinners = evenings.sum();
     said.supply.dinners = said.supply.dinners.max(dinners);
     store.change_home(mark, &food, |store| {
         store.say_in_pantry(&name, &said, known.is_some())

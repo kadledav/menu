@@ -6,6 +6,7 @@ import { stepsOf } from '../steps.js';
 import { cookLink } from './cooking.js';
 import { ingredients } from './ingredients.js';
 import { openPlacing } from './move.js';
+import { undoBar } from './undo.js';
 
 /** Of a planned dinner when `who` and `date` are given. */
 export async function recipe({ today }, id, who, date) {
@@ -21,19 +22,26 @@ export async function recipe({ today }, id, who, date) {
     notice('Přidáno mezi vaše jídla.');
     location.hash = '#/jidla/tipy';
   };
+  const undo = undoBar((putBack) => putBack());
+  undo.element.classList.add('long');
+  const plan = async () => {
+    const done = await openPlacing(meal, today);
+    if (done) undo.show(done.says, done.undo);
+  };
   return h('section', {},
     h('div', { class: meal.photo ? 'plate served' : 'plate' },
       photo(meal),
       h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
       h('p', { class: 'meta' }, dotted(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé'))),
     cookLink(meal, who, date),
-    h('div', { class: 'quiet' }, h('button', { class: 'button', onclick: () => openPlacing(meal, today) }, 'Naplánovat')),
+    h('div', { class: 'quiet' }, h('button', { class: 'button', onclick: plan }, 'Naplánovat')),
     recipeBody(meal),
     !meal.tip && tasteField(meal),
     h('div', { class: 'actions' },
       meal.tip && h('button', { class: 'primary', onclick: adopt }, 'Přidat mezi naše'),
       h('a', { class: 'button', href: `#/jidla/${id}/upravit` }, 'Upravit'),
-      h('button', { class: 'danger', onclick: drop }, 'Odebrat')));
+      h('button', { class: 'danger', onclick: drop }, 'Odebrat')),
+    undo.element);
 }
 
 /** How often they want it, as they say it after a dinner or here. */

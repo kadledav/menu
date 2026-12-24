@@ -14,10 +14,10 @@ function read() {
   }
 }
 
-/** `recipe` is of the dinner planned for `who` on that day. */
-export function keepEvening({ date, who, recipe }) {
+/** `recipe` is of the dinner planned for `who` on that day; `cooked` when that was done before. */
+export function keepEvening({ date, who, recipe, cooked = false }) {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ version: VERSION, date, who, recipe }));
+    localStorage.setItem(KEY, JSON.stringify({ version: VERSION, date, who, recipe, cooked }));
   } catch {
     // Rather none than an old one.
     dropEvening();

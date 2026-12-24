@@ -168,6 +168,8 @@ test('names are offered for what is being typed', () => {
 test('the list as a message', () => {
   const now = page(item('rýže', { quantity: '300 g' }), item('cibule', { department: 'produce' }), item('ocet', { bought: true }));
   assert.equal(asText(sorted(now, linesOf(now, []))), 'Zelenina\n- cibule\n\nTrvanlivé\n- rýže 300 g');
+  const garlic = page(item('česnek', { quantity: '15 stroužků' }));
+  assert.match(asText(sorted(garlic, linesOf(garlic, []))), /- česnek 15 stroužků \(2\u00a0palice\)$/);
 });
 
 const TODAY = '2026-12-24';

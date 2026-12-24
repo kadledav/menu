@@ -18,18 +18,23 @@ use crate::amounts::Amounts;
 use crate::dates::monday_of;
 use crate::department::Department;
 use crate::error::AppError;
+use crate::food::{ANY_SCHEMA, Food, key_today, keys_today};
+use crate::freezer;
 use crate::leftover;
 use crate::own;
 use crate::shopping;
 use crate::stock;
 use crate::store::{PANTRY_NAME_CHARS, Store};
 use crate::text::whole_words;
+use crate::uncooked;
 
 /// No phone is without a connection for longer.
 const REMEMBERED_DAYS: i64 = 90;
 const MAX_ID_BYTES: usize = 64;
 /// Longer than any line of a recipe that makes sense.
 const MAX_KEY_BYTES: usize = 1000;
+/// No dinner has so many kinds of meat.
+const MAX_THAWED: usize = 50;
 
 #[derive(Debug, Deserialize)]
 struct Sent {
@@ -110,6 +115,26 @@ enum Change {
         /// The number of the last change when it asked.
         stamp: i64,
     },
+    /// A dinner of the past was not cooked after all.
+    Uncooked {
+        date: Date,
+        meal_id: i64,
+        /// The evening that gets it instead.
+        #[serde(default)]
+        to: Option<Date>,
+    },
+    /// The same taken back: it was cooked.
+    Cooked {
+        date: Date,
+        meal_id: i64,
+    },
+    /// Food with these keys is out of the freezer for a dinner, or is not after all.
+    Freezer {
+        date: Date,
+        meal_id: i64,
+        keys: Vec<String>,
+        out: bool,
+    },
 }
 
 /// A change that cannot be made, now or later.
@@ -155,8 +180,14 @@ fn read(change: Value) -> Result<Sent, AppError> {
     let mut sent: Sent = serde_json::from_value(change).map_err(|_| unknown())?;
     let is_short = |key: &str| key.len() <= MAX_KEY_BYTES;
     let is_sound = match &mut sent.change {
-        Change::Add { .. } | Change::Edit { .. } | Change::Remove { .. } | Change::Open { .. } => {
-            true
+        Change::Add { .. }
+        | Change::Edit { .. }
+        | Change::Remove { .. }
+        | Change::Open { .. }
+        | Change::Uncooked { .. }
+        | Change::Cooked { .. } => true,
+        Change::Freezer { keys, .. } => {
+            keys.len() <= MAX_THAWED && keys.iter().all(|key| is_short(key))
         }
         Change::Tick { seen, own, .. } => {
             seen.name = whole_words(&seen.name, PANTRY_NAME_CHARS * 2);
@@ -193,29 +224,45 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
         Change::Add { text } => own::add_typed(store, &id, &text, today),
         Change::Edit { ids, text } => own::edit(store, &ids, &text, today),
         Change::Remove { ids } => own::remove(store, &ids, today),
-        Change::Tick { week, seen, own } => {
+        Change::Tick {
+            week,
+            mut seen,
+            own,
+        } => {
+            seen.key = key_today(&seen.key, &seen.name, ANY_SCHEMA);
             own::tick(store, &seen.key, &seen.name, &own, &id, seen.had)?;
             shopping::tick(store, monday_of(week), today, &seen, &id)?;
             // Its dinner may have been called off before the phone could tell.
             leftover::note(store, today)
         }
         Change::Always { key, name, own } => {
+            let key = key_today(&key, &name, ANY_SCHEMA);
             own::tick(store, &key, &name, &own, &id, true)?;
             stock::always(store, &id, &key, &name)
         }
         Change::Buy { key, stamp } => {
             shopping::note_eaten(store, today)?;
+            let pantry = store.pantry()?;
+            let key = known_as(&key, |key| {
+                let needed = Food::from_key(key);
+                pantry.iter().any(|item| item.food.does_for(&needed))
+            });
             stock::run_out(store, &id, &key, stamp, today)
         }
         Change::Still { key, name, days } => {
             shopping::note_eaten(store, today)?;
             let last = days.into_iter().max();
+            let key = key_today(&key, &name, ANY_SCHEMA);
             stock::still_there(store, &id, (&key, &name), last, today)
         }
         Change::Untick { week, key, marks } => {
             shopping::note_eaten(store, today)?;
             let is_own = own::untick(store, &marks)?;
-            let is_needed = shopping::untick(store, monday_of(week), today, &key, &marks)?;
+            // Only what these changes said is taken back, whichever food it was.
+            let mut is_needed = false;
+            for key in keys_today(&key, ANY_SCHEMA) {
+                is_needed |= shopping::untick(store, monday_of(week), today, &key, &marks)?;
+            }
             let mut is_home = false;
             for mark in &marks {
                 is_home |=
@@ -241,13 +288,37 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
         } => {
             let key = match key.is_empty() {
                 true => own::typed_key(&name)?,
-                false => key,
+                false => key_today(&key, &name, ANY_SCHEMA),
             };
             store.place(&key, department.code())
         }
         Change::Open { week, day } => shopping::open(store, monday_of(week), day, today),
-        Change::Left { key, answer, stamp } => leftover::answer(store, &key, answer, stamp, today),
+        Change::Left { key, answer, stamp } => {
+            let asked = store.left_foods()?;
+            let key = known_as(&key, |key| asked.iter().any(|food| food.key == key));
+            leftover::answer(store, &key, answer, stamp, today)
+        }
+        Change::Uncooked { date, meal_id, to } => uncooked::say(store, date, meal_id, to, today),
+        Change::Cooked { date, meal_id } => uncooked::take_back(store, date, meal_id, today),
+        Change::Freezer {
+            date,
+            meal_id,
+            keys,
+            out,
+        } => {
+            freezer::say(store, (date, meal_id), keys, out, today)?;
+            // The dinner may have been called off before the phone could tell.
+            leftover::note(store, today)
+        }
     }
+}
+
+/// The key of today for one that came without a name, maybe from an older page: of the foods
+/// that it may mean the first one that is known.
+fn known_as(key: &str, is_known: impl Fn(&str) -> bool) -> String {
+    let mut keys = keys_today(key, ANY_SCHEMA);
+    let known = keys.iter().position(|key| is_known(key));
+    keys.swap_remove(known.unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -257,7 +328,7 @@ mod tests {
     use super::*;
     use crate::own::put_away;
     use crate::shopping::{Item, list, stock_bought};
-    use crate::store::{MealData, PlanDay, Settings, Who};
+    use crate::store::{MealData, PlanDay, Settings, Twice, Who};
 
     /// A household and what its phones send, in a week from Monday 21 December
     /// 2026. It is Monday unless said otherwise.
@@ -323,6 +394,7 @@ mod tests {
                 meal_id,
                 revision: before.map_or(0, |day| day.revision),
                 portions: None,
+                twice: Twice::No,
             };
             self.store.set_day(&day).expect("planned");
         }
@@ -572,6 +644,40 @@ mod tests {
             .expect("removed");
         home.send(untick("j", &shown, &["i"]));
         assert!(home.at_home().is_empty());
+    }
+
+    #[test]
+    fn nothing_is_left_of_always_and_buy_once_both_are_taken_back() {
+        for is_known in [false, true] {
+            for undone in [["b", "c"], ["c", "b"]] {
+                let home = Home::new();
+                home.plan(1, Some("20 g kmín"));
+                let mut shown = home.shown("kmín");
+                if is_known {
+                    // Some of it was there for the dinner.
+                    home.send(tick("a", &shown));
+                    home.put_away(&["kmin"]);
+                    home.plan(2, Some("20 g kmín"));
+                    shown = home.shown("kmín");
+                }
+                let before = || {
+                    let foods = home.store.pantry().expect("a pantry").into_iter();
+                    foods.map(|food| food.bought_for).collect::<Vec<_>>()
+                };
+                let (was_there, lines) = (before(), home.lines());
+                home.send(always("b", &shown));
+                assert_eq!(before(), [None]);
+                let stamp = home.store.last_change().expect("a number");
+                home.send(json!({ "id": "c", "kind": "buy", "key": shown["key"], "stamp": stamp }));
+                assert!(before().is_empty());
+                // The other phone had no signal, so they come late and one by one.
+                for (id, mark) in ["d", "e"].iter().zip(undone) {
+                    home.send(untick(id, &shown, &[mark]));
+                }
+                assert_eq!(before(), was_there, "{undone:?}");
+                assert_eq!(home.lines(), lines, "{undone:?}");
+            }
+        }
     }
 
     #[test]

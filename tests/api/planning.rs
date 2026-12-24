@@ -76,6 +76,15 @@ async fn planning_needs_the_password() {
         ("PUT", "/api/meals/1/taste"),
         ("GET", "/api/today"),
         ("POST", "/api/place"),
+        ("POST", "/api/today/three"),
+        ("POST", "/api/today/three/shown"),
+        ("POST", "/api/today/three/none"),
+        ("POST", "/api/today/three/back"),
+        ("POST", "/api/today/hurry"),
+        ("POST", "/api/today/hurry/back"),
+        ("POST", "/api/twice"),
+        ("POST", "/api/once"),
+        ("POST", "/api/undo"),
     ] {
         assert_eq!(client.status(method, path, json!({})).await, 401, "{path}");
     }
@@ -702,7 +711,7 @@ async fn a_dinner_is_moved_once_however_many_phones_do_it() {
     );
     assert_eq!(
         (first.status, second.status),
-        (StatusCode::NO_CONTENT, StatusCode::CONFLICT)
+        (StatusCode::OK, StatusCode::CONFLICT)
     );
     let week = client.get(&format!("/api/week/{monday}")).await;
     assert_eq!(week[0]["who"], "nobody");
@@ -738,4 +747,42 @@ async fn an_evening_with_guests_has_its_own_number_of_portions() {
     assert_eq!(set(nobody).await.body["portions"], Value::Null);
     let crowd = json!({ "who": "family", "meal_id": soup, "revision": 2, "portions": 51 });
     assert_eq!(set(crowd).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn planning_anew_says_which_other_evening_went_away_and_takes_it_back() {
+    let client = Client::logged_in().await;
+    let goulash = client.add_meal("Guláš", true, "").await;
+    let salmon = client.add_meal("Losos", true, "").await;
+    let monday = next_monday();
+    let tuesday = monday + 1.day();
+    client.plan_day(monday, "two", goulash).await;
+    let shown = |day: &Value| json!({ "date": day["date"], "revision": day["revision"] });
+    let wish = json!({
+        "cooked": shown(&client.day(monday).await), "again": shown(&client.day(tuesday).await),
+    });
+    assert_eq!(client.call("POST", "/api/twice", wish).await.status, 200);
+
+    for path in [
+        "/api/planning/save".to_owned(),
+        format!("/api/week/{monday}"),
+    ] {
+        let day = client.day(monday).await;
+        let request = json!({
+            "days": [{ "date": monday, "who": "two", "meal_id": salmon, "revision": day["revision"] }],
+            "workday_minutes": null, "prefer_at_home": false, "replan": true,
+        });
+        let answer = client.call("POST", &path, request).await;
+        assert_eq!(answer.status, 200, "{path} {}", answer.body);
+        assert_eq!(client.day(monday).await["meal"]["id"], salmon, "{path}");
+        assert_eq!(client.day(tuesday).await["meal"], Value::Null, "{path}");
+        let lost = json!({ "meal_id": goulash, "name": "Guláš", "again": true, "to": null });
+        let moved = answer.body["moved"].as_array().expect("dinners");
+        assert!(moved.contains(&lost), "{path} {}", answer.body);
+
+        let undo = json!({ "days": answer.body["undo"] });
+        assert_eq!(client.call("POST", "/api/undo", undo).await.status, 200);
+        assert_eq!(client.day(monday).await["again"], json!(tuesday), "{path}");
+        assert_eq!(client.day(tuesday).await["meal"]["id"], goulash, "{path}");
+    }
 }

@@ -431,3 +431,18 @@ fn a_text_too_long_for_a_recipe_is_not_read() {
     let found = taken(&format!("Suroviny:\n{}", "asi ".repeat(14_000)));
     assert!(found.food_count <= 1);
 }
+
+#[test]
+fn the_way_to_the_page_is_no_name() {
+    for path in ["Recepty » Polévky", "Domů › Hlavní jídla › Kuře"] {
+        let recipe = format!("{path}\nKulajda\nIngredience\n1 l vody\n4 vejce\nPostup\nUvařte.");
+        assert_eq!(taken(&recipe).name.as_deref(), Some("Kulajda"), "{path}");
+        let recipe = format!("{path}\nIngredience\n1 l vody\n4 vejce\nPostup\nUvařte.");
+        assert_eq!(taken(&recipe).name, None, "{path}");
+        // Without titles it is no food either.
+        let recipe = format!("{path}\nKulajda\n1 l vody\n4 vejce\n1. Uvařte vodu.");
+        let found = taken(&recipe);
+        assert_eq!(found.name.as_deref(), Some("Kulajda"), "{path}");
+        assert_eq!(foods(&found), ["1 l vody", "4× vejce"], "{path}");
+    }
+}

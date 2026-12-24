@@ -18,12 +18,13 @@ use axum::{Extension, Json, Router};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use self::added::{Added, AddedMeals};
 use crate::auth::{Auth, Client, SESSION_SECONDS};
+use crate::changing::{DayBefore, Done, put_back};
 use crate::config::Config;
 use crate::dates::monday_of;
 use crate::error::AppError;
@@ -36,8 +37,9 @@ use crate::recipe::{Kitchen, Recipe, recipe};
 use crate::server::Peer;
 use crate::shopping::{forget_stocked, note_eaten};
 use crate::stock::{self, Stock, StockedFood};
-use crate::store::{Editor, MealData, Settings, Store, Traits, Who};
-use crate::{assets, leftover, search, text, today};
+use crate::store::{Editor, MealData, PlanDay, Settings, Store, Traits, Twice, Who};
+use crate::twice::{self, cook_once, cook_twice};
+use crate::{assets, changing, search, text, today};
 
 const COOKIE: &str = "menu_session";
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -53,8 +55,9 @@ const API_HEADER: HeaderName = HeaderName::from_static("menu-api");
 pub const API_VERSION: &str = "5";
 
 struct App {
-    /// Queries take well under a millisecond, so handlers run them directly
-    /// on the only thread instead of paying for a pool of blocking threads.
+    /// Handlers run queries directly on the only thread instead of paying for a pool of
+    /// blocking threads. Most take a few milliseconds; planning a week anew takes about 0.1 s
+    /// with 200 meals and a year of dinners, and everybody waits for it.
     store: Mutex<Store>,
     auth: Auth,
     time_zone: TimeZone,
@@ -80,18 +83,14 @@ impl App {
             .map_err(|_| AppError::Internal("the added meals are poisoned".to_owned()))
     }
 
-    /// Runs a change of the plan, all of it or nothing, and notes what food is left
-    /// by it.
+    /// Runs a change of the plan, all of it or nothing.
     fn change_plan<T>(
         &self,
         change: impl FnOnce(&Store, Date) -> Result<T, AppError>,
-    ) -> Result<T, AppError> {
+    ) -> Result<(T, Done), AppError> {
         let today = self.today();
-        self.store()?.atomically(|store| {
-            let changed = change(store, today)?;
-            leftover::note(store, today)?;
-            Ok(changed)
-        })
+        self.store()?
+            .atomically(|store| changing::change(store, today, |store| change(store, today)))
     }
 
     fn today(&self) -> Date {
@@ -152,6 +151,13 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/meals/{id}/taste", put(tonight::say))
         .route("/today", get(tonight::today))
         .route("/today/swaps", get(tonight::swaps))
+        .route("/today/three", post(tonight::three))
+        .route("/today/three/shown", post(tonight::three_shown))
+        .route("/today/three/none", post(tonight::none_of_three))
+        .route("/today/three/back", post(tonight::three_again))
+        .route("/today/hurry", post(tonight::hurry))
+        .route("/today/hurry/back", post(tonight::plan_back))
+        .route("/evening/{date}", get(tonight::evening))
         .route("/suggest", post(suggest))
         .route(
             "/refusals/{meal_id}",
@@ -166,6 +172,9 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/day/{date}", put(set_day))
         .route("/move", post(change_place))
         .route("/place", post(place))
+        .route("/twice", post(set_twice))
+        .route("/once", post(set_once))
+        .route("/undo", post(undo))
         .route("/pantry", get(pantry).post(add_to_pantry))
         .route("/pantry/{id}", put(change_food).delete(remove_from_pantry))
         .route("/staples", get(staples).post(set_staples))
@@ -424,10 +433,20 @@ async fn show_meal(
     let planned = planner::find(&plan, date).filter(|day| day.meal_id == Some(id));
     let who = dinner.who.or(planned.map(|day| day.who));
     let portions = who.map(|who| {
-        planner::portions_kept(planned, who).map_or_else(|| settings.portions(who), f64::from)
+        let evening = PlanDay {
+            date,
+            who,
+            meal_id: Some(id),
+            revision: 0,
+            portions: planner::portions_kept(planned, who),
+            twice: planned.map_or(Twice::No, |day| day.twice),
+        };
+        settings.portions_on(&evening)
     });
-    // What a dinner of the past was cooked from does not matter.
-    let ahead = planned.filter(|day| day.date >= today);
+    // What a dinner of the past was cooked from does not matter, nor what one takes that
+    // was cooked before.
+    let is_cooked = |day: &&PlanDay| !matches!(day.twice, Twice::Again(_));
+    let ahead = planned.filter(|day| day.date >= today).filter(is_cooked);
     let kitchen = Kitchen {
         stock: &Stock::of(&store)?,
         date: date.max(today),
@@ -637,7 +656,7 @@ async fn remove_meal(State(app): Shared, Path(id): Path<i64>) -> Result<StatusCo
 
 async fn suggest(State(app): Shared, Json(request): Json<SuggestRequest>) -> Answer<Value> {
     let today = app.today();
-    let suggestion = planner::suggest(&*app.store()?, request, today, random)?;
+    let suggestion = planner::suggest(&*app.store()?, &request, today, random)?;
     Ok(Json(json!({ "suggestion": suggestion })))
 }
 
@@ -649,34 +668,73 @@ async fn fill_week(
     State(app): Shared,
     Path(monday): Path<Date>,
     Json(request): Json<FillRequest>,
-) -> Answer<Vec<DayView>> {
+) -> Answer<FilledWeek> {
     let monday = monday_of(monday);
-    let days = app.change_plan(|store, today| {
+    let (days, done) = app.change_plan(|store, today| {
         planner::fill(store, monday, &request, today, random)?;
         planner::week(store, monday)
     })?;
-    Ok(Json(days))
+    Ok(Json(FilledWeek { days, done }))
+}
+
+#[derive(Serialize)]
+struct FilledWeek {
+    days: Vec<DayView>,
+    #[serde(flatten)]
+    done: Done,
 }
 
 async fn set_day(
     State(app): Shared,
     Path(date): Path<Date>,
     Json(change): Json<DayChange>,
-) -> Answer<DayView> {
-    let day = app.change_plan(|store, today| planner::change_day(store, date, &change, today))?;
-    Ok(Json(day))
+) -> Answer<ChangedDay> {
+    let (day, done) =
+        app.change_plan(|store, today| planner::change_day(store, date, &change, today))?;
+    Ok(Json(ChangedDay { day, done }))
+}
+
+#[derive(Serialize)]
+struct ChangedDay {
+    #[serde(flatten)]
+    day: DayView,
+    #[serde(flatten)]
+    done: Done,
 }
 
 /// Moves a dinner. Both days are loaded again by whoever asked.
-async fn change_place(State(app): Shared, Json(wish): Json<Move>) -> Result<StatusCode, AppError> {
-    app.change_plan(|store, today| move_dinner(store, &wish, today))?;
-    Ok(StatusCode::NO_CONTENT)
+async fn change_place(State(app): Shared, Json(wish): Json<Move>) -> Answer<Done> {
+    let ((), done) = app.change_plan(|store, today| move_dinner(store, &wish, today))?;
+    Ok(Json(done))
 }
 
 /// Plans a meal from its recipe.
-async fn place(State(app): Shared, Json(wish): Json<Place>) -> Result<StatusCode, AppError> {
-    app.change_plan(|store, today| place_meal(store, &wish, today))?;
-    Ok(StatusCode::NO_CONTENT)
+async fn place(State(app): Shared, Json(wish): Json<Place>) -> Answer<Done> {
+    let ((), done) = app.change_plan(|store, today| place_meal(store, &wish, today))?;
+    Ok(Json(done))
+}
+
+/// Cooks a dinner for the next evening, too.
+async fn set_twice(State(app): Shared, Json(wish): Json<twice::Wish>) -> Answer<Done> {
+    let ((), done) = app.change_plan(|store, today| cook_twice(store, &wish, today))?;
+    Ok(Json(done))
+}
+
+/// Cooks it for that evening only.
+async fn set_once(State(app): Shared, Json(wish): Json<twice::Once>) -> Answer<Done> {
+    let ((), done) = app.change_plan(|store, today| cook_once(store, &wish, today))?;
+    Ok(Json(done))
+}
+
+#[derive(Deserialize)]
+struct Undo {
+    /// As `Done` said.
+    days: Vec<DayBefore>,
+}
+
+async fn undo(State(app): Shared, Json(undo): Json<Undo>) -> Answer<Done> {
+    let ((), done) = app.change_plan(|store, today| put_back(store, &undo.days, today))?;
+    Ok(Json(done))
 }
 
 // ── food at home ───────────────────────────────────────────────────────────

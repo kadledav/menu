@@ -46,6 +46,7 @@ impl Home {
             meal_id,
             revision: self.shown(offset).revision,
             portions,
+            twice: Twice::No,
         };
         self.store.set_day(&day).expect("planned");
     }

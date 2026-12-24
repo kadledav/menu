@@ -56,20 +56,13 @@ export const portions = (count) => (Number.isInteger(count)
 /** "na 1 porci", "na 3 porce" */
 export const onPortions = (count) => `na\u00a0${count === 1 ? '1 porci' : portions(count)}`;
 
-/** "Doma jsou 3 ze 7 surovin", "Doma je 5 z 8 surovin" */
-export const atHome = (home, all) =>
-  `Doma ${home >= 2 && home <= 4 ? 'jsou' : 'je'} ${outOf(home, all)} ${all === 1 ? 'suroviny' : 'surovin'}`;
-
-/** So many missing foods are worth naming; with more it is another shopping. */
-const FEW_MISSING = 3;
-const SOME_MISSING = 5;
-
-/** What an offer says of the food for it: "Chybí: smetana, brokolice". Null when nothing is known. */
-export function foodFor({ at_home: home, ingredients: all, missing = [] }) {
+/**
+ * What an offer says of the food for it: "Chybí: smetana, brokolice a 2 další", `most` of
+ * them by name. Null when nothing is known.
+ */
+export function foodFor({ ingredients: all, missing = [] }, most = 3) {
   if (!all && !missing.length) return null;
-  if (!missing.length) return 'Všechno je doma';
-  if (missing.length <= (home ? SOME_MISSING : FEW_MISSING)) return `Chybí: ${fewNames(missing, 3)}`;
-  return home ? atHome(home, all) : null;
+  return missing.length ? `Chybí: ${fewNames(missing, most)}` : 'Všechno je doma';
 }
 
 /** "a, b, c" cut after `most` names: "a, b a 5 dalších". */
@@ -83,14 +76,40 @@ export function fewNames(names, most = 2) {
 /** "středu", as after "na" and "naplánoval" */
 const dayAsObject = (iso) => weekday(iso).replace(/a$/, 'u').replace(/e$/, 'i');
 
+/** At the beginning of a sentence. */
+export const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
 /** "na středu 30. 12." */
 export const onDay = (iso) => `na ${dayAsObject(iso)} ${dayMonth(iso)}`;
+
+/** "ze středy", of what is left from that day. */
+export function fromDay(iso) {
+  const day = weekday(iso);
+  const name = day.replace(/a$/, 'y').replace(/tvrtek$/, 'tvrtka').replace(/ek$/, 'ku');
+  return `${/^[sč]/.test(day) ? 'ze' : 'z'}\u00a0${name}`;
+}
+
+/** "i na středu", for a dish that is cooked for that evening, too. */
+export const alsoOn = (iso) => `i\u00a0na\u00a0${dayAsObject(iso)}`;
 
 /** "a, b a c" */
 export const listed = (names) => [names.slice(0, -1).join(', '), ...names.slice(-1)].filter(Boolean).join(' a\u00a0');
 
 /** "pátek, sobotu a neděli" */
 export const daysAsObject = (days) => listed(days.map(dayAsObject));
+
+/**
+ * Food that a dinner would eat before other ones: "Pak chybí: rýže na\u00a0pátek
+ * a\u00a0sobotu". Without a day for the planned one, which goes nobody knows where yet.
+ */
+export function foodTaken(takes = [], most = 2) {
+  if (!takes.length) return null;
+  const said = [...new Set(takes.map(({ name }) => name))].map((food) => {
+    const days = takes.filter(({ name }) => name === food).map(({ date }) => date);
+    return days.includes(null) ? food : `${food} na\u00a0${daysAsObject(days)}`;
+  });
+  return `Pak chybí: ${fewNames(said, most)}`;
+}
 
 /** For how many dinners a food was bought and when is the last. */
 export const boughtFor = (dinners, last) => (dinners > 1

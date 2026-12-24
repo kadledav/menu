@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use super::{PlanDay, Store, Who};
+use super::{Amount, PlanDay, Store, Twice, Who};
 use crate::error::AppError;
 
 const MOST_PEOPLE: u32 = 20;
@@ -37,10 +37,26 @@ impl Settings {
         }
     }
 
-    /// What the dinner of a day is cooked for.
+    /// What the dinner of a day is cooked for, together with the other evening that eats
+    /// of it. Of one cooked before it is as much as is eaten that evening.
     pub fn portions_on(&self, day: &PlanDay) -> f64 {
-        day.portions
-            .map_or_else(|| self.portions(day.who), f64::from)
+        let evening = self.portions_that_evening(day);
+        match day.twice {
+            Twice::Cooked { amount, .. } => match amount {
+                Amount::With(who, portions) => evening + self.portions_of(who, portions),
+                Amount::Portions(all) => all,
+            },
+            Twice::No | Twice::Again(_) => evening,
+        }
+    }
+
+    /// The part of `portions_on` for those who eat on that very day.
+    pub fn portions_that_evening(&self, day: &PlanDay) -> f64 {
+        self.portions_of(day.who, day.portions)
+    }
+
+    fn portions_of(&self, who: Who, portions: Option<u32>) -> f64 {
+        portions.map_or_else(|| self.portions(who), f64::from)
     }
 
     /// Portions a new recipe is most likely written for.

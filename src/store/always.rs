@@ -78,6 +78,9 @@ impl Store {
             .db
             .prepare_cached("SELECT min(rowid) FROM always_home WHERE food = ?1 AND rowid <> ?2")?
             .query_row([food, number], |row| row.get(0))?;
+        if next.is_none() {
+            self.not_always_before(food, &before)?;
+        }
         match (next, before) {
             // Whoever said it first knew what was there before.
             (Some(next), _) if next > number => {

@@ -42,8 +42,10 @@ pub async fn review(State(app): Shared, Json(review): Json<Review>) -> Answer<Ve
 }
 
 pub async fn save(State(app): Shared, Json(agreed): Json<Agreed>) -> Answer<Value> {
-    let doubles = app.change_plan(|store, today| walk::save(store, &agreed, today))?;
-    Ok(Json(json!({ "doubles": doubles })))
+    let (doubles, done) = app.change_plan(|store, today| walk::save(store, &agreed, today))?;
+    Ok(Json(
+        json!({ "doubles": doubles, "undo": done.undo, "moved": done.moved }),
+    ))
 }
 
 #[derive(Deserialize)]

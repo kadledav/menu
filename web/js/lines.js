@@ -1,6 +1,8 @@
 // The shopping list as the page shows it: what the server said last, with the
 // changes it does not know yet, sorted into departments and the basket.
 
+import { toBuy } from './bunches.js';
+
 /** Lower case without diacritics. */
 export const fold = (text) => text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
 
@@ -329,7 +331,7 @@ export const completed = (typed, name) => {
 /** What is left to be bought, to be sent as a message. */
 export const asText = ({ departments }) => departments
   .map(({ title, lines }) => [title, ...lines.filter((line) => !line.bought)
-    .map(({ name, quantity }) => ['-', name, quantity].filter(Boolean).join(' '))])
+    .map((line) => ['-', line.name, toBuy(line)].filter(Boolean).join(' '))])
   .filter((part) => part.length > 1)
   .map((part) => part.join('\n'))
   .join('\n\n');

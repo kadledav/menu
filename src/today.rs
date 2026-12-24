@@ -5,16 +5,23 @@ use serde::Serialize;
 
 use crate::dates::{is_workday, monday_of};
 use crate::error::AppError;
+use crate::freezer::{self, Freezer};
+use crate::hurry::{self, Waiting};
 use crate::planner::{self, DayView};
 use crate::store::{LeftFood, Store, Who};
+use crate::uncooked::Evening;
 use crate::{leftover, shopping, taste};
 
 #[derive(Debug, Serialize)]
 pub struct Today {
     pub day: DayView,
+    /// The planned dinner that this one stands in for since somebody was in a hurry.
+    pub waiting: Option<Waiting>,
     /// Who eats when somebody decides to cook after all.
     pub eaters: Who,
     pub question: Option<Question>,
+    /// What somebody has to take out of the freezer for tomorrow.
+    pub freezer: Option<Freezer>,
     /// How much time they said there is for cooking on working days, when it is one.
     pub max_minutes: Option<u32>,
 }
@@ -28,8 +35,8 @@ pub enum Question {
         foods: Vec<Vec<LeftName>>,
         stamp: i64,
     },
-    /// How was the dinner of yesterday?
-    Taste { meal_id: i64, name: String },
+    /// How was the dinner of yesterday, or was it not cooked at all?
+    Taste(Evening),
 }
 
 #[derive(Debug, Serialize)]
@@ -42,18 +49,17 @@ pub fn view(store: &Store, today: Date) -> Result<Today, AppError> {
     let plan = store.plan()?;
     Ok(Today {
         day: planner::view(store, &plan, today)?,
+        waiting: hurry::waiting(store, today)?,
         eaters: planner::eaters(store, &plan, today)?,
         max_minutes: match is_workday(today) {
             true => store.workday_minutes()?,
             false => None,
         },
+        freezer: freezer::to_take_out(store, &plan, today)?,
         // Food does not wait, so it goes first.
         question: match left(store, today)? {
             Some(question) => Some(question),
-            None => taste::to_ask(store, &plan, today)?.map(|meal| Question::Taste {
-                meal_id: meal.id,
-                name: meal.data.name,
-            }),
+            None => taste::to_ask(store, &plan, today)?.map(Question::Taste),
         },
     })
 }

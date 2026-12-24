@@ -215,6 +215,47 @@ impl Store {
         Ok(())
     }
 
+    /// From version 0.7. A dish may be cooked for two evenings, the server remembers what the
+    /// quick dinner of tonight stands in for, and what dinners took is written down for a few
+    /// days, for one that was not cooked after all.
+    pub(super) fn migrate_from_8(&self) -> Result<(), AppError> {
+        self.db.execute_batch(
+            "ALTER TABLE plan ADD COLUMN cooked_on TEXT;
+             ALTER TABLE plan ADD COLUMN cooked_for REAL;
+             CREATE TABLE stand_in (
+                 id      INTEGER PRIMARY KEY CHECK (id = 1),
+                 date    TEXT NOT NULL,
+                 planned TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE eaten (
+                 day      TEXT NOT NULL,
+                 item_key TEXT NOT NULL,
+                 week     TEXT NOT NULL,
+                 name     TEXT NOT NULL,
+                 part     TEXT NOT NULL,
+                 PRIMARY KEY (day, item_key, week)
+             ) STRICT;
+             CREATE TABLE uncooked (
+                 date     TEXT PRIMARY KEY,
+                 meal_id  INTEGER NOT NULL REFERENCES meal (id),
+                 who      TEXT NOT NULL,
+                 portions INTEGER,
+                 cooked_on TEXT,
+                 later    TEXT,
+                 fell     TEXT,
+                 food     TEXT
+             ) STRICT;
+             CREATE TABLE taken_out (
+                 date     TEXT NOT NULL,
+                 item_key TEXT NOT NULL,
+                 meal_id  INTEGER NOT NULL REFERENCES meal (id),
+                 PRIMARY KEY (date, item_key, meal_id)
+             ) STRICT;
+             ALTER TABLE home_before ADD COLUMN food INTEGER;",
+        )?;
+        Ok(())
+    }
+
     /// From version 0.2. There are tips, meals that are alike and refusals, and
     /// the portions follow from the people of the household.
     pub(super) fn migrate_from_2(&self) -> Result<(), AppError> {
@@ -328,7 +369,7 @@ mod tests {
     use crate::own;
     use crate::photo::Size;
     use crate::shopping;
-    use crate::store::{PantryItem, PlanDay, Traits, Who};
+    use crate::store::{PantryItem, PlanDay, Traits, Twice, Who};
 
     const OLD: &str = include_str!("../../tests/v0.1.0.sql");
     const OLD_2: &str = include_str!("../../tests/v0.2.0.sql");
@@ -336,6 +377,7 @@ mod tests {
     const OLD_4: &str = include_str!("../../tests/v0.4.0.sql");
     const OLD_5: &str = include_str!("../../tests/v0.5.0.sql");
     const OLD_6: &str = include_str!("../../tests/v0.6.0.sql");
+    const OLD_7: &str = include_str!("../../tests/v0.7.0.sql");
 
     fn old(dump: &str) -> Connection {
         let db = Connection::open_in_memory().expect("in-memory database");
@@ -729,6 +771,48 @@ mod tests {
     }
 
     #[test]
+    fn a_plan_of_version_0_7_has_one_evening_for_each_dinner() {
+        let store = Store::prepare(old(OLD_7)).expect("migrated");
+        assert_sound(&store);
+        let plan = store.plan().expect("a plan");
+        let days: Vec<_> = plan
+            .iter()
+            .map(|day| (day.date.day(), day.who, day.meal_id, day.revision))
+            .collect();
+        assert_eq!(
+            days,
+            [
+                (28, Who::Family, Some(1), 1),
+                (29, Who::Two, Some(2), 2),
+                (30, Who::Family, None, 2),
+                (31, Who::Family, Some(3), 1),
+                (1, Who::Family, Some(4), 1),
+            ]
+        );
+        assert!(plan.iter().all(|day| day.twice == Twice::No));
+        assert_eq!(plan[1].portions, Some(4));
+        let settings = store.settings().expect("settings");
+        assert!((settings.portions_on(&plan[1]) - 4.0).abs() < 1e-9);
+        assert_eq!(store.pantry().expect("a pantry").len(), 10);
+        assert_eq!(store.last_change().expect("a number"), 7);
+
+        // From now on one may be for two evenings.
+        let again = PlanDay {
+            meal_id: plan[1].meal_id,
+            twice: Twice::Again(plan[1].date),
+            ..plan[2]
+        };
+        store.set_day(&again).expect("planned");
+        let plan = store.plan().expect("a plan");
+        assert!(matches!(
+            plan[1].twice,
+            Twice::Cooked { again: Some(_), .. }
+        ));
+        let both = 4.0 + settings.portions(plan[2].who);
+        assert!((settings.portions_on(&plan[1]) - both).abs() < 1e-9);
+    }
+
+    #[test]
     fn a_family_keeps_its_portions() {
         for two in 1..=20 {
             for family in two..=20 {
@@ -798,7 +882,7 @@ mod tests {
         // One fails in the last step, the other comes from a newer version.
         for (change, is_newer) in [
             ("UPDATE bought SET since = 'nikdy'", false),
-            ("PRAGMA user_version = 9", true),
+            ("PRAGMA user_version = 10", true),
         ] {
             let db = Connection::open(&file).expect("a file");
             db.execute_batch(OLD).expect("the old database");
@@ -812,5 +896,49 @@ mod tests {
             drop(db);
             std::fs::remove_file(&file).expect("removed");
         }
+    }
+
+    #[test]
+    fn what_a_dinner_stands_in_for_is_remembered_since_version_0_8() {
+        let store = Store::prepare(old(OLD_7)).expect("migrated");
+        assert_sound(&store);
+        assert!(!store.meals().expect("meals").is_empty());
+        assert!(!store.plan().expect("a plan").is_empty());
+        let day = date("2027-01-04");
+        assert_eq!(store.stand_in::<i64>(day).expect("read"), None);
+        store.set_stand_in(day, &1).expect("written");
+        store.set_stand_in(day, &2).expect("written again");
+        assert_eq!(store.stand_in(day).expect("read"), Some(2));
+        assert_eq!(
+            store.stand_in::<i64>(date("2027-01-05")).expect("read"),
+            None
+        );
+        store.forget_stand_in().expect("forgotten");
+        assert_eq!(store.stand_in::<i64>(day).expect("read"), None);
+    }
+
+    #[test]
+    fn a_household_of_version_0_7_keeps_its_food_and_can_say_what_was_not_cooked() {
+        let store = Store::prepare(old(OLD_7)).expect("migrated");
+        assert_sound(&store);
+        assert_eq!(store.meals().expect("meals").len(), 4);
+        assert_eq!(store.plan().expect("a plan").len(), 5);
+        assert_eq!(store.ticks().expect("ticks").len(), 1);
+        let foods = store.pantry().expect("a pantry");
+        let waiting = foods.iter().filter(|food| food.bought_for.is_some());
+        assert_eq!((foods.len(), waiting.count()), (10, 6));
+
+        let monday = date("2026-12-28");
+        assert!(store.eaten_on(monday).expect("foods").is_empty());
+        assert!(store.uncooked(monday).expect("an answer").is_none());
+        // Dinners eaten before the new version can be given back as well.
+        let today = date("2026-12-31");
+        crate::shopping::note_eaten(&store, today).expect("noted");
+        let given_back = store.eaten_on(monday).expect("foods");
+        crate::uncooked::say(&store, monday, 1, None, today).expect("said");
+        assert!(store.eaten_on(monday).expect("foods").is_empty());
+        let mut given_back: Vec<_> = given_back.iter().map(|food| food.name.as_str()).collect();
+        given_back.sort_unstable();
+        assert_eq!(given_back, ["rýže", "sýr"]);
     }
 }

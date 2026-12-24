@@ -23,6 +23,13 @@
 //! much of it as it needs, but for no more dinners and days than that is worth. It takes
 //! nothing from what they bought.
 //!
+//! Some dishes they cook for two evenings. The food for both is asked for on the day it is
+//! cooked, and nothing on the other one. It takes as much of what they say is there as two
+//! dinners do.
+//!
+//! They take a tick back also after a dinner that was cooked from it. Then nobody bought
+//! that, and the dinner had what else was there.
+//!
 //! A line with a spoon alone is bought only for the last of these: nobody can tell how
 //! many grams such a purchase is.
 
@@ -37,12 +44,13 @@ use serde_json::{Value, json};
 use super::{Home, Item};
 use crate::amounts::Amounts;
 use crate::changes;
+use crate::changing::DayBefore;
 use crate::food::key_of;
 use crate::leftover;
 use crate::need::{Need, is_sold, needs_of};
 use crate::shopping::{Tonight, note_eaten};
 use crate::stock::{Share, Stock};
-use crate::store::{Kept, PantryItem, Who};
+use crate::store::{Kept, PantryItem, PlanDay, Twice, Who};
 
 /// xorshift
 struct Random(u64);
@@ -90,6 +98,14 @@ impl Rice {
             && (self.pieces - other.pieces).abs() * 25 <= other.pieces
     }
 
+    /// The most that the app makes of it by rounding.
+    fn and_rounding(self) -> Self {
+        Self {
+            grams: self.grams + self.grams / 25,
+            pieces: self.pieces + self.pieces / 25,
+        }
+    }
+
     /// What is less than nothing of it.
     fn debt(self) -> Self {
         Self {
@@ -103,6 +119,14 @@ impl Rice {
         Self {
             grams: self.grams.max(other.grams),
             pieces: self.pieces.max(other.pieces),
+        }
+    }
+
+    /// The less of each unit.
+    fn or_less(self, other: Self) -> Self {
+        Self {
+            grams: self.grams.min(other.grams),
+            pieces: self.pieces.min(other.pieces),
         }
     }
 
@@ -178,6 +202,8 @@ struct Food {
     is_meat: bool,
 }
 
+const ALL_WEEKS: [i32; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+
 const RICE: [Food; 3] = [
     Food {
         name: "rýže",
@@ -250,11 +276,10 @@ struct Family {
     /// The number of the last change on a list that lies open for long, and whether
     /// anything was put away since.
     open_list: Option<(i64, bool)>,
-    /// Ticks that can be taken back: nothing of that basket was cooked from.
+    /// Ticks that can be taken back.
     ticks: Vec<Tick>,
-    /// "Tentokrát máme": by the mark, the meals by their days, with the rice that was
-    /// there without it.
-    had: HashMap<String, BTreeMap<i32, (i64, Rice)>>,
+    /// "Tentokrát máme": by the mark, the meals by their days.
+    had: HashMap<String, BTreeMap<i32, Claim>>,
     /// Does a phone sometimes lose its signal?
     has_dead_spots: bool,
     untold: Option<Untold>,
@@ -270,6 +295,33 @@ struct Family {
     /// Did somebody take back one of more ticks of a basket? How much of the others
     /// was eaten nobody can tell exactly then, and it is rather asked for again.
     is_vague: bool,
+}
+
+/// A dinner that they said they have all for.
+#[derive(Debug, Clone, Copy)]
+struct Claim {
+    meal: i64,
+    /// The rice that was there without it.
+    there: Rice,
+    /// Was it cooked for two evenings then?
+    is_for_both: bool,
+}
+
+/// What is written down outside of one basket.
+struct Elsewhere {
+    baskets: BTreeMap<i32, Rice>,
+    kitchen: Rice,
+    kept: Rice,
+    /// For how many dinners they only say it is there.
+    said: u32,
+}
+
+/// What the dinners ahead take of what is at home.
+struct Taken {
+    /// By day, from what was put away.
+    kitchen: BTreeMap<i32, Rice>,
+    /// For how many dinners it is taken from what they only say is there.
+    said: BTreeMap<i32, u32>,
 }
 
 /// Grams for four; different recipes need different amounts.
@@ -339,13 +391,50 @@ impl Family {
         }
     }
 
-    /// What the plan needs, read by nobody else's code.
-    fn needed(&self, offset: i32) -> Rice {
+    /// The other evening that the dinner of a day is cooked for.
+    fn again(&self, offset: i32) -> Option<i32> {
+        match self.home.planned(offset)?.twice {
+            Twice::Cooked { again, .. } => again.map(offset_of),
+            Twice::No | Twice::Again(_) => None,
+        }
+    }
+
+    /// Those who eat that evening.
+    fn eaters(&self, offset: i32) -> i64 {
         let day = self.home.planned(offset).expect("a day");
-        let meal = day.meal_id.expect("a dinner");
         let settings = self.home.store.settings().expect("settings");
         #[expect(clippy::cast_possible_truncation, reason = "whole portions")]
-        let portions = settings.portions_on(&day) as i64;
+        let usual = settings.portions(day.who) as i64;
+        day.portions.map_or(usual, i64::from)
+    }
+
+    /// What the plan needs, read by nobody else's code.
+    fn needed(&self, offset: i32) -> Rice {
+        let again = self.again(offset).map_or(0, |again| self.eaters(again));
+        self.needed_for(offset, self.eaters(offset) + again)
+    }
+
+    /// What those need who eat on the day it is cooked. The app rounds large amounts of a
+    /// recipe, so it is asked how much that is to the gram.
+    fn evening(&self, offset: i32) -> Result<Rice, String> {
+        let day = self.home.planned(offset).expect("a day");
+        let needs = needs_of(&self.home.store, [&day].into_iter()).expect("needs");
+        let evening = needs
+            .iter()
+            .map(|need| Rice::of(&need.evening))
+            .sum::<Rice>();
+        let needed = self.needed_for(offset, self.eaters(offset));
+        match evening.is_about(needed) {
+            true => Ok(evening),
+            false => Err(format!(
+                "day {offset}: {evening:?} that evening, {needed:?} needed"
+            )),
+        }
+    }
+
+    fn needed_for(&self, offset: i32, portions: i64) -> Rice {
+        let day = self.home.planned(offset).expect("a day");
+        let meal = day.meal_id.expect("a dinner");
         let meal = self.home.store.meal(meal).expect("a meal").data;
         let mut needed = Rice::default();
         for line in meal
@@ -373,10 +462,7 @@ impl Family {
             .iter()
             .filter(|day| day.date >= Home::day(self.home.today));
         let needs = needs_of(&self.home.store, ahead).expect("needs");
-        let share = |need: &Need| {
-            let offset = Home::day(0).until(need.date).expect("a span").get_days();
-            (offset, stock.share(need))
-        };
+        let share = |need: &Need| (offset_of(need.date), stock.share(need));
         needs.iter().map(share).collect()
     }
 
@@ -402,7 +488,7 @@ impl Family {
         let tonight = item.tonight.as_ref().filter(is_part);
         let paid = Rice::of(tonight.map_or(&item.part, |tonight| &tonight.need));
         paid.is_any()
-            .then(|| (self.home.change(week, &item, tonight.is_some()), paid))
+            .then(|| (self.home.ticked(week, &item, tonight.is_some()), paid))
     }
 
     /// Remembers for what day they buy it.
@@ -480,42 +566,154 @@ impl Family {
 
     fn have(&mut self, week: i32) {
         let Some(item) = self.line(week) else { return };
-        let mut change = self.home.change(week, &item, false);
+        let mut change = self.home.ticked(week, &item, false);
         change["had"] = true.into();
         let shares = self.shares();
         let mark = self.home.send(change);
         let dinners = item.days.iter().map(|day| {
-            let offset = Home::day(0).until(*day).expect("a span").get_days();
+            let offset = offset_of(*day);
             let meal = self.home.planned(offset).expect("a day").meal_id;
-            let there = Rice::of(&shares[&offset].here());
-            (offset, (meal.expect("a dinner"), there))
+            let claim = Claim {
+                meal: meal.expect("a dinner"),
+                there: Rice::of(&shares[&offset].here()),
+                is_for_both: self.again(offset).is_some(),
+            };
+            (offset, claim)
         });
         self.had.insert(mark, dinners.collect());
     }
 
-    fn take_back(&mut self) {
+    fn take_back(&mut self) -> Result<(), String> {
         if self.random.below(2) == 0 {
             let marks: Vec<String> = self.had.keys().cloned().collect();
             let Some(mark) = marks.into_iter().min() else {
-                return;
+                return Ok(());
             };
             let Some(week) = self.had[&mark].keys().next().map(|day| day / 7) else {
-                return;
+                return Ok(());
             };
             self.home.untick(week, self.food.name, &[&mark]);
             let days = self.had.get_mut(&mark).expect("known");
             days.retain(|day, _| day / 7 != week);
         } else if !self.ticks.is_empty() {
+            self.forget_ticks();
+            if self.ticks.is_empty() {
+                return Ok(());
+            }
             let count = i32::try_from(self.ticks.len()).expect("few");
             let index = usize::try_from(self.random.below(count)).expect("an index");
+            let tick = &self.ticks[index];
+            let is_eaten = (self.baskets[&tick.week] - tick.rice).debt().is_any();
+            if is_eaten && self.untold.is_some() {
+                // The app cannot take anything of a purchase that it did not hear of.
+                return Ok(());
+            }
             let tick = self.ticks.remove(index);
             self.late = None;
+            let before = self.elsewhere(tick.week);
             self.home.untick(tick.week, self.food.name, &[&tick.mark]);
-            *self.baskets.get_mut(&tick.week).expect("bought") -= tick.rice;
             let mut later = self.ticks[index..].iter();
             let is_last = later.all(|later| later.week != tick.week);
-            self.is_vague |= !is_last && self.is_ticked(tick.week);
+            self.is_vague |= !is_last;
+            let basket = self.baskets.get_mut(&tick.week).expect("bought");
+            *basket -= tick.rice;
+            let owed = Rice::default() - basket.debt();
+            if !self.has_dead_spots {
+                *basket += owed;
+                return self.pay_back(tick.week, before, owed);
+            }
+            let said = before.said - self.dinners_said();
+            self.said -= said;
+            if said > 0 {
+                // Nobody knows how much that was.
+                self.kitchen += owed;
+            }
+            // When there was nothing else, the dinner went without.
+            let there = self.there();
+            self.kitchen -= there.debt();
         }
+        Ok(())
+    }
+
+    /// Only what a list still shows as ticked can be taken back, and nobody remembers what was
+    /// eaten long ago.
+    fn forget_ticks(&mut self) {
+        let oldest = (self.home.today - 14).div_euclid(7);
+        let mut shown: HashMap<i32, Vec<String>> = HashMap::new();
+        for week in self.ticks.iter().map(|tick| tick.week) {
+            let marks = || {
+                self.home
+                    .items(week)
+                    .into_iter()
+                    .flat_map(|item| item.marks)
+            };
+            shown.entry(week).or_insert_with(|| marks().collect());
+        }
+        self.ticks
+            .retain(|tick| tick.week > oldest && shown[&tick.week].contains(&tick.mark));
+    }
+
+    /// What is written down but for the basket of this week.
+    fn elsewhere(&self, week: i32) -> Elsewhere {
+        let mut baskets = self.written();
+        baskets.remove(&week);
+        Elsewhere {
+            baskets,
+            kitchen: self.written_at_home(),
+            kept: self.written_apart(),
+            said: self.dinners_said(),
+        }
+    }
+
+    fn dinners_said(&self) -> u32 {
+        let bought_for = self.at_home().and_then(|food| food.bought_for);
+        bought_for.map_or(0, |left| left.supply.dinners)
+    }
+
+    /// Dinners were cooked from so much that nobody bought: the app has to take it from
+    /// what else there is, as long as there is any. From where is up to it.
+    fn pay_back(&mut self, week: i32, before: Elsewhere, owed: Rice) -> Result<(), String> {
+        let after = self.elsewhere(week);
+        let is_said = after.said < before.said;
+        self.said -= before.said - after.said;
+        let kitchen = before.kitchen - after.kitchen;
+        let kept = before.kept - after.kept;
+        self.kitchen -= kitchen;
+        self.kept -= kept;
+        let mut paid = kitchen + kept;
+        for (week, rice) in before.baskets {
+            let taken = rice - after.baskets.get(&week).copied().unwrap_or_default();
+            *self.baskets.entry(week).or_default() -= taken;
+            paid += taken;
+        }
+        let left = after.kitchen + after.kept + after.baskets.values().copied().sum();
+        let is_all = !left.helps(owed - paid) || is_said || self.is_vague;
+        let is_too_much = paid.exceeds(owed) && !self.is_vague;
+        match is_all && !is_too_much {
+            true => Ok(()),
+            false => Err(format!(
+                "UNTICKED: {owed:?} eaten, {paid:?} taken, {left:?} left"
+            )),
+        }
+    }
+
+    /// Somebody removes the food in the kitchen.
+    fn remove(&mut self) {
+        let Some(food) = self.at_home() else { return };
+        self.kitchen -= self.written_at_home();
+        self.kept -= self.written_apart();
+        self.said = 0;
+        self.ran_out = None;
+        let store = &self.home.store;
+        let food = store
+            .pantry()
+            .expect("a pantry")
+            .into_iter()
+            .find(|it| it.id == food.id);
+        let food = food.expect("there");
+        store
+            .remove_from_pantry(food.id, food.revision)
+            .expect("removed");
     }
 
     fn is_ticked(&self, week: i32) -> bool {
@@ -596,7 +794,11 @@ impl Family {
                 let basket = if is_old { basket.debt() } else { basket };
                 let bought_for = self.baskets_for.get(&week).copied();
                 if self.said > 0 {
-                    self.kept += basket;
+                    // What they thought was from the kitchen was from this basket, and
+                    // is not there.
+                    let debt = self.kitchen.debt();
+                    self.kitchen -= debt;
+                    self.kept += basket + debt;
                     self.kept_for = self.kept_for.max(bought_for);
                 } else {
                     self.kitchen += basket;
@@ -767,7 +969,7 @@ impl Family {
 
     fn say(&mut self, change: Value) {
         let is_gone = change["answer"] == "gone";
-        self.bring_home(&[0, 1, 2, 3, 4, 5, 6, 7], |home| {
+        self.bring_home(&ALL_WEEKS, |home| {
             home.send(change);
         });
         if is_gone {
@@ -786,25 +988,101 @@ impl Family {
         day.is_some_and(|day| day.meal_id.is_some())
     }
 
+    /// Is there something to be cooked that day?
+    fn is_cooking(&self, offset: i32) -> bool {
+        let is_again = |day: &PlanDay| matches!(day.twice, Twice::Again(_));
+        self.is_dinner(offset) && !self.home.planned(offset).as_ref().is_some_and(is_again)
+    }
+
+    /// May the dinner of one day go to the other one? What was cooked before is good only
+    /// for some days.
+    fn is_movable(&self, one: i32, other: i32) -> bool {
+        let is_good = |day: PlanDay| match day.twice {
+            Twice::Again(cooked) => (1..=3).contains(&(other - offset_of(cooked))),
+            Twice::No | Twice::Cooked { .. } => true,
+        };
+        one != other && self.is_dinner(one) && self.home.planned(one).is_some_and(is_good)
+    }
+
     fn swap(&mut self, one: i32, other: i32) {
-        if one != other && self.is_dinner(one) {
+        if self.is_movable(one, other) {
             self.change_places(one, other, |home| home.swap(one, other));
+        }
+    }
+
+    /// They cook the dinner for the next evening, too. The one that is there goes to the
+    /// other day when that is free, or else it is dropped.
+    fn cook_twice(&mut self, one: i32, other: i32) {
+        let is_free = |day: i32| {
+            let planned = self.home.planned(day);
+            planned.is_none_or(|day| day.meal_id.is_none() && day.who != Who::Nobody)
+        };
+        let next = one + 1;
+        if !self.is_cooking(one) || self.again(one).is_some() {
+            return;
+        }
+        if other != one && self.is_cooking(next) && is_free(other) {
+            self.change_places(next, other, |home| home.twice(one, Some(other)));
+        } else {
+            self.replan(|home| home.twice(one, None));
+        }
+    }
+
+    /// A change of the plan that somebody may take back at once.
+    fn replan(&mut self, change: impl FnOnce(&Home) -> Vec<DayBefore>) {
+        let mut undo = Vec::new();
+        self.bring_home(&ALL_WEEKS, |home| undo = change(home));
+        if self.random.below(4) == 0 {
+            self.bring_home(&ALL_WEEKS, |home| home.put_back(&undo));
+        }
+        self.follow_claims();
+    }
+
+    /// More dinners than two may have changed places, and what somebody said they have
+    /// goes with each.
+    fn follow_claims(&mut self) {
+        let had = self.home.store.had().expect("known");
+        for (mark, days) in &mut self.had {
+            let mut claims: Vec<Claim> = days.values().copied().collect();
+            days.clear();
+            let of_mark = had.iter().filter(|had| had.mark == *mark);
+            for dinner in of_mark.flat_map(|had| &had.dinners) {
+                let is_it = |claim: &Claim| {
+                    claim.meal == dinner.meal_id && claim.there == Rice::of(&dinner.on_top_of)
+                };
+                let index = claims.iter().position(is_it).expect("said");
+                days.insert(offset_of(dinner.date), claims.swap_remove(index));
+            }
         }
     }
 
     /// Somebody plans a meal from its recipe. The dinner of that day goes to the other
     /// one when that is free, or else it is dropped.
     fn place(&mut self, one: i32, other: i32, ingredients: &str) {
-        if one != other && self.is_dinner(one) && !self.is_dinner(other) {
+        if self.is_movable(one, other) && !self.is_dinner(other) {
             self.change_places(one, other, |home| home.place(one, ingredients, Some(other)));
         } else {
-            self.home.place(one, ingredients, None);
+            self.replan(|home| home.place(one, ingredients, None));
         }
     }
 
     /// Does what moves the dinners of these two days and follows the food.
-    fn change_places(&mut self, one: i32, other: i32, change: impl FnOnce(&Home)) {
-        self.bring_home(&[0, 1, 2, 3, 4, 5, 6, 7], |home| change(home));
+    fn change_places(
+        &mut self,
+        one: i32,
+        other: i32,
+        change: impl FnOnce(&Home) -> Vec<DayBefore>,
+    ) {
+        let plan = self.home.store.plan().expect("a plan");
+        if plan.iter().any(|day| day.twice != Twice::No) || self.random.below(4) == 0 {
+            return self.replan(change);
+        }
+        self.bring_home(&ALL_WEEKS, |home| {
+            change(home);
+        });
+        if self.again(one).is_some() || self.again(one - 1).is_some() {
+            return self.follow_claims();
+        }
         for days in self.had.values_mut() {
             let (first, second) = (days.remove(&one), days.remove(&other));
             days.extend(first.map(|meal| (other, meal)));
@@ -846,7 +1124,8 @@ impl Family {
         let before = shares(self);
         let today = Home::day(self.home.today);
         let (there, kept) = (self.written_at_home(), self.written_apart());
-        match self.random.below(8) {
+        match self.random.below(9) {
+            8 => self.remove(),
             0..2 => {
                 self.home.say(self.food.name);
                 self.hear_that_it_is_there(there, kept);
@@ -942,28 +1221,46 @@ impl Family {
                 self.kitchen += ran_out.kitchen;
                 self.kept += ran_out.kept;
                 self.said = ran_out.said;
+                let keeps_until = self.at_home().map(|food| self.keeps_until(&food));
+                let is_old = keeps_until < Some(Home::day(self.home.today));
                 self.throw_away();
+                if is_old && !self.has_dead_spots {
+                    // What was kept went bad while it counted as gone.
+                    self.kept = self.written_apart();
+                }
             }
         }
     }
 
     /// What each dinner takes of the rice in the kitchen, when it takes any. The first
     /// ones have it from what they only say is there.
-    fn taken_at_home(&self, shares: &BTreeMap<i32, Share>) -> Result<BTreeMap<i32, Rice>, String> {
+    fn taken_at_home(&self, shares: &BTreeMap<i32, Share>) -> Result<Taken, String> {
         let mut said = self.said;
-        let mut taken = BTreeMap::new();
+        let mut taken = Taken {
+            kitchen: BTreeMap::new(),
+            said: BTreeMap::new(),
+        };
         for (day, share) in shares.iter().filter(|(_, share)| !share.home.is_empty()) {
             let taken_here = Rice::of(&share.home) - self.taken_apart(*day);
             if said == 0 || !taken_here.is_any() {
-                taken.insert(*day, taken_here);
+                taken.kitchen.insert(*day, taken_here);
                 continue;
             }
-            if share.lacks.is_some() {
+            // Those who eat it on two evenings take as much as two dinners, unless something
+            // else does for one of them.
+            let asked = taken_here + of(share.lacks.as_ref());
+            let evening = self.evening(*day)?.or_less(asked);
+            let evenings = 1 + u32::from(asked.exceeds(evening));
+            let dinners = said.min(evenings);
+            said -= dinners;
+            taken.said.insert(*day, dinners);
+            if dinners < evenings {
+                taken.kitchen.insert(*day, taken_here - evening);
+            } else if share.lacks.is_some() {
                 return Err(format!(
                     "day {day}: {share:?}, though they say they have it"
                 ));
             }
-            said -= 1;
         }
         Ok(taken)
     }
@@ -992,7 +1289,7 @@ impl Family {
         if self.random.below(8) == 0 {
             return self.speak_of_home();
         }
-        match self.random.below(33 + spots) {
+        match self.random.below(37 + spots) {
             25..30 if self.is_untidy => {}
             0..6 => {
                 let who = self.someone();
@@ -1026,7 +1323,7 @@ impl Family {
                 let week = self.some_week();
                 self.have(week);
             }
-            24 => self.take_back(),
+            24 => self.take_back()?,
             25..30 => {
                 let week = self.some_week() - 1;
                 self.put_away(week)?;
@@ -1035,12 +1332,13 @@ impl Family {
                 let recipe = self.some_recipe();
                 self.place(one, other, &recipe);
             }
-            33..36 => {
+            33..37 => self.cook_twice(one, other),
+            37..40 => {
                 let week = self.some_week();
                 let only_tonight = self.random.below(3) == 0;
                 self.shop_untold(week, only_tonight);
             }
-            36.. => self.tell(),
+            40.. => self.tell(),
             _ => {}
         }
         Ok(())
@@ -1049,7 +1347,7 @@ impl Family {
     /// Compares the plan, the lists and the kitchen.
     fn check(&self) -> Result<(), String> {
         let shares = self.shares();
-        let at_home = self.taken_at_home(&shares)?;
+        let at_home = self.taken_at_home(&shares)?.kitchen;
         let from_kitchen: Rice = at_home.values().copied().sum();
         let from_kept: Rice = shares.keys().map(|day| self.taken_apart(*day)).sum();
         let mut from_baskets: BTreeMap<i32, Rice> = BTreeMap::new();
@@ -1059,7 +1357,7 @@ impl Family {
         let mut waiting: BTreeMap<i32, (Rice, bool)> = BTreeMap::new();
         for day in self.home.today..self.home.today + 28 {
             let Some(share) = shares.get(&day) else {
-                match self.is_dinner(day) {
+                match self.is_cooking(day) {
                     true => return Err(format!("day {day} needs rice, nobody knows")),
                     false => continue,
                 }
@@ -1177,11 +1475,21 @@ impl Family {
         let (lacks, had) = (of(share.lacks.as_ref()), of(share.had.as_ref()));
         let id = self.home.planned(day).and_then(|day| day.meal_id);
         let said = self.had.values().filter_map(|days| days.get(&day));
-        let mut said = said.filter(|(meal, _)| Some(*meal) == id).peekable();
+        let mut said = said.filter(|claim| Some(claim.meal) == id).peekable();
         if said.peek().is_none() && had.is_any() {
             return Err("nobody said they have it".to_owned());
         }
-        if said.any(|(_, there)| lacks.exceeds(*there)) {
+        let again = self.again(day).map_or(0, |again| self.eaters(again));
+        let again = self.needed_for(day, again).and_rounding();
+        // They said it of that evening only.
+        let since = |claim: &Claim| {
+            if claim.is_for_both {
+                Rice::default()
+            } else {
+                again
+            }
+        };
+        if said.any(|claim| lacks.exceeds(claim.there + since(claim))) {
             return Err("asked for what they have".to_owned());
         }
         if !(here + lacks + had).is_about(needed) {
@@ -1297,7 +1605,7 @@ impl Family {
             let shares = family.shares();
             of(shares.get(&today).and_then(|share| share.lacks.as_ref()))
         };
-        if !self.is_dinner(today) {
+        if !self.is_cooking(today) {
             return Ok(());
         }
         let missing = lacks(self);
@@ -1317,18 +1625,15 @@ impl Family {
         }
         let shares = self.shares();
         let share = &shares[&today];
-        match self.taken_at_home(&shares)?.get(&today) {
-            Some(rice) => self.kitchen -= *rice,
-            None if share.home.is_empty() => {}
-            None => self.said -= 1,
-        }
+        let taken = self.taken_at_home(&shares)?;
+        self.kitchen -= taken.kitchen.get(&today).copied().unwrap_or_default();
+        self.said -= taken.said.get(&today).copied().unwrap_or_default();
         self.kept -= self.taken_apart(today);
         *self.baskets.entry(week).or_default() -= of(share.basket.as_ref());
         let there = self.there();
         if Rice::default().exceeds(there) {
             return Err(format!("cooked from what is not there: {there:?}"));
         }
-        self.ticks.retain(|tick| tick.week != week);
         Ok(())
     }
 
@@ -1398,6 +1703,10 @@ const fn is_untidy(seed: u64) -> bool {
     seed % 5 < 2
 }
 
+fn offset_of(date: Date) -> i32 {
+    Home::day(0).until(date).expect("a span").get_days()
+}
+
 fn has_spoon(amounts: &Amounts) -> bool {
     amounts.keys().any(|unit| !is_sold(unit))
 }
@@ -1427,6 +1736,11 @@ fn no_dinner_lacks_rice_that_no_list_asks_for() {
 fn nobody_counts_on_meat_that_is_too_old() {
     live(1..=60, false, &MEAT);
     live(1..=60, true, &MEAT);
+}
+
+#[test]
+fn meat_that_went_bad_while_it_counted_as_gone_does_not_come_back() {
+    live([44638].into_iter(), false, &MEAT);
 }
 
 #[test]

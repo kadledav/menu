@@ -6,6 +6,16 @@ const SHOWN_MS = 6000;
 /** It may appear right under a finger that is about to tap something else. */
 const NEW_MS = 500;
 
+let left = null;
+/** What was `done` here can be taken back on the screen that is shown next. */
+export const leaveUndo = (done) => { left = done; };
+/** What the screen before this one left, once. */
+export function takeLeftUndo() {
+  const done = left;
+  left = null;
+  return done;
+}
+
 export function undoBar(undo) {
   let timer = 0;
   let since = 0;

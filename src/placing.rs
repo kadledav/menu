@@ -4,7 +4,7 @@ use jiff::civil::Date;
 use serde::Deserialize;
 
 use crate::error::AppError;
-use crate::moving::{Move, Shown, move_dinner};
+use crate::moving::{Move, Shown, move_apart};
 use crate::planner::{DayChange, change_day, eaters, find, portions_kept};
 use crate::store::{PlanDay, Store, Who};
 
@@ -44,7 +44,7 @@ pub fn place_meal(store: &Store, wish: &Place, today: Date) -> Result<(), AppErr
             to,
             nobody_cooks: false,
         };
-        move_dinner(store, &other, today)?;
+        move_apart(store, &other, &[on.date], today)?;
         on.revision += 1;
     }
     let change = DayChange {

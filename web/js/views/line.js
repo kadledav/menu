@@ -1,6 +1,7 @@
 // All about one line of the shopping list, on a sheet: whether they have it, the
 // dinners it is for, its department and what was added to it by hand.
 
+import { toBuy } from '../bunches.js';
 import { h, notice, sheet } from '../dom.js';
 import { tied } from '../format.js';
 
@@ -56,7 +57,7 @@ export const openLine = (line, departments, { change, have }) => sheet(tied(line
     notice(`Příště to bude rovnou v oddělení ${departments.find(({ code }) => code === target.value).title}.`);
   };
   return h('div', { class: 'line-sheet' },
-    line.quantity && h('p', { class: 'meta' }, `Koupit ${line.quantity}`),
+    line.quantity && h('p', { class: 'meta' }, `Koupit ${toBuy(line)}`),
     atHome(line, have, close),
     line.meals.length > 0 && [
       h('h3', {}, ['Na večeře', line.dinner_quantity].filter(Boolean).join(' · ')),

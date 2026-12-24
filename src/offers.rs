@@ -3,17 +3,22 @@
 
 use std::collections::{HashMap, HashSet};
 
+use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::Serialize;
 
 use crate::dates::{days_between, is_workday};
 use crate::dish::Dish;
 use crate::error::AppError;
-use crate::picker::{self, Candidate, FromHome, Wish};
+use crate::food::shown_name;
+use crate::need::{Need, needs_of};
+use crate::picker::{self, Alike, Candidate, FromHome, Turn, Wish};
+use crate::planner::is_free;
 use crate::refusal::Refusals;
 use crate::stock::Stock;
-use crate::store::{Meal, PlanDay, Settings, Store, Taste, Traits, Who};
+use crate::store::{Meal, PlanDay, Settings, Store, Taste, Traits, Twice, Who};
 use crate::text::fold;
+use crate::weather;
 
 /// Dinners further away make no difference to a pick.
 const NEARBY_DAYS: i32 = picker::LONGEST_REST_DAYS;
@@ -23,7 +28,11 @@ const MOST_OF_PROTEIN: usize = 2;
 /// Since the first dinner in the plan, before "never" says anything of a meal.
 const HISTORY_DAYS: i32 = 28;
 /// Whatever takes longer is rather for a weekend.
-const WORKDAY_MINUTES: u32 = 60;
+pub const WORKDAY_MINUTES: u32 = 60;
+/// Meals to choose from at once: as many photos as fit on the screen of a phone.
+pub const AT_ONCE: usize = 3;
+/// A dinner is put off by no more, as on the sheet that asks where to.
+const PUT_OFF_DAYS: i32 = 7;
 /// The most new dishes in one planning.
 const MOST_NEW: usize = 2;
 /// The chance of a new dish on each day after one was turned down.
@@ -62,6 +71,28 @@ pub struct Suggestion {
     pub uses_up: Vec<String>,
     /// It is offered for a working day, though it takes long.
     pub for_weekend: bool,
+    /// What the dinners of the days after would lack because of it.
+    pub takes: Vec<Taken>,
+}
+
+/// Food for a later dinner that another one would eat before.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Taken {
+    pub name: String,
+    /// The day of the later dinner; none for the one that is planned for this evening and
+    /// would go to another day.
+    pub date: Option<Date>,
+}
+
+/// What it takes to cook a meal.
+#[derive(Debug, Clone, Copy)]
+pub struct Effort {
+    pub meal_id: i64,
+    pub minutes: u32,
+    /// How many of its foods are not at home, without the basics.
+    pub lacks: usize,
+    pub out_of_season: bool,
+    pub turn: Turn,
 }
 
 /// The new dishes of a week that is being planned.
@@ -155,6 +186,126 @@ impl<'a> Offers<'a> {
         })
     }
 
+    /// Picks meals to choose from at once, up to `AT_ONCE`, as unlike one another as the
+    /// wish allows. With `new_dishes` the last one of them is a new dish, if any fits.
+    pub fn pick_several(
+        &self,
+        date: Date,
+        wish: &Wish,
+        new_dishes: bool,
+        mut random: impl FnMut() -> f64,
+    ) -> Vec<i64> {
+        let new = match new_dishes {
+            true => picker::pick(&self.candidates(date, wish, true), wish, &mut random),
+            false => None,
+        };
+        let mut wish = wish.clone();
+        let own = self.candidates(date, &wish, false);
+        let mut picked: Vec<i64> = Vec::new();
+        while picked.len() + usize::from(new.is_some()) < AT_ONCE {
+            let others = || picked.iter().chain(&new);
+            let alike = |id| {
+                let likeness = others().map(|other| self.likeness(id, *other));
+                likeness.max().unwrap_or(Alike::Nothing)
+            };
+            let next = match others().next() {
+                Some(_) => picker::pick_apart(&own, &wish, alike, &mut random),
+                None => picker::pick(&own, &wish, &mut random),
+            };
+            let Some(id) = next else { break };
+            wish.exclude.insert(id);
+            picked.push(id);
+        }
+        picked.extend(new);
+        picked
+    }
+
+    /// Picks one of these own meals.
+    pub fn pick_among(
+        &self,
+        among: &HashSet<i64>,
+        date: Date,
+        wish: &Wish,
+        random: impl FnMut() -> f64,
+    ) -> Option<i64> {
+        let mut candidates = self.candidates(date, wish, false);
+        candidates.retain(|candidate| among.contains(&candidate.meal_id));
+        picker::pick(&candidates, wish, random)
+    }
+
+    /// What it takes to cook each of the own meals that fit. Without those that do not say
+    /// how long they take or what they need.
+    pub fn efforts(&self, date: Date, wish: &Wish) -> Vec<Effort> {
+        let portions = self.portions(date, eaters(wish));
+        let effort = |(meal_id, turn)| {
+            let dish = self.find(meal_id).filter(|dish| !dish.foods().is_empty())?;
+            Some(Effort {
+                meal_id,
+                minutes: dish.meal.data.minutes?,
+                lacks: dish.missing(&self.stock, date, portions).deciding.len(),
+                out_of_season: dish.is_out_of_season(&self.stock, date, portions),
+                turn,
+            })
+        };
+        let turns = picker::turns(&self.candidates(date, wish, false), wish);
+        turns.into_iter().filter_map(effort).collect()
+    }
+
+    /// What the dinners after that day would lack because of this meal, basics aside.
+    pub fn takes(&self, id: i64, date: Date, who: Who) -> Result<Vec<Taken>, AppError> {
+        if !self.stock.is_shared() {
+            return Ok(Vec::new());
+        }
+        let (evenings, mut plan): (Vec<PlanDay>, Vec<PlanDay>) =
+            self.plan.iter().cloned().partition(|day| day.date == date);
+        let put_off = evenings.iter().find_map(|day| self.put_off(day, id));
+        plan.extend(put_off);
+        let needs = needs_of(self.store, plan.iter().filter(|day| day.date > date))?;
+        let before = Stock::planned(self.store, &plan)?;
+        let evening = evenings.iter().find(|day| day.who == who);
+        plan.push(PlanDay {
+            date,
+            who,
+            meal_id: Some(id),
+            revision: 0,
+            portions: evening.and_then(|day| day.portions),
+            twice: Twice::No,
+        });
+        let stock = Stock::planned(self.store, &plan)?;
+        let mut taken = taken(&before, &stock, &needs);
+        if let Some(put_off) = put_off {
+            let is_put_off = |taken: &&mut Taken| taken.date == Some(put_off.date);
+            taken
+                .iter_mut()
+                .filter(is_put_off)
+                .for_each(|taken| taken.date = None);
+        }
+        Ok(taken)
+    }
+
+    /// The dinner of an evening on the next free day, where it goes by default when `id`
+    /// comes instead of it. None when there is no such day, or nothing to put off.
+    fn put_off(&self, evening: &PlanDay, id: i64) -> Option<PlanDay> {
+        evening.meal_id.filter(|planned| *planned != id)?;
+        let mut days = (1..=PUT_OFF_DAYS).map(|days| evening.date.saturating_add(days.days()));
+        Some(PlanDay {
+            date: days.find(|date| is_free(&self.plan, *date))?,
+            ..*evening
+        })
+    }
+
+    /// Those of the meals, own or new, that are still on the list and fit the wish.
+    pub fn still_fit(&self, meals: &[i64], date: Date, wish: &Wish) -> Vec<i64> {
+        let mut candidates = self.candidates(date, wish, false);
+        candidates.extend(self.candidates(date, wish, true));
+        let fit: HashSet<i64> = picker::turns(&candidates, wish)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        let meals = meals.iter().copied();
+        meals.filter(|id| fit.contains(id)).collect()
+    }
+
     /// How many own meals can be picked without a repeat.
     pub fn choice(&self, date: Date, wish: &Wish) -> usize {
         picker::choice(&self.candidates(date, wish, false), wish)
@@ -173,7 +324,7 @@ impl<'a> Offers<'a> {
     /// A meal with the reasons for it, for those who will eat it.
     pub fn suggestion(&self, id: i64, date: Date, who: Who) -> Result<Suggestion, AppError> {
         let dish = self.find(id).ok_or(AppError::NotFound)?;
-        let missing = dish.missing(&self.stock, date, self.settings.portions(who));
+        let missing = dish.missing(&self.stock, date, self.portions(date, who));
         let days_since = self
             .plan
             .iter()
@@ -188,8 +339,34 @@ impl<'a> Offers<'a> {
             ingredients: dish.deciding(),
             uses_up: self.stock.used_up_by(dish.foods(), date),
             for_weekend: is_too_long(&dish.meal, date),
+            takes: self.takes(id, date, who)?,
             missing: missing.names(&self.store.asked_staples()?),
         })
+    }
+
+    /// For how many it is cooked: as somebody said about the evening, else as usual.
+    fn portions(&self, date: Date, who: Who) -> f64 {
+        let evening = |day: &&PlanDay| day.date == date && day.who == who;
+        match self.plan.iter().find(evening) {
+            Some(day) => self.settings.portions_on(day),
+            None => self.settings.portions(who),
+        }
+    }
+
+    fn likeness(&self, one: i64, other: i64) -> Alike {
+        let (Some(one), Some(other)) = (self.alike.get(&one), self.alike.get(&other)) else {
+            return Alike::Nothing;
+        };
+        let is_same = |one: &Option<String>, other: &Option<String>| one.is_some() && one == other;
+        if is_same(&one.group, &other.group) {
+            Alike::Group
+        } else if is_same(&one.protein, &other.protein) {
+            Alike::Protein
+        } else if is_same(&one.base, &other.base) {
+            Alike::Base
+        } else {
+            Alike::Nothing
+        }
     }
 
     fn has_history(&self, date: Date) -> bool {
@@ -207,7 +384,7 @@ impl<'a> Offers<'a> {
         if dish.foods().is_empty() {
             return None;
         }
-        let missing = dish.missing(&self.stock, date, self.settings.portions(who));
+        let missing = dish.missing(&self.stock, date, self.portions(date, who));
         let all = dish.deciding().max(1) as f64;
         Some(1.0 - missing.deciding.len() as f64 / all)
     }
@@ -226,10 +403,8 @@ impl<'a> Offers<'a> {
 
     /// Without those that nobody wants any more.
     fn candidates(&self, date: Date, wish: &Wish, tips: bool) -> Vec<Candidate> {
-        let who = match wish.for_kids {
-            true => Who::Family,
-            false => Who::Two,
-        };
+        let who = eaters(wish);
+        let portions = self.portions(date, who);
         let near = Nearby::of(date, &self.plan, &self.alike);
         let last = self.last_eaten(date);
         let dinners = self.plan.iter().filter(|day| day.meal_id.is_some());
@@ -258,6 +433,8 @@ impl<'a> Offers<'a> {
                     refused: self.refused.of(meal.id, date),
                     liked: meal.taste == Some(Taste::Often),
                     too_long: is_too_long(meal, date),
+                    out_of_season: dish.is_out_of_season(&self.stock, date, portions),
+                    lean: weather::lean(dish.weather(), date),
                     at_home: match wish.from_home {
                         FromHome::Anything => None,
                         FromHome::Rather | FromHome::Only => self.share_at_home(dish, date, who),
@@ -266,6 +443,24 @@ impl<'a> Offers<'a> {
                 }
             })
             .collect()
+    }
+}
+
+/// What these needs have in the one stock and would lack in the other, basics aside.
+pub fn taken(before: &Stock, after: &Stock, needs: &[Need]) -> Vec<Taken> {
+    let taken = before.robbed(after, needs).filter_map(|need| {
+        Some(Taken {
+            name: shown_name(need.names.iter().map(String::as_str))?,
+            date: Some(need.date),
+        })
+    });
+    taken.collect()
+}
+
+fn eaters(wish: &Wish) -> Who {
+    match wish.for_kids {
+        true => Who::Family,
+        false => Who::Two,
     }
 }
 
@@ -304,7 +499,8 @@ impl<'a> Nearby<'a> {
                 near.bases.extend(alike.base.as_deref());
                 near.proteins.extend(alike.protein.as_deref());
             }
-            if days < BALANCED_DAYS {
+            // The other evening of one cooking is no other dinner.
+            if days < BALANCED_DAYS && !matches!(day.twice, Twice::Again(_)) {
                 near.around
                     .extend(alike.protein.as_deref().map(|protein| (after, protein)));
             }
@@ -385,5 +581,28 @@ mod tests {
         assert_eq!(new(1, 0, 1), SECOND_NEW);
         assert_eq!(new(2, 0, 1), 0.0);
         assert_eq!(new(7, 9, 3), 0.0);
+    }
+
+    #[test]
+    fn a_dish_for_two_evenings_is_one_dinner_with_its_meat() {
+        let day = |day: i8, twice| PlanDay {
+            date: Date::constant(2026, 12, day),
+            who: Who::Family,
+            meal_id: Some(1),
+            revision: 1,
+            portions: None,
+            twice,
+        };
+        let beef = Traits {
+            protein: Some("hovezi".to_owned()),
+            ..Traits::default()
+        };
+        let alike = HashMap::from([(1, beef)]);
+        let is_often = |second| {
+            let plan = [day(21, Twice::No), day(22, second)];
+            Nearby::of(Date::constant(2026, 12, 24), &plan, &alike).is_often("hovezi")
+        };
+        assert!(is_often(Twice::No));
+        assert!(!is_often(Twice::Again(Date::constant(2026, 12, 21))));
     }
 }

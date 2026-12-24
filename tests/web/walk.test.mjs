@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  agreed, ending, isClash, isOfferValid, newWalk, question, review, whatChanged, withChange, withDay, withOpened,
+  agreed, ending, isClash, isOfferValid, losesDinner, newWalk, question, review, whatChanged, withChange, withDay, withOpened,
   withOurs, withRefused, withTheirs, withoutRefused,
 } from '../../web/js/walk.js';
 
@@ -141,6 +141,18 @@ test('whoever opens a day from the overview has seen what is planned there', asy
   // A decided day is settled by the buttons, not by looking at it.
   const decided = withOpened(take(walk, 0, SOUP), 0);
   assert.equal(isClash(decided.days[0]), true);
+});
+
+test('the other evening of a dish goes away with the dish', () => {
+  const [monday, tuesday] = [planned(0, { meal: STEW }), { ...planned(1, { meal: STEW }), cooked_on: DAYS[0] }];
+  const walk = walkOf(monday);
+  const says = (next) => losesDinner(next, tuesday);
+  assert.equal(says(walk), false, 'nothing was decided yet');
+  assert.equal(says(take(walk, 0, SOUP)), true);
+  assert.equal(says(withChange(walk, { state: 'nobody' })), true);
+  assert.equal(says(withChange(walk, { state: 'left' })), false);
+  assert.equal(says(take(walk, 0, STEW)), false);
+  assert.equal(losesDinner(take(walk, 0, SOUP), planned(1, { meal: STEW })), false);
 });
 
 test('past days and removed meals drop out', async () => {

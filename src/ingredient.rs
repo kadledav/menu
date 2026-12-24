@@ -200,6 +200,11 @@ impl Unit {
         }
     }
 
+    /// Does what is counted so come from a shelf, whatever it was when it was fresh?
+    pub fn is_tin(self) -> bool {
+        matches!(self.code(), "plechovka" | "konzerva" | "sklenice")
+    }
+
     /// A spoon or a pinch: nobody buys food by it.
     pub fn is_spoon(self) -> bool {
         matches!(self, Self::Counted(Counted { spoon: true, .. }))
@@ -406,7 +411,11 @@ fn split_remark(name: &str) -> (String, Option<String>) {
         _ => false,
     };
     let start = match word(0) {
-        first if words.len() > 1 && SOME.contains(&first) => 1,
+        first if words.len() > 1 && SOME.contains(&first) => {
+            // "pár lístků šalvěje": what it is counted by is no part of the food.
+            let is_counted = words.len() > 2 && unit(words[1]).is_some();
+            1 + usize::from(is_counted)
+        }
         _ if words.len() > 2 && is_remark(0) => 2,
         _ => 0,
     };
@@ -1272,6 +1281,32 @@ mod tests {
         ] {
             let unit = Unit::Piece;
             assert_eq!(Quantity { amount, unit }.to_string(), shown);
+        }
+    }
+
+    #[test]
+    fn a_few_leaves_are_no_part_of_the_name() {
+        for (line, name, note) in [
+            ("pár lístků šalvěje", "šalvěje", "pár lístků"),
+            (
+                "Několik snítek čerstvého tymiánu",
+                "čerstvého tymiánu",
+                "Několik snítek",
+            ),
+            (
+                "pár stroužků česneku, nadrobno",
+                "česneku",
+                "nadrobno, pár stroužků",
+            ),
+            ("pár lístků", "lístků", "pár"),
+            ("pár rajčat", "rajčat", "pár"),
+        ] {
+            let food = &parse_lines(line)[0];
+            assert_eq!(
+                (food.name.as_str(), food.note.as_deref()),
+                (name, Some(note))
+            );
+            assert_eq!(food.quantity, None);
         }
     }
 }

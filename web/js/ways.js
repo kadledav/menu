@@ -1,22 +1,28 @@
 // Ways back from what was done on one screen. Several may be open, but two buttons
 // "Vrátit" at once say nothing about which is which: only the last one is shown.
 
-export function waysBack() {
+/**
+ * `screen` is the element they are drawn in. It may not be on the page yet: a screen is
+ * drawn first and shown then.
+ */
+export function waysBack(screen) {
   let open = [];
-  /** Forgets those that were drawn over, and `other`. */
-  const without = (other) => open.filter((button) => button !== other && button.isConnected);
-  const show = () => open.forEach((button, index) => { button.hidden = index < open.length - 1; });
+  /** One that is drawn over does not count. It may be drawn again, see `drawn`. */
+  const show = (last = open.findLast((button) => screen.contains(button))) =>
+    open.forEach((button) => { button.hidden = button !== last; });
   return {
     /** A button of the action just done, before or after it is drawn. Returns it. */
     add(button) {
-      open = [...without(button), button];
-      show();
+      open = [...open.filter((other) => other !== button), button];
+      show(button);
       return button;
     },
     /** It was used; the one before it is the last one again. */
     drop(button) {
-      open = without(button);
+      open = open.filter((other) => other !== button);
       show();
     },
+    /** To be called when the screen is drawn again, with some of them or without. */
+    drawn: () => show(),
   };
 }

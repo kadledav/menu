@@ -2,13 +2,18 @@
 
 import { get, post, put } from '../api.js';
 import { dotted, h, icon, notice, redraw, sheet } from '../dom.js';
-import { addDays, dayMonth, forWhom, isWorkday, minutes, portions, shortDay, tied, weekday } from '../format.js';
+import { addDays, alsoOn, dayMonth, forWhom, fromDay, isWorkday, minutes, portions, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
 import { shop } from '../shop.js';
 import { dropWalk, openWalk } from '../walk.js';
 import { eatersField } from './eaters.js';
-import { openMove } from './move.js';
+import { changed, cookOnce, cookTwice, openMove } from './move.js';
 import { mealSelect } from './offer.js';
+import { openUncooked } from './uncooked.js';
+import { takeLeftUndo, undoBar } from './undo.js';
+
+/** So long somebody may remember that they did not cook; most food does not wait longer. */
+const DAYS_BACK = 7;
 
 /** Heading with arrows to the neighbouring weeks. */
 export function weekHeader(title, address, monday, current) {
@@ -22,6 +27,9 @@ export function weekHeader(title, address, monday, current) {
     arrow(-7, 'Předchozí týden', 'previous'),
     arrow(7, 'Další týden', 'next'));
 }
+
+/** A dinner of the past that was planned. */
+const notHad = ({ uncooked_name: name, cooked_on: cooked }) => `${tied(name)}: ${cooked ? 'nejedlo' : 'nevařilo'}\u00a0se`;
 
 export const noMeals = () => h('p', {},
   'V seznamu zatím nejsou žádná jídla. ', h('a', { href: '#/jidla/seznam' }, 'Zapsat jídla'));
@@ -40,25 +48,36 @@ export async function week(start, asked) {
     const past = day.date < today;
     const name = day.meal
       ? h('a', { href: `#/jidla/${day.meal.id}/${day.who}/${day.date}` }, tied(day.meal.name))
-      : h('span', { class: 'empty' }, day.who === 'nobody' ? 'Nevaříme' : past ? 'Nic zapsaného' : 'Zatím nic');
+      : h('span', { class: 'empty' }, day.is_uncooked ? notHad(day) : day.who === 'nobody' ? 'Nevaříme' : past ? 'Nic zapsaného' : 'Zatím nic');
     return h('li', { class: [past && 'past', day.date === today && 'today'].filter(Boolean).join(' ') },
       h('span', { class: 'day', 'aria-label': weekday(day.date) }, shortDay(day.date), h('small', {}, dayMonth(day.date))),
       day.meal ? thumb(day.meal) : h('span', { class: 'thumb none' }),
       h('div', { class: 'dish' }, name,
         (day.meal || day.portions) && h('small', {},
-          dotted(forWhom(day.who), day.portions && portions(day.portions), minutes(day.meal?.minutes)))),
-      !past && h('button', { class: 'icon-button', 'data-focus': `edit-${day.date}`, 'aria-label': `Změnit ${weekday(day.date)}`, onclick: () => editDay(day) }, icon('edit')));
+          dotted(day.cooked_on && fromDay(day.cooked_on), forWhom(day.who), day.portions && portions(day.portions),
+            !day.cooked_on && minutes(day.meal?.minutes), day.again && alsoOn(day.again)))),
+      !past && h('button', { class: 'icon-button', 'data-focus': `edit-${day.date}`, 'aria-label': `Změnit ${weekday(day.date)}`, onclick: () => editDay(day) }, icon('edit')),
+      past && (day.meal || day.is_uncooked) && day.date > addDays(today, -DAYS_BACK) && h('button', {
+        class: 'icon-button', 'data-focus': `edit-${day.date}`, 'aria-label': `Co bylo ${weekday(day.date)}`, onclick: () => lookBack(day),
+      }, icon('more')));
   };
 
   const draw = (fresh) => {
     days = fresh;
     redraw(list, days.map(row));
-    redraw(dock, ways());
+    redraw(actions, ways());
+  };
+
+  const lookBack = async ({ date }) => {
+    await openUncooked(date, today);
+    await reload();
   };
 
   const editDay = async (day) => {
     const { element: pick } = await mealSelect(day.meal?.id, h('option', { value: '' }, 'Zatím nic'));
-    let isMoving = false;
+    // What to do once the sheet is gone, and what was done.
+    let next = null;
+    let done = null;
     await sheet(`${weekday(day.date)} ${dayMonth(day.date)}`, (close) => {
       const eaters = eatersField(day, start);
       // Meals already offered in this sheet, so that each tap brings a new one.
@@ -89,13 +108,16 @@ export async function week(start, asked) {
         event.preventDefault();
         const who = eaters.who();
         const meal = pick.value && who !== 'nobody' ? Number(pick.value) : null;
-        await save(day, { who, meal_id: meal, portions: eaters.portions() });
+        const answer = await save(day, { who, meal_id: meal, portions: eaters.portions() });
+        if (answer.undo.length) done = changed(`${weekday(day.date)}: změněno`, answer);
         close();
       };
-      const move = () => {
-        isMoving = true;
+      const goOn = (open) => () => {
+        next = open;
         close();
       };
+      const twice = day.meal && !day.cooked_on && h('button', { type: 'button', class: 'plain', onclick: goOn(day.again ? cookOnce : cookTwice) },
+        day.again ? 'Uvařit jen na jeden den' : 'Uvařit i\u00a0na další den');
       return h('form', { onsubmit: submit },
         eaters.element,
         h('label', { for: 'pick' }, 'Jídlo'),
@@ -103,17 +125,27 @@ export async function week(start, asked) {
         h('div', { class: 'actions' },
           h('button', { class: 'primary' }, 'Uložit'),
           h('button', { type: 'button', onclick: suggest }, 'Navrhnout jiné')),
-        day.meal && h('button', { type: 'button', class: 'plain', onclick: move }, 'Přesunout na jiný den'));
+        twice,
+        day.meal && h('button', { type: 'button', class: 'plain', onclick: goOn(openMove) }, 'Přesunout na jiný den'));
     });
-    if (isMoving) await openMove(day, today);
+    if (next) done = await next(day, today);
     await reload();
+    if (done) undo.show(done.says, done.undo);
   };
+
+  const undo = undoBar(async (putBack) => {
+    await putBack();
+    await reload();
+  });
+  undo.element.classList.add('long');
+  const before = takeLeftUndo();
+  if (before) undo.show(before.says, before.undo);
 
   const over = addDays(monday, 6) < today;
   // One that nobody finished; it may be of another week.
   const unfinished = openWalk(today);
   const setup = `#/planovani${monday === current ? '' : `/${monday}`}`;
-  const dock = h('div', { class: 'actions dock' });
+  const actions = h('div', { class: 'actions' });
   /** Planning first, or the shopping once most of the working days ahead are planned. */
   const ways = () => {
     const ahead = days.filter(({ date }) => date >= today);
@@ -133,5 +165,6 @@ export async function week(start, asked) {
     count === 0 && noMeals(),
     !over && count > 0 && unfinished && h('p', { class: 'again' },
       h('a', { href: setup, onclick: dropWalk }, 'Začít plánovat znovu')),
-    !over && count > 0 && dock);
+    // The way back must not cover the buttons.
+    !over && count > 0 ? h('div', { class: 'dock' }, undo.element, actions) : undo.element);
 }

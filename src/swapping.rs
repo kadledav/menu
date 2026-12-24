@@ -5,13 +5,14 @@ use jiff::civil::Date;
 use serde::Serialize;
 
 use crate::dates::monday_of;
-use crate::dish::missing_of;
+use crate::dish::{Missing, missing_of};
 use crate::error::AppError;
+use crate::moving::{Move, Shown, move_dinner};
 use crate::need::needs_of;
-use crate::offers::is_too_long;
-use crate::planner::{DayView, eaters, find, view};
+use crate::offers::{Taken, is_too_long, taken};
+use crate::planner::{DayView, eaters, find, revision, view};
 use crate::stock::Stock;
-use crate::store::{Store, Who};
+use crate::store::{Meal, PlanDay, Store, Twice, Who};
 
 /// Two are read at a glance; "Přesunout" has all of them.
 const MOST: usize = 2;
@@ -22,43 +23,135 @@ pub struct Swap {
     pub day: DayView,
     /// Names of what is still to be bought for it, as in `Suggestion::missing`.
     pub missing: Vec<String>,
+    /// What a third dinner would lack then, as in `Suggestion::takes`.
+    pub takes: Vec<Taken>,
+}
+
+/// A dinner of another day with all its food bought already.
+#[derive(Debug)]
+pub struct Bought {
+    pub day: Shown,
+    pub meal_id: i64,
+    pub minutes: Option<u32>,
+    pub is_for_two_evenings: bool,
 }
 
 /// The dinners of the rest of this week that could be had today, those with their food at
-/// home first. Only when the children eat what they would get, on either of the days.
+/// home first.
 pub fn swaps(store: &Store, today: Date) -> Result<Vec<Swap>, AppError> {
     let plan = store.plan()?;
-    let stock = Stock::planned(store, &plan)?;
     let asked = store.asked_staples()?;
+    let mut others = others(store, &plan, today)?;
+    others.sort_by_key(|other| {
+        let lacks = other.tonight.missing.deciding.len() + other.tonight.takes.len();
+        (is_too_long(&other.meal, today), lacks, other.shown.date)
+    });
+    let shown = others.into_iter().take(MOST).map(|other| {
+        Ok(Swap {
+            day: view(store, &plan, other.shown.date)?,
+            missing: other.tonight.missing.names(&asked),
+            takes: other.tonight.takes,
+        })
+    });
+    shown.collect()
+}
+
+/// Those of them that need no shopping, basics aside, when those who eat tonight have them.
+pub fn bought(store: &Store, today: Date) -> Result<Vec<Bought>, AppError> {
+    let mut others = others(store, &store.plan()?, today)?;
+    others.retain(|other| {
+        other.tonight.missing.deciding.is_empty() && other.tonight.takes.is_empty()
+    });
+    let bought = others.into_iter().map(|other| Bought {
+        day: other.shown,
+        meal_id: other.meal.id,
+        minutes: other.meal.data.minutes,
+        is_for_two_evenings: other.is_for_two_evenings,
+    });
+    Ok(bought.collect())
+}
+
+/// What would be the matter with it if it was tonight.
+struct Tonight {
+    missing: Missing,
+    /// The food that a third dinner has now.
+    takes: Vec<Taken>,
+}
+
+/// More people may eat tonight than on the day the food was bought for, so this tries it.
+fn try_tonight(
+    store: &Store,
+    plan: &[PlanDay],
+    before: &Stock,
+    day: Shown,
+    today: Date,
+) -> Result<Tonight, AppError> {
+    let swap = Move {
+        from: day,
+        to: Shown {
+            date: today,
+            revision: revision(find(plan, today)),
+        },
+        nobody_cooks: false,
+    };
+    store.as_if(|store| {
+        move_dinner(store, &swap, today)?;
+        let plan = store.plan()?;
+        let stock = Stock::planned(store, &plan)?;
+        let tonight = needs_of(store, plan.iter().filter(|day| day.date == today))?;
+        let is_third = |other: &&PlanDay| other.date > today && other.date != day.date;
+        let rest = needs_of(store, plan.iter().filter(is_third))?;
+        Ok(Tonight {
+            missing: missing_of(&tonight, &stock),
+            takes: taken(before, &stock, &rest),
+        })
+    })
+}
+
+/// A dinner that could be had today, and what is still to be bought for it.
+struct Other {
+    shown: Shown,
+    is_for_two_evenings: bool,
+    meal: Meal,
+    tonight: Tonight,
+}
+
+/// All of them. Only when the children eat what they would get, on either of the days.
+fn others(store: &Store, plan: &[PlanDay], today: Date) -> Result<Vec<Other>, AppError> {
+    let stock = Stock::planned(store, plan)?;
     let suits = |meal: Option<i64>, who: Who| -> Result<bool, AppError> {
         Ok(match meal {
             Some(id) if who == Who::Family => store.meal(id)?.data.kids_eat,
             _ => true,
         })
     };
-    let planned_today = find(&plan, today).and_then(|day| day.meal_id);
-    let who = eaters(store, &plan, today)?;
+    let planned_today = find(plan, today).and_then(|day| day.meal_id);
+    let who = eaters(store, plan, today)?;
     let is_ahead = |date: Date| date > today && monday_of(date) == monday_of(today);
 
-    let mut swaps = Vec::new();
+    let mut others = Vec::new();
     for day in plan.iter().filter(|day| is_ahead(day.date)) {
-        let Some(id) = day.meal_id.filter(|id| planned_today != Some(*id)) else {
+        // What is not cooked yet cannot be had tonight.
+        let is_again = matches!(day.twice, Twice::Again(_));
+        let other = day.meal_id.filter(|_| !is_again);
+        let Some(id) = other.filter(|id| planned_today != Some(*id)) else {
             continue;
         };
         if !suits(Some(id), who)? || !suits(planned_today, day.who)? {
             continue;
         }
-        let missing = missing_of(&needs_of(store, std::iter::once(day))?, &stock);
-        let lacks = missing.deciding.len();
-        let swap = Swap {
-            day: view(store, &plan, day.date)?,
-            missing: missing.names(&asked),
+        let shown = Shown {
+            date: day.date,
+            revision: day.revision,
         };
-        swaps.push((is_too_long(&store.meal(id)?, today), lacks, swap));
+        others.push(Other {
+            shown,
+            is_for_two_evenings: day.twice != Twice::No,
+            meal: store.meal(id)?,
+            tonight: try_tonight(store, plan, &stock, shown, today)?,
+        });
     }
-    swaps.sort_by_key(|(is_too_long, lacks, swap)| (*is_too_long, *lacks, swap.day.date));
-    swaps.truncate(MOST);
-    Ok(swaps.into_iter().map(|(_, _, swap)| swap).collect())
+    Ok(others)
 }
 
 #[cfg(test)]
@@ -66,8 +159,8 @@ mod tests {
     use jiff::ToSpan;
 
     use super::*;
-    use crate::stock;
-    use crate::store::{MealData, PlanDay};
+    use crate::store::MealData;
+    use crate::{shopping, stock};
 
     /// Wednesday.
     const TODAY: Date = jiff::civil::date(2026, 12, 23);
@@ -95,6 +188,7 @@ mod tests {
                 meal_id: Some(self.0.add_meal(&meal).expect("added")),
                 revision: 0,
                 portions: None,
+                twice: Twice::No,
             };
             self.0.set_day(&day).expect("planned");
         }
@@ -140,6 +234,77 @@ mod tests {
         // Once they were asked whether they always have oil, and have not.
         stock::note_asked(&home.0, None).expect("noted");
         assert_eq!(home.swaps()[0].1, ["olej"]);
+    }
+
+    #[test]
+    fn it_counts_for_those_who_eat_tonight() {
+        let home = Home::new();
+        home.plan(1, Who::Two, "rýže", |_| ());
+        let monday = monday_of(TODAY);
+        for item in shopping::list(&home.0, monday, TODAY)
+            .expect("a list")
+            .items
+        {
+            let seen = serde_json::from_value(serde_json::json!(item)).expect("a line");
+            shopping::tick(&home.0, monday, TODAY, &seen, "a tick").expect("ticked");
+        }
+        home.plan(0, Who::Two, "tofu", |_| ());
+        assert_eq!(home.swaps(), [("rýže".to_owned(), vec![])]);
+        let day = home.0.plan().expect("the plan")[0];
+        let guests = PlanDay {
+            portions: Some(7),
+            ..day
+        };
+        home.0.set_day(&guests).expect("planned");
+        assert_eq!(home.swaps(), [("rýže".to_owned(), named(&["rýže"]))]);
+        // More was bought, but a part of it is for a third dinner.
+        let more = |meal: &mut MealData| meal.ingredients = "900 g rýže".to_owned();
+        home.plan(2, Who::Two, "nákyp", more);
+        for (index, item) in shopping::list(&home.0, monday, TODAY)
+            .expect("a list")
+            .items
+            .iter()
+            .enumerate()
+        {
+            let seen = serde_json::from_value(serde_json::json!(item)).expect("a line");
+            shopping::tick(&home.0, monday, TODAY, &seen, &format!("more {index}"))
+                .expect("ticked");
+        }
+        let rice = swaps(&home.0, TODAY)
+            .expect("swaps")
+            .into_iter()
+            .find(|swap| swap.day.date == TODAY + 1.day())
+            .expect("the rice");
+        assert!(rice.missing.is_empty(), "{:?}", rice.missing);
+        let taken = Taken {
+            name: "rýže".to_owned(),
+            date: Some(TODAY + 2.days()),
+        };
+        assert_eq!(rice.takes, [taken]);
+        // One that takes nothing from anybody goes before it.
+        home.plan(3, Who::Two, "losos", |_| ());
+        home.has("losos");
+        assert_eq!(home.swaps()[0].0, "losos");
+    }
+
+    #[test]
+    fn what_is_not_cooked_yet_cannot_be_had_tonight() {
+        let home = Home::new();
+        home.plan(1, Who::Two, "guláš", |_| ());
+        let plan = home.0.plan().expect("a plan");
+        let other = PlanDay {
+            date: TODAY + 2.days(),
+            twice: Twice::Again(TODAY + 1.day()),
+            revision: 0,
+            ..plan[0]
+        };
+        home.0.set_day(&other).expect("planned");
+        let days: Vec<Date> = swaps(&home.0, TODAY)
+            .expect("swaps")
+            .iter()
+            .map(|swap| swap.day.date)
+            .collect();
+        assert_eq!(days, [TODAY + 1.day()]);
     }
 
     #[test]

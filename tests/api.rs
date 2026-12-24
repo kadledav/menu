@@ -355,7 +355,8 @@ async fn fills_a_week_without_repeats_and_keeps_what_is_planned() {
     let week = client
         .call("POST", &format!("/api/week/{monday}"), request)
         .await
-        .body;
+        .body["days"]
+        .take();
 
     let mut ids: Vec<i64> = (0..6)
         .map(|n| week[n]["meal"]["id"].as_i64().expect("a meal"))
@@ -436,6 +437,13 @@ async fn a_removed_meal_leaves_the_plan_and_does_not_come_back() {
     client.add_meal("Rizoto", true, "").await;
 }
 
+/// The answer to a change has the day, and more.
+fn assert_answered(day: &Value, answer: &Value) {
+    for (key, value) in day.as_object().expect("a day") {
+        assert_eq!(value, &answer[key], "{key}");
+    }
+}
+
 #[tokio::test]
 async fn a_stale_page_cannot_change_a_day() {
     let client = Client::logged_in().await;
@@ -453,14 +461,14 @@ async fn a_stale_page_cannot_change_a_day() {
     assert_eq!(second.status, StatusCode::CONFLICT);
     assert!(second.body["message"].is_string());
     let stored = client.day(today()).await;
-    assert_eq!(stored, first.body);
+    assert_answered(&stored, &first.body);
     assert_eq!(stored["meal"]["id"], stew);
 
     // Then one of them changes it, and the other changes only who eats.
     let changed = client.set_day(&stored, "two", Some(fish)).await;
     let tap = client.set_day(&stored, "family", Some(stew)).await;
     assert_eq!(tap.status, StatusCode::CONFLICT);
-    assert_eq!(client.day(today()).await, changed.body);
+    assert_answered(&client.day(today()).await, &changed.body);
     // A revision nobody has seen is wrong too.
     let mut future = changed.body.clone();
     future["revision"] = json!(99);
@@ -503,7 +511,7 @@ async fn a_week_is_planned_whole_or_not_at_all() {
     );
     assert_eq!(first.status, StatusCode::OK);
     assert_eq!(second.status, StatusCode::CONFLICT);
-    assert_eq!(client.get(&path).await, first.body);
+    assert_eq!(client.get(&path).await, first.body["days"]);
 
     // One day changed since: the other six stay too.
     let mut days = days;
@@ -1097,9 +1105,9 @@ async fn planning_a_week_never_wipes_it() {
         if let Some(replan) = replan {
             request["replan"] = json!(replan);
         }
-        let answer = client.call("POST", &path, request).await;
+        let mut answer = client.call("POST", &path, request).await;
         assert_eq!(answer.status, StatusCode::OK);
-        answer.body
+        answer.body["days"].take()
     };
     let planned = ask(None).await;
     assert_eq!(planned[0]["meal"]["id"], chosen);
@@ -1138,7 +1146,7 @@ async fn planning_again_keeps_a_meal_that_nothing_else_replaces() {
     let path = format!("/api/week/{monday}");
     let planned = client.call("POST", &path, request).await;
     assert_eq!(planned.status, StatusCode::OK);
-    assert_eq!(planned.body[0]["meal"]["id"], goulash);
+    assert_eq!(planned.body["days"][0]["meal"]["id"], goulash);
 }
 
 #[tokio::test]

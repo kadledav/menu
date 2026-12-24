@@ -559,6 +559,21 @@ fn food_that_is_still_there_does_for_the_whole_line() {
 }
 
 #[test]
+fn a_dish_for_two_evenings_counts_twice_in_the_line() {
+    let mut home = Home::new();
+    home.say("vejce");
+    home.today = 21;
+    for cooked in [21, 23, 25] {
+        home.plan_all([cooked], EGGS);
+        home.twice(cooked, None);
+    }
+    assert_eq!(home.lines(3), ["vejce 24× BUY"]);
+    home.still(3, "vejce");
+    assert_eq!(home.lines(3), ["vejce 24× HOME"]);
+    assert_eq!(home.food("vejce").expect("eggs").said_for, Some(6));
+}
+
+#[test]
 fn a_spoon_for_the_last_dinner_of_the_line_is_left() {
     let mut home = Home::new();
     home.say("med");

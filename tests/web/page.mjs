@@ -1,5 +1,8 @@
 // A stand-in for the page, as much of it as the drawing of a card needs.
 
+/** What the page was scrolled to, the last one at the end. */
+export const scrolledTo = [];
+
 class Element {
   constructor(tag) {
     Object.assign(this, { tag, children: [], attributes: new Map(), listeners: {}, hidden: false, inert: false });
@@ -7,16 +10,33 @@ class Element {
 
   setAttribute(name, value) { this.attributes.set(name, value); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
+  get classList() { return { add: (name) => this.setAttribute('class', `${this.getAttribute('class') ?? ''} ${name}`.trim()) }; }
   addEventListener(type, listener) { this.listeners[type] = listener; }
   append(...children) { for (const child of children) this.insertBefore(child, null); }
-  contains() { return false; }
+  contains(other) { return other === this || Boolean(other?.parent && this.contains(other.parent)); }
+  get isConnected() { return document.body.contains(this); }
+  get childNodes() { return this.children; }
 
   insertBefore(child, before) {
     if (child instanceof Element) child.parent = this;
     this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
   }
 
-  remove() { this.parent.children = this.parent.children.filter((child) => child !== this); }
+  replaceChildren(...children) {
+    for (const child of this.children) if (child instanceof Element) child.parent = null;
+    this.children = [];
+    this.append(...children);
+  }
+
+  querySelector() { return null; }
+  scrollIntoView() { scrolledTo.push(this); }
+  getBoundingClientRect() { return { top: 0 }; }
+  showModal() {}
+  remove() {
+    this.parent.children = this.parent.children.filter((child) => child !== this);
+    this.parent = null;
+  }
+
 
   get textContent() { return this.children.map((child) => child.textContent ?? child).join(''); }
   set textContent(text) { this.children = [text]; }
@@ -24,9 +44,10 @@ class Element {
   /** All elements in it. */
   get all() { return this.children.flatMap((child) => (child instanceof Element ? [child, ...child.all] : [])); }
 
-  /** Knows only `[name="value"]`. */
+  /** Knows only `[name="value"]` and tags; of anything else there is none. */
   querySelectorAll(selector) {
-    const [, name, value] = /^\[([\w-]+)="(.*)"\]$/.exec(selector);
+    const [, name, value] = /^\[([\w-]+)="(.*)"\]$/.exec(selector) ?? [];
+    if (!name) return this.all.filter(({ tag }) => tag === selector);
     return this.all.filter((element) => element.getAttribute(name) === value);
   }
 
@@ -40,8 +61,15 @@ class Element {
 globalThis.document = {
   activeElement: null,
   createElement: (tag) => new Element(tag),
+  createElementNS: (_, tag) => new Element(tag),
   addEventListener: () => {},
+  body: new Element('body'),
 };
+globalThis.addEventListener = () => {};
+globalThis.matchMedia = () => ({ matches: true });
+globalThis.scrollY = 0;
+globalThis.innerHeight = 700;
+globalThis.requestAnimationFrame = (draw) => setTimeout(draw);
 globalThis.ResizeObserver = class { observe() {} };
 
 /** The button with this text. */

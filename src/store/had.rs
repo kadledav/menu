@@ -26,6 +26,10 @@ pub struct HadDinner {
     pub meal_id: i64,
     /// This much of it was at home or bought already. What they have is the rest.
     pub on_top_of: Amounts,
+    /// It was cooked for two evenings when somebody said it. Otherwise what another evening
+    /// needs since has to be bought.
+    #[serde(default)]
+    pub twice: bool,
 }
 
 impl Store {

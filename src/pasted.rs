@@ -60,6 +60,7 @@ pub fn read(text: &str) -> Option<Pasted> {
             Some(Part::Rest) => {}
         }
     }
+    before.retain(|line| !is_path(line.text));
     let is_step_there = has_steps || before.iter().any(|line| is_step(line.text));
     let is_above_foods = is_step_there && before.get(1).is_some_and(|line| has_amount(line.text));
     let is_named = before.first().is_some_and(|line| {
@@ -199,6 +200,11 @@ fn is_dish(line: &str) -> bool {
 
 fn could_be_name(line: &str) -> bool {
     line.chars().count() <= LONGEST_NAME && !line.ends_with(['.', ':']) && !has_amount(line)
+}
+
+/// "Recepty » Polévky", the way to the page.
+fn is_path(line: &str) -> bool {
+    line.contains(['»', '›'])
 }
 
 /// A sentence or a numbered line, unlike an ingredient.

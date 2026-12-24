@@ -5,7 +5,7 @@ use crate::dates::monday_of;
 use crate::moving::{Move, Shown, move_dinner};
 use crate::planner::{find, revision};
 use crate::shopping::{Seen, list, stock_bought, tick, untick};
-use crate::store::{MealData, PlanDay, Who};
+use crate::store::{MealData, PlanDay, Twice, Who};
 
 /// Wednesday; the dinners are planned from it on.
 const TODAY: Date = jiff::civil::date(2026, 12, 23);
@@ -51,6 +51,7 @@ impl Home {
             meal_id,
             revision,
             portions,
+            twice: Twice::No,
         };
         self.0.set_day(&day).expect("planned");
     }

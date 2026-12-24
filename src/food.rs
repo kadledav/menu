@@ -10,9 +10,11 @@ use crate::text::fold;
 
 mod forms;
 mod mentions;
+mod renamed;
 
 pub use forms::basic_name;
 pub use mentions::{How, Named, Place, is_verb, short_name};
+pub use renamed::{ANY_SCHEMA, key_today, keys_today};
 
 /// Words that do not change what is bought, as stems.
 const IGNORED: &[&str] = &[
@@ -32,9 +34,15 @@ const IGNORED: &[&str] = &[
 ];
 /// Ignored words that do matter next to this food: fresh cheese is a kind of
 /// cheese, a grated roll is breadcrumbs, and so it is with coconut
-/// and gingerbread.
+/// and gingerbread. Herbs and spices that are mostly dried are bought fresh for one dinner.
 const NOT_IGNORED_WITH: &[(&str, &str)] = &[
+    ("cerstv", "chill"),
+    ("cerstv", "kurkum"),
+    ("cerstv", "majorank"),
+    ("cerstv", "oregan"),
+    ("cerstv", "rozmaryn"),
     ("cerstv", "syr"),
+    ("cerstv", "tymian"),
     ("strouhan", "housk"),
     ("strouhan", "kokos"),
     ("strouhan", "pernik"),
@@ -100,6 +108,7 @@ const KINDS: &[(&str, &[&str])] = &[
     ("olej olivov", &["extr", "panensk"]),
     ("paprik", &["bil", "cerven", "oranzov", "zelen", "zlut"]),
     ("parmazan", &["syr"]),
+    ("pepr", &["kulick"]),
     ("piv", &["svetl"]),
     ("protlak", &["rajcatov"]),
     ("rajce", &["cherr", "kerikov", "koktejlov"]),
@@ -116,6 +125,7 @@ const KINDS: &[(&str, &[&str])] = &[
         &[
             "himalajsk",
             "hrub",
+            "hrubozrnn",
             "jedl",
             "jemn",
             "jodidovan",
@@ -210,14 +220,23 @@ const STAPLES: &[&str] = &[
     "granulovaný česnek",
     "hřebíček",
     "chilli",
-    "chilli vločky",
+    "chilli prášek",
+    "cukr moučka",
     "garam masala",
+    "italské koření",
+    "chilli vločky",
     "jalovec",
     "kari",
     "kmín",
+    "kumín",
     "kurkuma",
     "majoránka",
+    "mletá kurkuma",
     "mletá paprika",
+    "mletá pálivá paprika",
+    "mletá sladká paprika",
+    "mletá uzená paprika",
+    "mleté chilli",
     "mletý zázvor",
     "mletý koriandr",
     "muškátový květ",
@@ -226,12 +245,14 @@ const STAPLES: &[&str] = &[
     "balzamikový ocet",
     "jablečný ocet",
     "vinný ocet",
+    "bílý balzamikový ocet",
     "bílý vinný ocet",
     "červený vinný ocet",
     "oregano",
+    "provensálské bylinky",
+    "provensálské koření",
     "bylinky na pizzu",
     "italské bylinky",
-    "provensálské bylinky",
     "pálivá paprika",
     "rozmarýn",
     "římský kmín",
@@ -239,10 +260,12 @@ const STAPLES: &[&str] = &[
     "skořice",
     "sladká paprika",
     "sušená bazalka",
+    "sušená majoránka",
     "sušená cibule",
     "sušená petržel",
     "sušená petrželka",
     "sušené bylinky",
+    "sušené oregano",
     "sušený česnek",
     "sušený kopr",
     "sušený libeček",
@@ -273,6 +296,8 @@ const IRREGULAR: &[(&str, &[&str])] = &[
     ("koreni", &["koreni", "korenim"]),
     ("kridl", &["kridel"]),
     ("kroup", &["krup"]),
+    // Without diacritics as müsli.
+    ("musle", &["musle"]),
     ("kure", &["kure", "kurete", "kurat", "kurata"]),
     ("ocet", &["octa", "octu", "octem"]),
     ("piti", &["piti"]),
@@ -288,6 +313,14 @@ const IRREGULAR: &[(&str, &[&str])] = &[
             "vejce", "vejci", "vajec", "vajicko", "vajicka", "vajicek", "vajicku",
         ],
     ),
+];
+/// Stems of words that are spelled in two ways, and the one that keys have. For keys that
+/// are stored already an entry here is enough, see `keys_today`.
+const SPELLED_ALSO: &[(&str, &str)] = &[
+    ("balsamikov", "balzamikov"),
+    ("bryndz", "brynz"),
+    ("chil", "chill"),
+    ("cil", "chill"),
 ];
 /// Genitives that look like a nominative.
 const GENITIVES: &[&str] = &[
@@ -355,6 +388,11 @@ impl Food {
     /// does and so do the harmless kinds of it: "hladká mouka" for "mouka".
     /// Two foods written together do for each of them.
     pub fn does_for(&self, needed: &Self) -> bool {
+        // Asked thousands of times for every offer, and mostly about foods that have
+        // nothing in common.
+        if !needed.words.iter().any(|word| self.words.contains(word)) {
+            return false;
+        }
         if self == needed {
             return true;
         }
@@ -614,7 +652,14 @@ fn stem(word: &str) -> String {
     {
         return format!("{start}{}", &last[1..]);
     }
-    stem.to_owned()
+    spelled(stem).to_owned()
+}
+
+/// The stem as keys have it.
+fn spelled(stem: &str) -> &str {
+    let mut also = SPELLED_ALSO.iter();
+    also.find(|(other, _)| *other == stem)
+        .map_or(stem, |(_, usual)| usual)
 }
 
 const VOWELS: [char; 6] = ['a', 'e', 'i', 'o', 'u', 'y'];
@@ -663,6 +708,28 @@ mod tests {
     }
 
     #[test]
+    fn foods_with_nothing_in_common_are_told_apart_early_and_rightly() {
+        let names = STAPLES.iter().chain(&[
+            "olej na smažení",
+            "sušená majoránka",
+            "sůl a pepř",
+            "hladká mouka",
+            "kuřecí prsa",
+            "sýr na smažení",
+            "smetana ke šlehání",
+        ]);
+        let foods: Vec<Food> = names.map(|name| food(name)).collect();
+        for there in &foods {
+            for needed in &foods {
+                let (home, wanted) = (there.plain(), needed.plain());
+                let is_kind = home.parts().iter().any(|part| part.is_kind_of(&wanted));
+                let is_enough = there == needed || is_kind;
+                assert_eq!(there.does_for(needed), is_enough, "{there:?}, {needed:?}");
+            }
+        }
+    }
+
+    #[test]
     fn staples_are_what_most_kitchens_have() {
         for staple in [
             "sůl",
@@ -677,6 +744,18 @@ mod tests {
             "bobkový list",
             "bílý vinný ocet",
             "rozmarýn sušený",
+            "balzamikový ocet",
+            "balsamikový ocet",
+            "balsamikového octa",
+            "extra panenský olivový olej",
+            "hrubozrnná sůl",
+            "kuličky pepře",
+            "čili",
+            "mletá sladká paprika",
+            "uzená mletá paprika",
+            "sušené oregano",
+            "provensálské bylinky",
+            "čerstvě mletý černý pepř",
             "sladká paprika",
             "mleté sladké papriky",
             "mletá uzená paprika",
@@ -684,7 +763,6 @@ mod tests {
             "olivový olej na pánev",
             "mouky na podsypání",
             "sušená majoránka",
-            "extra panenský olivový olej",
             "vanilkový cukr",
             "prášek do pečiva",
             "hovězí bujón",
@@ -709,6 +787,21 @@ mod tests {
             "sůl a máslo",
             "kari pasta",
             "sezamový olej",
+            "nesolené máslo",
+            "makarony",
+            "mletý mák",
+            "rumpsteak",
+            "sůl do myčky",
+            "tuňák v oleji",
+            "čerstvé oregano",
+            "čerstvého tymiánu",
+            "rozmarýn čerstvý",
+            "čerstvé chilli",
+            "čerstvá kurkuma",
+            "čerstvá majoránka",
+            "chilli papričky",
+            "balsamikový krém",
+            "cukrový hrášek",
             "máslo na vymazání",
             "rýže na sushi",
             "kuřecí maso a koření",
@@ -768,6 +861,10 @@ mod tests {
             &["třešně", "třešní", "třešeň"],
             &["pórek", "pórku", "pór"],
             &["kedluben", "kedlubny", "kedlubnu"],
+            // Spelled in two ways.
+            &["balzamikový ocet", "balsamikový ocet", "balsamikového octa"],
+            &["brynza", "bryndza", "brynzy", "bryndzu"],
+            &["chilli", "čili", "chili"],
         ] {
             for name in same {
                 assert_eq!(food(name), food(same[0]), "{name}");
@@ -795,6 +892,9 @@ mod tests {
             ("pita", "pití"),
             ("kokos", "strouhaný kokos"),
             ("perník", "strouhaný perník"),
+            ("rozmarýn", "čerstvý rozmarýn"),
+            ("mák", "makarony"),
+            ("müsli", "mušle"),
         ] {
             assert_ne!(food(one), food(other), "{one}, {other}");
         }
