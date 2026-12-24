@@ -98,6 +98,19 @@ impl Store {
         Ok(())
     }
 
+    /// The time for cooking on working days, as said when a week was planned the last
+    /// time; none when it does not matter.
+    pub fn workday_minutes(&self) -> Result<Option<u32>, AppError> {
+        let sql = "SELECT workday_minutes FROM settings";
+        Ok(self.db.query_row(sql, [], |row| row.get(0))?)
+    }
+
+    pub fn set_workday_minutes(&self, minutes: Option<u32>) -> Result<(), AppError> {
+        self.db
+            .execute("UPDATE settings SET workday_minutes = ?1", [minutes])?;
+        Ok(())
+    }
+
     /// The days of the week the household decided about so far.
     pub fn habits(&self) -> Result<Vec<HabitDay>, AppError> {
         Ok(self

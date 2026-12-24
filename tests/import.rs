@@ -133,7 +133,7 @@ async fn imports_once_and_updates_only_when_asked() {
     folder.write_meals(&meals);
 
     let (ok, said) = import(&folder.0, &server, &[]).await;
-    assert!(ok && said.contains("2 added"), "{said}");
+    assert!(ok && said.contains("přidáno: 2"), "{said}");
     let first = stored(&folder);
     assert_eq!(first[1].slug.as_deref(), Some("palacinky"));
     assert_eq!(first[1].data.ingredients, "mléko 500 ml\nvejce 2 ks");
@@ -146,13 +146,16 @@ async fn imports_once_and_updates_only_when_asked() {
     meals[0]["steps"] = json!(["Jinak."]);
     folder.write_meals(&meals);
     let (ok, said) = import(&folder.0, &server, &[]).await;
-    assert!(ok && said.contains("1 given a photo, 1 skipped"), "{said}");
+    assert!(
+        ok && said.contains("doplněno (fotka): 1, přeskočeno: 1"),
+        "{said}"
+    );
     let second = stored(&folder);
     assert_eq!(second[1].data.steps, "Smíchat.\nUsmažit.");
     assert!(second[0].photo.is_some());
 
     let (ok, said) = import(&folder.0, &server, &["--update"]).await;
-    assert!(ok && said.contains("2 updated"), "{said}");
+    assert!(ok && said.contains("přepsáno: 2"), "{said}");
     let third = stored(&folder);
     assert_eq!(third.len(), 2);
     assert_eq!(third[1].id, first[1].id);
@@ -183,11 +186,11 @@ async fn a_name_does_not_stand_for_another_slug() {
             assert_eq!(gulas.photo, None, "the photo is of another meal");
             if options.is_empty() {
                 // The stored meal keeps its name, so nobody else can have it.
-                assert!(!ok && said.contains("1 skipped"), "{said}");
+                assert!(!ok && said.contains("přeskočeno: 1"), "{said}");
                 assert!(said.contains("Jídlo „Segedín“ už v seznamu je."), "{said}");
                 assert_eq!(meals.len(), 1);
             } else {
-                let done = ["1 added, 1 updated", "2 updated"][run];
+                let done = ["přepsáno: 1, přidáno: 1", "přepsáno: 2"][run];
                 assert!(ok && said.contains(done), "{said}");
                 assert_eq!(gulas.data.name, "Guláš");
                 assert!(meals.iter().any(|meal| {
@@ -218,7 +221,7 @@ async fn says_what_is_wrong_with_the_address_or_the_password() {
         "http://bad host/",
     ] {
         let (ok, said) = import(&folder.0, address, &[]).await;
-        assert!(!ok && said.contains("is not an address like"), "{said}");
+        assert!(!ok && said.contains("není adresa jako"), "{said}");
     }
 
     // Other servers: a page for everything, and other JSON.
@@ -249,12 +252,12 @@ async fn says_what_is_wrong_with_the_address_or_the_password() {
         for path in ["", "/večeře a oběd"] {
             let (ok, said) = import(&folder.0, &format!("http://{address}{path}"), &[]).await;
             assert!(
-                !ok && said.contains("is not a menu server") && !said.contains("Traceback"),
+                !ok && said.contains("tahle aplikace neběží") && !said.contains("Traceback"),
                 "{number}: {said}"
             );
-            if said.contains("failed") {
+            if said.contains("nepovedlo se") {
                 // With a photo and without one.
-                assert!(said.contains("2 failed"), "{number}: {said}");
+                assert!(said.contains("nepovedlo se (2)"), "{number}: {said}");
             }
         }
     }
@@ -263,7 +266,10 @@ async fn says_what_is_wrong_with_the_address_or_the_password() {
     for closed_stdin in [false, true] {
         let (ok, said) = run(&folder.0, &server, &[], None, closed_stdin).await;
         assert!(!ok && !said.contains("Traceback"), "{said}");
-        assert!(said.contains("no password: set MENU_PASSWORD"), "{said}");
+        assert!(
+            said.contains("chybí heslo: nastavte MENU_PASSWORD"),
+            "{said}"
+        );
     }
 }
 
@@ -305,13 +311,13 @@ async fn leaves_no_meal_half_done() {
     ] {
         folder.write_meals(&json!([meal("ok", "Dobré jídlo", Some("ok.jpg")), wrong]));
         let (ok, said) = import(&folder.0, &server, &[]).await;
-        assert!(!ok && said.contains("nothing was sent"), "{said}");
+        assert!(!ok && said.contains("nic se neposlalo"), "{said}");
         assert!(!said.contains("Traceback"), "{said}");
     }
     let too_deep = "[".repeat(200_000);
     folder.write("recipes.json", too_deep.as_bytes());
     let (ok, said) = import(&folder.0, &server, &[]).await;
-    assert!(!ok && said.contains("nested too deeply"), "{said}");
+    assert!(!ok && said.contains("příliš mnoho úrovní"), "{said}");
     assert!(stored(&folder).is_empty());
 
     // The server refuses one meal: the others get through.
@@ -323,7 +329,7 @@ async fn leaves_no_meal_half_done() {
     ]));
     let (ok, said) = import(&folder.0, &server, &[]).await;
     assert!(
-        !ok && said.contains("1 added") && said.contains("1 failed"),
+        !ok && said.contains("přidáno: 1") && said.contains("nepovedlo se (1)"),
         "{said}"
     );
     let names: Vec<String> = stored(&folder).into_iter().map(|m| m.data.name).collect();
@@ -363,7 +369,7 @@ async fn tips_and_categories_come_from_their_own_files() {
     let (ok, said) = import(&folder.0, &server, &options).await;
     assert!(ok, "{said}");
     assert!(
-        said.contains("4 meals: 2 added, 1 given categories, 1 skipped"),
+        said.contains("Jídel celkem 4: doplněno (kategorie): 1, přeskočeno: 1, přidáno: 2"),
         "{said}"
     );
     let base_of = |meals: &[menu::store::Meal], name: &str| {
@@ -377,7 +383,10 @@ async fn tips_and_categories_come_from_their_own_files() {
     assert_eq!(new[1].traits.group, None);
     // Again nothing happens.
     let (ok, said) = import(&folder.0, &server, &options).await;
-    assert!(ok && said.contains("4 meals: 4 skipped"), "{said}");
+    assert!(
+        ok && said.contains("Jídel celkem 4: přeskočeno: 4"),
+        "{said}"
+    );
 
     // Somebody takes a tip and corrects a recipe; an update respects both.
     {
@@ -396,7 +405,7 @@ async fn tips_and_categories_come_from_their_own_files() {
     let (ok, said) = import(&folder.0, &server, &options).await;
     assert!(ok, "{said}");
     assert!(
-        said.contains("1 left as changed in the app, 3 updated"),
+        said.contains("ponecháno, jak je upravené v aplikaci: 1, přepsáno: 3"),
         "{said}"
     );
     let ours = stored(&folder);
@@ -424,7 +433,7 @@ async fn a_category_taken_away_stays_away() {
     let (ok, said) = import(&folder.0, &server, &options).await;
     assert!(ok, "{said}");
     assert!(
-        said.contains("1 slugs of the categories match no meal: preklep"),
+        said.contains("Kategorie, ke kterým žádné jídlo není (1): preklep"),
         "{said}"
     );
 

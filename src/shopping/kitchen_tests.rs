@@ -11,10 +11,12 @@ use super::{Item, list, note_eaten, stock_bought};
 use crate::changes;
 use crate::moving::{Move, Shown, move_dinner};
 use crate::need::needs_of;
+use crate::placing::{Place, place_meal};
 use crate::planner::{find, portions_kept, revision};
 use crate::recipe::{Kitchen, recipe};
 use crate::stock::{self, Stock};
 use crate::store::{Editor, MealData, PlanDay, Settings, Store, Who};
+use crate::today;
 
 mod years;
 
@@ -110,15 +112,32 @@ impl Home {
             .expect("changed");
     }
 
-    fn swap(&self, one: i32, other: i32) {
-        let plan = self.store.plan().expect("a plan");
-        let shown = |offset| Shown {
+    /// A day as the page shows it.
+    fn shown(&self, offset: i32) -> Shown {
+        Shown {
             date: Self::day(offset),
-            revision: revision(find(&plan, Self::day(offset))),
+            revision: revision(self.planned(offset).as_ref()),
+        }
+    }
+
+    /// Plans a meal from its recipe. The dinner that is there goes to another day, or
+    /// it is dropped.
+    fn place(&self, offset: i32, ingredients: &str, other_to: Option<i32>) {
+        let wish = Place {
+            meal_id: self.meal(ingredients),
+            on: self.shown(offset),
+            other_to: other_to.map(|offset| self.shown(offset)),
+            who: None,
         };
+        self.store
+            .atomically(|store| place_meal(store, &wish, Self::day(self.today)))
+            .expect("placed");
+    }
+
+    fn swap(&self, one: i32, other: i32) {
         let wish = Move {
-            from: shown(one),
-            to: shown(other),
+            from: self.shown(one),
+            to: self.shown(other),
             nobody_cooks: false,
         };
         self.store
@@ -220,6 +239,140 @@ impl Home {
         let lines = recipe(meal, Some(portions), Vec::new(), &kitchen).scaled;
         let lines = lines.into_iter().filter(|line| line.at_home);
         lines.map(|line| line.name).collect()
+    }
+}
+
+/// What the first screen says is missing is what the list has for tonight, and
+/// nothing of it is at home by the recipe.
+fn assert_agrees(home: &Home, missing: &[&str], case: &str) {
+    let day = Home::day(home.today);
+    let said = today::missing(&home.store, day).expect("names");
+    assert_eq!(said, missing, "{case}");
+    let items = home.items(home.today / 7).into_iter();
+    let to_buy = items.filter(|item| !item.at_home && !item.bought && item.days.contains(&day));
+    let to_buy: Vec<String> = to_buy.map(|item| item.name).collect();
+    assert_eq!(to_buy, missing, "{case}");
+    let there = home.at_home(home.today);
+    let is_there = |name: &&str| there.iter().any(|other| other == name);
+    assert!(!missing.iter().any(is_there), "{case}: {there:?}");
+}
+
+#[test]
+fn what_is_missing_tonight_is_what_the_list_and_the_recipe_say() {
+    for is_put_away in [false, true] {
+        let case = if is_put_away {
+            "at home"
+        } else {
+            "in the basket"
+        };
+        let mut home = Home::new();
+        home.plan(0, Who::Two, "400 g rýže\n200 g máslo");
+        assert_agrees(&home, &["máslo", "rýže"], case);
+        home.buy(0, "rýže");
+        assert_agrees(&home, &["máslo"], case);
+        home.have(0, "máslo");
+        assert_agrees(&home, &[], case);
+        if is_put_away {
+            home.put_away(0);
+            assert_eq!(home.at_home(0), ["rýže", "máslo"]);
+        }
+        // Guests come: the butter they have does for them, the rice does not.
+        home.cook_for(0, 6);
+        assert_agrees(&home, &["rýže"], case);
+        assert_eq!(home.to_buy(0, "rýže").quantity.as_deref(), Some("400 g"));
+        home.buy(0, "rýže");
+        assert_agrees(&home, &[], case);
+        home.cook_for(0, 2);
+        assert_agrees(&home, &[], case);
+    }
+}
+
+#[test]
+fn what_is_missing_tonight_follows_every_unit_of_a_recipe() {
+    // What was bought, what tonight needs then, and is anything of it missing?
+    for (bought, needed, is_missing) in [
+        ("100 g máslo", "250 g máslo\n1 lžíce máslo", true),
+        ("250 g máslo", "250 g máslo\n1 lžíce máslo", false),
+        ("250 g máslo", "1 lžíce máslo", false),
+        ("100 g cibule", "100 g cibule\n1 cibule", true),
+        ("100 g cibule\n1 cibule", "1 cibule\n100 g cibule", false),
+    ] {
+        for is_put_away in [false, true] {
+            let case = format!("{bought}, then {needed}, {is_put_away}");
+            let mut home = Home::new();
+            home.plan(0, Who::Family, bought);
+            let name = home.items(0)[0].name.clone();
+            home.buy(0, &name);
+            if is_put_away {
+                home.put_away(0);
+            }
+            home.plan(0, Who::Family, needed);
+            let missing = [name.as_str()];
+            assert_agrees(&home, &missing[..is_missing.into()], &case);
+            if is_missing {
+                home.buy(0, &name);
+                assert_agrees(&home, &[], &case);
+            }
+            // Guests come.
+            home.cook_for(0, 16);
+            let is_enough = needed.starts_with("1 lžíce");
+            assert_agrees(&home, &missing[usize::from(is_enough)..], &case);
+        }
+    }
+}
+
+#[test]
+fn a_meal_from_the_recipes_takes_a_day_that_was_shopped_for() {
+    const CURRY: &str = "400 g rýže";
+    const STEW: &str = "600 g rýže";
+    for is_put_away in [false, true] {
+        let state = if is_put_away { "HOME" } else { "BASKET" };
+        let shopped = || {
+            let mut home = Home::new();
+            home.plan(2, Who::Family, CURRY);
+            home.buy(0, "rýže");
+            if is_put_away {
+                home.put_away(0);
+            }
+            home
+        };
+        // The dinner that was there is dropped: its rice does for the new one.
+        let home = shopped();
+        home.place(2, STEW, None);
+        let lines = ["rýže 200 g BUY".to_owned(), format!("rýže 400 g {state}")];
+        assert_eq!(home.lines(0), lines);
+        // It goes to another day of the week: the first one takes the rice.
+        let home = shopped();
+        home.place(2, STEW, Some(4));
+        let lines = ["rýže 600 g BUY".to_owned(), format!("rýže 400 g {state}")];
+        assert_eq!(home.lines(0), lines);
+        // To the next week the rice goes along, and is at home now.
+        let home = shopped();
+        home.place(2, STEW, Some(9));
+        assert_eq!(home.lines(0), ["rýže 200 g BUY", "rýže 400 g HOME"]);
+        assert_eq!(home.lines(1), ["rýže 400 g BUY"]);
+    }
+    // What they have this time belongs to the dinner, wherever that goes.
+    let mut home = Home::new();
+    home.plan(2, Who::Family, CURRY);
+    home.have(0, "rýže");
+    home.place(2, STEW, Some(9));
+    assert_eq!(home.lines(0), ["rýže 600 g BUY"]);
+    assert_eq!(home.lines(1), ["rýže 400 g HAD"]);
+    home.place(9, STEW, None);
+    assert_eq!(home.lines(1), ["rýže 600 g BUY"]);
+}
+
+#[test]
+fn guests_belong_to_the_evening_whatever_is_planned_from_a_recipe() {
+    for other_to in [None, Some(4), Some(9)] {
+        let home = Home::new();
+        home.plan(2, Who::Family, "400 g rýže");
+        home.cook_for(2, 8);
+        home.place(2, "200 g máslo", other_to);
+        let day = home.planned(2).expect("a day");
+        assert_eq!((day.who, day.portions), (Who::Family, Some(8)));
+        assert!(home.lines(0).contains(&"máslo 400 g BUY".to_owned()));
     }
 }
 
@@ -700,11 +853,11 @@ fn a_dinner_takes_its_own_amount_to_another_week() {
 #[test]
 fn a_dinner_for_more_people_in_another_week_lacks_the_rest() {
     let mut home = Home::new();
-    home.plan(3, Who::Two, "600 g kuřecí prsa");
+    home.plan(3, Who::Two, "600 g mrkev");
     home.plan(12, Who::Family, "1 brokolice");
-    home.buy(0, "kuřecí prsa");
+    home.buy(0, "mrkev");
     home.swap(3, 12);
-    let lines = ["kuřecí prsa 300 g BUY", "kuřecí prsa 300 g HOME"];
+    let lines = ["mrkev 300 g BUY", "mrkev 300 g HOME"];
     assert_eq!(home.lines(1), lines);
 }
 
@@ -1002,4 +1155,43 @@ fn some_of_it_that_both_phones_bought_on_top_is_one_purchase() {
     home.put_away(0);
     home.send(late);
     assert!(home.store.ticks().expect("ticks").is_empty());
+}
+
+#[test]
+fn a_scrap_that_a_planned_dinner_takes_is_at_home() {
+    let mut home = Home::new();
+    home.plan(0, Who::Family, "295 g rýže");
+    home.buy(0, "rýže");
+    home.put_away(0);
+    home.plan(4, Who::Family, "200 g rýže");
+    home.today = 2;
+    assert_eq!(home.lines(0), ["rýže 200 g BUY", "rýže 5 g HOME"]);
+    let gone = |home: &Home| {
+        let foods = stock::foods(&home.store, Home::day(home.today)).expect("foods");
+        let foods = foods.into_iter();
+        foods.map(|food| food.likely_gone).collect::<Vec<_>>()
+    };
+    assert_eq!(gone(&home), [false]);
+    // Nobody counts on a scrap that no dinner takes.
+    home.plan(4, Who::Family, "");
+    assert_eq!(gone(&home), [true]);
+}
+
+#[test]
+fn the_older_meat_was_eaten_first_whatever_is_planned_later() {
+    let mut home = Home::new();
+    home.plan(0, Who::Family, "240 g kuřecí prsa");
+    home.buy(0, "kuřecí prsa");
+    home.put_away(0);
+    home.plan(0, Who::Family, "");
+    home.plan(1, Who::Family, "240 g kuřecí prsa");
+    home.plan(4, Who::Family, "600 g kuřecí prsa");
+    assert_eq!(asked(&home), ["kuřecí prsa 600 g BUY"]);
+    home.buy(0, "kuřecí prsa");
+    // They ate on Tuesday and call Friday off, and the household changes.
+    home.today = 2;
+    home.plan(4, Who::Family, "");
+    home.settle(2, 2);
+    home.plan(5, Who::Family, "600 g kuřecí prsa");
+    assert_eq!(asked(&home), [] as [&str; 0], "{:?}", home.lines(0));
 }

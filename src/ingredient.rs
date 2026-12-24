@@ -210,7 +210,9 @@ fn leading_quantity(words: &[&str]) -> Option<(Quantity, usize)> {
     let split = first
         .find(|c: char| c.is_alphabetic() || c == '×')
         .unwrap_or(first.len());
-    let mut amount = number(&first[..split])?;
+    let Some(mut amount) = number(&first[..split]) else {
+        return lone_pinch(first);
+    };
     if split < first.len() {
         let (unit, factor) = unit(&first[split..])?;
         return Some((
@@ -246,6 +248,13 @@ fn leading_quantity(words: &[&str]) -> Option<(Quantity, usize)> {
         },
     };
     Some((quantity, used))
+}
+
+/// "špetka soli": nobody writes that it is one.
+fn lone_pinch(word: &str) -> Option<(Quantity, usize)> {
+    let (unit, amount) = unit(word)?;
+    let one = Quantity { amount, unit };
+    one.is_pinch().then_some((one, 1))
 }
 
 fn number(text: &str) -> Option<f64> {
@@ -286,6 +295,7 @@ fn unit(word: &str) -> Option<(Unit, f64)> {
         "ks" | "kus" | "kusy" | "kusu" | "x" | "×" => (Unit::Piece, 1.0),
         "lzici" | "pl" => (Unit::Counted(&COUNTED[0]), 1.0),
         "lzicku" => (Unit::Counted(&COUNTED[1]), 1.0),
+        "spetku" => (Unit::Counted(&COUNTED[10]), 1.0),
         "bal" => (Unit::Counted(&COUNTED[6]), 1.0),
         _ => {
             let found = COUNTED
@@ -404,7 +414,7 @@ impl Quantity {
             // With a decimal number: "1½ hrnku" is not read back.
             Unit::Counted(_) => {
                 let shown = self.to_string();
-                let unit = shown.split_once(' ').map_or("", |(_, unit)| unit);
+                let unit = shown.split_once(' ').map_or(&*shown, |(_, unit)| unit);
                 format!("{} {unit}", decimal(self.amount))
             }
             Unit::Gram | Unit::Millilitre => self.to_string(),
@@ -452,6 +462,9 @@ impl std::fmt::Display for Quantity {
                 } else {
                     2
                 };
+                if form == 0 && self.is_pinch() {
+                    return f.write_str(PINCH);
+                }
                 write!(f, "{} {}", fraction(self.amount), counted.forms[form])
             }
         }
@@ -536,6 +549,16 @@ mod tests {
             ("olej 2 pl", "2 lžíce", "olej"),
             ("1 lžička kmín", "1 lžička", "kmín"),
             ("5 lžic olej", "5 lžic", "olej"),
+            ("špetka soli", "špetka", "soli"),
+            (
+                "- Špetka muškátového oříšku",
+                "špetka",
+                "muškátového oříšku",
+            ),
+            ("špetku soli", "špetka", "soli"),
+            ("sůl špetka", "špetka", "sůl"),
+            ("2 špetky soli", "2 špetky", "soli"),
+            ("špetka", "", "špetka"),
         ];
         for (line, quantity, name) in cases {
             assert_eq!(show(line), (quantity.into(), name.into(), None), "{line}");
@@ -559,7 +582,7 @@ mod tests {
             ("maso 1,5 kg", 0.75, "1,15 kg"),
             ("olej 1 lžíce", 0.75, "1 lžíce"),
             ("kmín 1 lžička", 0.25, "¼ lžičky"),
-            ("sůl 1 špetka", 0.75, "1 špetka"),
+            ("sůl 1 špetka", 0.75, "špetka"),
             ("česnek 3 stroužky", 0.75, "2 stroužky"),
         ];
         for (line, factor, expected) in cases {

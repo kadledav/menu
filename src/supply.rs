@@ -59,6 +59,19 @@ impl Supply {
         self.dinners == 0 && self.amounts.iter().all(is_gone)
     }
 
+    /// Is there nothing left that is worth asking anybody about? When all it was
+    /// bought for have eaten, that is less than a portion. A spoon that was to come
+    /// along with an amount is nothing without it.
+    pub fn is_little(&self) -> bool {
+        let is_by_amount = self.amounts.keys().any(|unit| unit != SOME);
+        let is_little = |(unit, left): (&String, &f64)| {
+            *left <= 0.0
+                || (unit == SOME && is_by_amount)
+                || (self.measured == 0 && is_less_than_a_portion(unit, *left))
+        };
+        self.dinners == 0 && self.amounts.iter().all(is_little)
+    }
+
     /// Is there anything of it, at least half an onion?
     pub fn is_any(&self) -> bool {
         self.dinners > 0 || self.amounts.values().any(|left| *left > 0.0)
@@ -113,6 +126,15 @@ fn is_scrap(unit: &str, amount: f64) -> bool {
     }
 }
 
+/// Less than anybody eats of the meat of one dinner, or not even a piece.
+fn is_less_than_a_portion(unit: &str, amount: f64) -> bool {
+    let portion = match Unit::from_code(unit) {
+        Some(Unit::Gram | Unit::Millilitre) => 100.0,
+        _ => 1.0,
+    };
+    amount < portion
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +164,29 @@ mod tests {
         assert_eq!(take(200.0), Taken::Amounts(amounts(&[("g", 100.0)])));
         assert_eq!(take(200.0), Taken::Amounts(amounts(&[])));
         assert!(rice.is_used_up());
+    }
+
+    #[test]
+    fn less_than_a_portion_is_little_once_all_have_eaten() {
+        for (unit, amount, is_little) in [
+            ("g", 99.0, true),
+            ("g", 100.0, false),
+            ("ml", 50.0, true),
+            ("ks", 0.5, true),
+            ("ks", 1.0, false),
+        ] {
+            let left = bought(&[(unit, amount)], 0);
+            assert_eq!(left.is_little(), is_little, "{amount} {unit}");
+        }
+        // It was bought for a dinner that is not to come.
+        assert!(!bought(&[("g", 50.0)], 1).is_little());
+        assert!(!Supply::for_dinners(1).is_little());
+        assert!(bought(&[("g", 0.0)], 1).is_little());
+        // The spoon of a dinner that is not to come, once the grams are eaten.
+        assert!(bought(&[("g", 0.0), (SOME, 1.0)], 1).is_little());
+        assert!(!bought(&[("g", 0.0), ("ks", 1.0)], 0).is_little());
+        // All of it was bought by no amount: a whole pack is left.
+        assert!(!bought(&[(SOME, 1.0)], 1).is_little());
     }
 
     #[test]

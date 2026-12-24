@@ -106,26 +106,26 @@ def lines(value, field):
         return value
     if isinstance(value, list) and all(isinstance(line, str) for line in value):
         return "\n".join(value)
-    raise Refused(f"{field} must be a text or an array of texts")
+    raise Refused(f"{field} musí být text nebo pole textů")
 
 
 def picture(folder, name, most_kb):
     """The content of a JPEG in `folder`."""
     if not isinstance(name, str):
-        raise Refused(f"the file name in {folder.name}/ must be a text")
+        raise Refused(f"jméno souboru v {folder.name}/ musí být text")
     path = folder / name
     try:
         if not path.resolve().is_relative_to(folder.resolve()):
-            raise Refused(f"{name} is outside {folder.name}/")
+            raise Refused(f"{name} je mimo {folder.name}/")
         content = path.read_bytes()
     except OSError as error:
         raise Refused(f"{folder.name}/{name}: {error.strerror}") from None
     except ValueError as error:
         raise Refused(f"{folder.name}/{name!r}: {error}") from None
     if len(content) > most_kb * 1024:
-        raise Refused(f"{folder.name}/{name} is larger than {most_kb} kB")
+        raise Refused(f"{folder.name}/{name} má víc než {most_kb} kB")
     if not content.startswith(JPEG):
-        raise Refused(f"{folder.name}/{name} is not a JPEG")
+        raise Refused(f"{folder.name}/{name} není JPEG")
     return content
 
 
@@ -137,7 +137,7 @@ def category(raw, field):
     if value is None or value == "none":
         return None
     if not isinstance(value, str) or not 1 <= len(value.strip()) <= CATEGORY_CHARS:
-        raise Refused(f"{field} must be a text of 1 to {CATEGORY_CHARS} characters")
+        raise Refused(f"{field} musí být text o délce 1 až {CATEGORY_CHARS} znaků")
     return value.strip()
 
 
@@ -146,19 +146,19 @@ class Meal:
 
     def __init__(self, directory, raw, tip, categories):
         if not isinstance(raw, dict):
-            raise Refused("not an object")
+            raise Refused("není objekt")
         for field, kind in (("name", str), ("servings", int), ("kids_eat", bool)):
             if type(raw.get(field)) is not kind:
-                raise Refused(f"{field} is missing or of a wrong type")
+                raise Refused(f"{field} chybí nebo má špatný typ")
         self.name = raw["name"]
         self.slug = raw.get("slug")
         if self.slug is not None and not (
             isinstance(self.slug, str) and re.fullmatch(r"[a-z0-9-]{1,100}", self.slug)
         ):
-            raise Refused(f"slug {self.slug!r} may only have a-z, 0-9 and '-'")
+            raise Refused(f"slug {self.slug!r} smí mít jen a-z, 0-9 a pomlčku")
         minutes = raw.get("minutes")
         if minutes is not None and type(minutes) is not int:
-            raise Refused("minutes must be a whole number or null")
+            raise Refused("minutes musí být celé číslo nebo null")
         self.data = {
             "name": self.name,
             "slug": self.slug,
@@ -202,9 +202,9 @@ def read_json(path, kind, what):
     except ValueError as error:
         raise Refused(f"{path.name}: {error}") from None
     except RecursionError:
-        raise Refused(f"{path.name} is nested too deeply") from None
+        raise Refused(f"{path.name} má příliš mnoho úrovní") from None
     if not isinstance(raw, kind):
-        raise Refused(f"{path.name} must be {what}")
+        raise Refused(f"{path.name} musí být {what}")
     return raw
 
 
@@ -212,10 +212,10 @@ def read_categories(paths):
     """Words by slug, None for those that are not known."""
     categories = {}
     for path in paths:
-        for slug, raw in read_json(path, dict, "an object").items():
+        for slug, raw in read_json(path, dict, "objekt").items():
             try:
                 if not isinstance(raw, dict):
-                    raise Refused("not an object")
+                    raise Refused("není objekt")
                 words = {field: category(raw, field) for field in CATEGORIES}
             except Refused as problem:
                 raise Refused(f"{path.name}: {slug}: {problem}") from None
@@ -230,23 +230,23 @@ def read(directory, tips, categories):
     raw = [
         (number, item, is_tip)
         for path, is_tip in [(directory / "recipes.json", False), *((path, True) for path in tips)]
-        for number, item in enumerate(read_json(path, list, "an array"), 1)
+        for number, item in enumerate(read_json(path, list, "pole"), 1)
     ]
     meals, problems, seen = [], [], {}
     for number, item, is_tip in raw:
         label = item.get("name") if isinstance(item, dict) else None
-        label = f"{'tip' if is_tip else 'meal'} {number} ({label})"
+        label = f"{'tip' if is_tip else 'jídlo'} {number} ({label})"
         try:
             meal = Meal(directory, item, is_tip, categories)
-            for key in filter(None, (meal.slug and f"slug {meal.slug}", f"name {fold(meal.name)}")):
+            for key in filter(None, (meal.slug and f"slug {meal.slug}", f"název {fold(meal.name)}")):
                 if key in seen:
-                    raise Refused(f"the same {key.split()[0]} as {seen[key]}")
+                    raise Refused(f"stejný {key.split()[0]} má i {seen[key]}")
                 seen[key] = label
             meals.append(meal)
         except Refused as problem:
             problems.append(f"{label}: {problem}")
     if problems:
-        raise Refused("nothing was sent, fix this first:\n  " + "\n  ".join(problems))
+        raise Refused("nic se neposlalo, nejdřív opravte:\n  " + "\n  ".join(problems))
     unused = sorted(categories.keys() - {meal.slug for meal in meals})
     return meals, unused
 
@@ -262,10 +262,10 @@ def is_stored_meal(meal):
 
 def ask_password():
     try:
-        return os.environ.get("MENU_PASSWORD") or getpass.getpass("Password: ")
+        return os.environ.get("MENU_PASSWORD") or getpass.getpass("Heslo: ")
     # AttributeError: without a terminal getpass reads stdin, which may be closed.
     except (EOFError, AttributeError):
-        raise Refused("no password: set MENU_PASSWORD, or run it in a terminal") from None
+        raise Refused("chybí heslo: nastavte MENU_PASSWORD, nebo spusťte import v terminálu") from None
 
 
 class Server:
@@ -281,7 +281,7 @@ class Server:
             self.connection = kinds[url.scheme](host, url.port, timeout=TIMEOUT_SECONDS)
         except (KeyError, ValueError, http.client.InvalidURL):
             raise Refused(
-                f"{address} is not an address like https://menu.example.com"
+                f"{address} není adresa jako https://menu.example.com"
             ) from None
         self.address = address
         self.base = urllib.parse.quote(url.path.rstrip("/"), safe="/%")
@@ -299,13 +299,13 @@ class Server:
             content = answer.read()
         except (OSError, http.client.HTTPException) as error:
             self.connection.close()
-            raise Refused(f"the server does not answer: {error or type(error).__name__}") from None
+            raise Refused(f"server neodpovídá: {error or type(error).__name__}") from None
         if answer.status >= 300:
             try:
                 message = json.loads(content)["message"]
             except (ValueError, KeyError, TypeError, RecursionError):
                 message = content.decode(errors="replace").strip()[:200]
-            raise Refused(f"the server refused it ({answer.status}): {message}")
+            raise Refused(f"server to odmítl ({answer.status}): {message}")
         if cookie := answer.headers.get("Set-Cookie"):
             self.cookie = cookie.split(";")[0]
         try:
@@ -314,7 +314,7 @@ class Server:
             raise self.stranger() from None
 
     def stranger(self):
-        return Refused(f"{self.address} is not a menu server")
+        return Refused(f"na adrese {self.address} tahle aplikace neběží")
 
     def meals(self):
         """The meals already there, tips too."""
@@ -357,10 +357,10 @@ def send(server, meal, known, update):
                     server.call("DELETE", f"/meals/{added}")
                 except Refused:
                     raise Refused(
-                        f"added without its photo, run the import again: {problem}"
+                        f"přidáno bez fotky, spusťte import znovu: {problem}"
                     ) from None
                 raise
-        return "added"
+        return "přidáno"
     if update and not known["edited"]:
         # A word that is not in the file any more goes away; the app takes "" for it.
         server.change(known, meal.data | {field: word or "" for field, word in meal.categories.items()})
@@ -368,19 +368,19 @@ def send(server, meal, known, update):
             try:
                 server.put_photo(known["id"], meal, known["photo"])
             except Refused as problem:
-                raise Refused(f"updated, but not its photo: {problem}") from None
-        return "updated"
+                raise Refused(f"přepsáno, ale bez fotky: {problem}") from None
+        return "přepsáno"
     given = []
     # An empty word was taken away in the app, so it is known as well.
     if any(meal.categories.values()) and all(known[field] is None for field in CATEGORIES):
         server.change(known, {field: known[field] for field in RECIPE} | meal.categories)
-        given.append("categories")
+        given.append("kategorie")
     if meal.pictures and not known["photo"]:
         server.put_photo(known["id"], meal)
-        given.append("a photo")
+        given.append("fotka")
     if given:
-        return f"given {' and '.join(given)}"
-    return "left as changed in the app" if update else "skipped"
+        return f"doplněno ({' a '.join(given)})"
+    return "ponecháno, jak je upravené v aplikaci" if update else "přeskočeno"
 
 
 def run(arguments):
@@ -406,13 +406,14 @@ def run(arguments):
             counts[send(server, meal, known, arguments.update)] += 1
         except Refused as problem:
             problems.append(f"{meal.name}: {problem}")
-    print(f"{len(meals)} meals:", ", ".join(f"{n} {what}" for what, n in sorted(counts.items())) or "0 done")
+    done = ", ".join(f"{what}: {n}" for what, n in sorted(counts.items()))
+    print(f"Jídel celkem {len(meals)}:", done or "nic se nezměnilo")
     if unused:
-        print(f"{len(unused)} slugs of the categories match no meal:", ", ".join(unused))
+        print(f"Kategorie, ke kterým žádné jídlo není ({len(unused)}):", ", ".join(unused))
     if small := [meal.name for meal in meals if meal.lacks_thumb]:
-        print(f"{len(small)} photos not sent, they have no thumb:", ", ".join(small))
+        print(f"Neposlané fotky, chybí jim náhled ({len(small)}):", ", ".join(small))
     if problems:
-        raise Refused(f"{len(problems)} failed:\n  " + "\n  ".join(problems))
+        raise Refused(f"nepovedlo se ({len(problems)}):\n  " + "\n  ".join(problems))
 
 
 def main():

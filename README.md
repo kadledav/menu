@@ -10,7 +10,9 @@ Co k večeři? Malá aplikace pro jednu domácnost, která běží na vlastním 
 - Vybere večeři na dnešek, nebo s vámi den po dni projde celý týden: „Beru“, nebo „Nemáme chuť“.
 - Umí počítat s tím, kdo jí (dva nebo rodina), s časem na vaření, s tím, co je doma,
   a s tím, co je potřeba spotřebovat.
+- Pamatuje si, co chcete častěji a co už ne.
 - Sestaví nákupní seznam a ukáže recept přepočtený na počet porcí.
+- Při vaření ukazuje jeden krok za druhým velkým písmem a displej nechá svítit.
 - Do nákupu jde připsat cokoli dalšího a seznam je seřazený podle oddělení v obchodě.
 - Nákup a Doma se na všech telefonech samy obnovují, takže nakupovat můžou dva najednou.
 - Nákupní seznam funguje i v obchodě bez signálu.
@@ -84,34 +86,85 @@ Verze 0.2.0 databázi z 0.1 převede při prvním spuštění, zpátky na 0.1 se
 jen ze zálohy. Zámky dnů v jídelníčku zmizí, plánování naplánované dny samo nemění.
 Verze 0.3.0 databázi převede znovu, z 0.1 i z 0.2. Množství v receptech a nákupu
 zůstanou stejná.
-Verze 0.4.0 a 0.5.0 ji převedou z kterékoli starší, co je zaškrtnuté v nákupu, zůstane.
+Verze 0.4.0, 0.5.0 a 0.6.0 ji převedou z kterékoli starší, co je zaškrtnuté v nákupu, zůstane.
 
 Aplikace je uložená v telefonu, proto se po aktualizaci serveru na chvíli ukáže stará
 verze a pak se sama načte nová. Co má někdo zrovna rozepsané, nechá dopsat.
+
+## Dnešek a vaření
+
+Dnes ukáže naplánovanou večeři a co na ni ještě chybí koupit. Když žádná není, rovnou jednu
+nabídne pro ty, kdo ten den obvykle jedí. Podle čeho se vybírá, je nahoře a klepnutím se
+to změní. Klepnutím na „pro rodinu · 3 porce“ se změní, kdo jí a kolik se vaří.
+
+- „Vařit“ otevře recept po krocích. Dlouhý odstavec se rozdělí mezi větami. Rozdělané vaření zůstane
+  v telefonu na stejném kroku, i když se zamkne nebo stránka načte znovu, a jde to dál i bez
+  spojení. Když se ta večeře mezitím zruší nebo vymění, aplikace se k ní po otevření sama nevrací.
+  „Suroviny“ ukážou množství pro ten večer.
+- Displej nezhasne, pokud to telefon webovým stránkám dovolí (v aplikaci na ploše iPhonu až
+  od iOS 18.4).
+- U kroku s časem („vařte 20 minut“, „2 a půl hodiny“, „tři čtvrtě hodiny“) jde spustit odpočet,
+  i několik najednou. Ukáže, v kolik skončí, a na konci krátce pípne. Běží dál, i když vaření
+  zavřete křížkem: Dnes ukazuje, kolik zbývá, a klepnutím se k vaření vrátíte. Pípne na kterékoli
+  stránce aplikace, ale jen dokud je otevřená a displej svítí: na zamčeném iPhonu to webová stránka
+  neumí a ztišený telefon zůstane potichu. U rozmezí platí kratší čas, a kde čas není jasný,
+  odpočet se nenabídne. Když ještě nějaký běží, „Hotovo“ se zeptá, jestli vaření opravdu ukončit.
+- Když druhý telefon večeři změní nebo nakoupí, Dnes se po návratu do aplikace překreslí.
+- Bez spojení ukáže Dnes večeři, jak ji telefon viděl naposledy, i s receptem, a pokračovat jde
+  i v rozdělaném vaření.
+- Když je na dnešek večeře naplánovaná a vyberete „Něco jiného“ a „Dáme si to“, zeptá se, jestli tu
+  původní přesunout, nebo vyřadit. „Vrátit“ dá všechno zpátky.
+- Den po večeři se Dnes zeptá, jaké to bylo: „Dáme si častěji“, „Občas“, „Už ne“. Odpovídat
+  nemusíte, další den otázka zmizí. „Už ne“ jídlo přestane nabízet, mezi recepty ale zůstane
+  a naplánovat se dá. Změnit se to dá na receptu v řádku „Jak často?“.
+- Když se večeře zruší a maso nebo jiné rychle se kazící jídlo už je koupené, Dnes se jednou
+  zeptá, co s ním: na každé maso a rybu zvlášť, na všechno ostatní najednou. Zeptá se i tehdy,
+  když se ho uvaří míň a zbude aspoň na porci. Na jídlo, se kterým počítá jiná naplánovaná
+  večeře, se neptá.
+  - „Brzy uvaříme“: jídla s ním se nabízejí přednostně, ve všední dny ale ne ta nad hodinu.
+  - „Dali jsme do mrazáku“: zůstane v Doma půl roku a už se na něj nikdo neptá.
+  - „Už nemáme“: zmizí z Doma i z košíku a nákup ho zase napíše. Platí to pro všechno, co toho
+    bylo, i když je na to mezitím naplánovaná večeře. Co jste mezitím koupili znovu, zůstane
+    a telefon to řekne.
+- V Jídlech se hledá podle názvu i surovin, bez háčků a v jakémkoli tvaru: „kure“ najde
+  i kuřecí, „brambora“ i brambory. „Ryba“ najde i lososa nebo tresku, „houby“ i žampiony
+  a „polévka“ i kulajdu nebo vývar. „Maso“ najde maso i uzeniny, ale ne ryby, „bez masa“
+  jídla bez masa i bez ryb. Víc slov hledání zúží. Po návratu z receptu je hledání i místo
+  v seznamu, kde byly.
+- „Naplánovat“ na receptu ho dá na vybraný den. Když tam už něco je, zeptá se, jestli to
+  přesunout, nebo vyřadit. Kdo ten večer jí a kolik porcí se vaří, u dne zůstane, a co je
+  koupené, se počítá jako při přesunutí.
 
 ## Plánování týdne
 
 Tlačítko „Naplánovat týden“ se zeptá, které dny a kdo jí, a pak nabízí jedno jídlo
 po druhém. Do jídelníčku se nic nezapíše, dokud na konci neklepnete na „Uložit
-týden“. Rozdělané plánování si pamatuje telefon do konce dalšího dne, přežije tedy
-i zavření stránky nebo výpadek spojení.
+týden“. „Naplánovat rovnou“ vybere celý týden naráz a hned ho zapíše. Rozdělané plánování
+si pamatuje telefon do konce dalšího dne, přežije tedy i zavření stránky nebo výpadek spojení.
 
 - Co jste měli, vrátí se obvykle až asi za šest týdnů, když je z čeho vybírat (aspoň
   60 jídel, která se na daný den hodí). S menším výběrem se čekání plynule zkracuje:
   se 30 jídly na tři týdny, s deseti na jeden.
 - Na co nebyla chuť, to se při velkém výběru asi tři týdny skoro nenabízí a po sedmi
-  týdnech je to zapomenuté. „Něco jiného“ na stránce Dnes platí polovičně.
+  týdnech je to zapomenuté. „Něco jiného“ na stránce Dnes platí polovičně. Jídlo nad hodinu
+  odmítnuté ve všední den se na víkend nabízí dál.
 - Stejné maso se v pěti dnech objeví nejvýš dvakrát a stejná příloha ne dva dny po
   sobě, pokud je jiná možnost. Aplikace to ví jen o jídlech z importu s `--categories`.
 - Jídla ze stejné skupiny (v úpravě jídla „Podobná jídla“) se nenabízejí dřív než po
   dvou týdnech, pokud je z čeho vybírat.
+- Co si chcete dát častěji, se po odpočinku nabízí přednostně, a na co se dlouho nedostalo, to
+  taky. Jídla nad hodinu se ve všední dny nabízejí jen občas; úplně je vynechá „Do hodiny“
+  v části „Čas a co je doma“.
+- Dny, jedlíky i čas na vaření si aplikace pamatuje na příště. Dokud neví, kdo ten den jí,
+  počítá s celou rodinou, a v domácnosti bez dětí se dvěma.
 - Tipy na nová jídla se nabídnou jen s volbou „Přidat i něco nového“, nejvýš dva při
   jednom plánování. Uložením týdne nebo tlačítkem „Přidat mezi naše“ se z tipu stane vaše jídlo.
 - Když stejný týden mezitím naplánuje někdo na druhém telefonu, nic se nepřepíše:
   u každého takového dne vyberete, co platí.
 - Kolik je v domácnosti dospělých a dětí a kolik sní dítě, se zadává v nastavení.
-  Když přijdou hosté nebo někdo chybí, změní se počet porcí jen pro ten večer: v Týdnu
-  tužkou u dne, řádek „Vařit“. Nákup i recept se podle něj přepočítají.
+  Když přijdou hosté nebo někdo chybí, změní se počet porcí jen pro ten večer: na stránce Dnes
+  klepnutím na počet porcí, v Týdnu tužkou u dne, řádek „Vařit“. Nákup i recept se podle něj
+  přepočítají.
 
 ### Když se plány změní
 
@@ -119,7 +172,8 @@ i zavření stránky nebo výpadek spojení.
 nejbližší dny. Na volný den se večeře přesune, s obsazeným se prohodí. „Dnes nevaříme“
 ji dá na nejbližší volný den a dnešek nechá bez vaření. Kdo ten večer jí a kolik porcí se
 vaří, zůstane u dne; volný den to převezme od večeře. Co je koupené, zůstane koupené,
-i když se večeře přesune do jiného týdne: v tom případě přejde do Doma. Co na ni ještě
+i když se večeře přesune do jiného týdne: v tom případě přejde do Doma. Jen maso a ryby na večeři
+o víc než tři dny později nestačí, nákup je napíše znovu a Dnes se zeptá, co s těmi koupenými. Co na ni ještě
 chybí, je v seznamu toho týdne, kam patří. Když jídelníček mezitím změnil druhý telefon,
 nic se nepřesune a ukáže se, co platí.
 
@@ -150,7 +204,7 @@ nic se nepřesune a ukáže se, co platí.
   „…“ se ukáže, na které večeře věc je, a jde tam změnit oddělení. Aplikace si ho pamatuje.
 - Zaškrtnuté zmizí z oddělení a čeká dole v řádku „V košíku“. Klepnutím se rozbalí
   a zaškrtnutí jde zrušit. Omyl hned po klepnutí vrátí tlačítko „Vrátit“.
-- „Koupené přesunout do Doma“ zapíše do Doma to, co je potřeba na večeře. Co jste přidali
+- „Uklidit nákup domů“ zapíše do Doma to, co je potřeba na večeře. Co jste přidali
   sami, jen zmizí ze seznamu, i když je to jídlo: aplikace neví, kdy ho sníte, a na další
   večeře by ho pak neprávem nenapsala.
 
@@ -169,7 +223,8 @@ telefon mezitím uklidil do Doma, dostane o tom zprávu; v Doma to zůstane. Tex
 věci a oddělení platí podle toho, čí změna dorazila na server poslední.
 
 Bez spojení nejde uklidit nákup do Doma, otevřít týden, který v telefonu ještě nebyl,
-odhlásit se a používat ostatní stránky (Dnes, Týden, Doma, Jídla, Nastavení). Řeknou to.
+odhlásit se a používat ostatní stránky (Týden, Doma, Jídla, Nastavení). Řeknou to. Dnes ukáže
+jen naposledy známou večeři. Rozdělané vaření jde dál.
 
 - Otevřít aplikaci bez spojení jde jen přes HTTPS, jinak to prohlížeče nedovolí.
 - Na iPhonu si ji přidejte na plochu. Stránkám v Safari systém po týdnu bez použití
@@ -190,17 +245,21 @@ odhlásit se a používat ostatní stránky (Dnes, Týden, Doma, Jídla, Nastave
   Verze 0.1 přesunuté jídlo od ručně zapsaného nerozlišovala, takže po přechodu z ní je doma
   napořád: hned po aktualizaci projděte Doma a odeberte, co už není.
 - Když se večeře prohodí nebo zruší, co se nesnědlo, počká na další večeři, nejdéle 14 dní
-  po té původní nebo po přesunutí do Doma.
+  po té původní nebo po přesunutí do Doma. Maso a ryby jen tři dny po té původní, pokud nejsou
+  v mrazáku nebo označené ke spotřebování. Potom jsou v „Asi už došlo“ a nákup je napíše znovu.
+  Když se k nim včas nebo k mraženým přikoupí další, počítá se všechno jako čerstvé.
 - Co se snědlo, zmizí. Jen trvanlivé, koření a nápoje se přesunou do sbalené části „Asi už
   došlo“ a zmizí po 14 dnech. „Ještě je“ platí na jednu další večeři, ať je na ni potřeba kolik chce,
-  nejdéle 14 dní.
+  nejdéle 14 dní, „Máme vždycky“, dokud to neodeberete.
 - Co napíšete ručně, zůstane, dokud to neodeberete, a počítá se, že toho je dost.
-- Na sůl, olej, mouku, koření a podobné se Nákup jednou zeptá. Co máte doma vždycky,
+- Na sůl, olej, mouku, ocet, koření a podobné se Nákup jednou zeptá. Co máte doma vždycky,
   přejde do Doma natrvalo. Později to jde doplnit i odebrat dole na stránce Doma.
-- Klepnutím označíte, co je potřeba spotřebovat. Výběr večeře to pak nabídne.
-- Různé tvary slova jsou jedna surovina (`mrkev`, `2 mrkve`). Místo obecné
-  suroviny stačí doma její běžný druh (červená cibule místo cibule, hladká mouka
-  místo mouky). Kde si aplikace není jistá, surovinu radši napíše do nákupu.
+- Klepnutím označíte, co je potřeba spotřebovat. V seznamu je to pak první a jídla, kde se to
+  využije, se nabízejí přednostně.
+- Různé tvary slova jsou jedna surovina (`mrkev`, `2 mrkve`). V Nákupu a v Doma jsou běžné suroviny
+  v základním tvaru: z `300 g mletého masa` je „mleté maso“. V receptu zůstane, co jste
+  napsali. Místo obecné suroviny stačí doma její běžný druh (červená cibule místo cibule,
+  hladká mouka místo mouky). Kde si aplikace není jistá, surovinu radši napíše do nákupu.
 - Obyčejná voda se nekupuje a mezi chybějící suroviny se nepočítá.
 
 Nákupní seznam zaokrouhluje nahoru na to, co se dá koupit: kusy na celé, gramy
@@ -226,7 +285,7 @@ sůl
 
 - Jednotky: `g`, `dkg`/`deka`, `kg`, `ml`, `cl`, `dl`, `l`, `ks`, lžíce (`PL`), lžička (`ČL`),
   hrnek, stroužek, plechovka, konzerva, balení, svazek, plátek, kostka, špetka.
-- Čísla: `2`, `1,5`, `1/2`, `½`, `¼`, `¾`. Číslo bez jednotky znamená kusy.
+- Čísla: `2`, `1,5`, `1/2`, `½`, `¼`, `¾`. Číslo bez jednotky znamená kusy, `špetka soli` je jedna.
 - Poznámka je to, co následuje za první čárkou nebo závorkou.
 - Řádek bez srozumitelného množství (např. `2-3 cibule`) zůstane, jak je napsán.
 

@@ -41,7 +41,7 @@ const atHome = (line, have, close) => {
   return [
     h('div', { class: 'actions' },
       button('Tentokrát máme', false), line.for_dinners && button('Máme vždycky', true)),
-    line.for_dinners && h('p', { class: 'meta' }, 'Tentokrát = jen na večeře z\u00a0tohoto seznamu.'),
+    line.for_dinners && h('p', { class: 'meta' }, '„Tentokrát máme“ platí jen pro večeře z\u00a0tohoto seznamu.'),
   ];
 };
 

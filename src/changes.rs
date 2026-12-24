@@ -4,7 +4,8 @@
 //! Each has a name given by the phone. One that comes again, because its answer
 //! got lost, is not made twice. None is refused because something else happened
 //! meanwhile: what was bought is bought, and a tick is taken back only by
-//! somebody who saw it. Only who takes back what is put away already is told so.
+//! somebody who saw it. Only who takes back what is put away already is told so, and
+//! who says that something is gone that was bought again.
 
 use std::collections::HashSet;
 
@@ -17,6 +18,7 @@ use crate::amounts::Amounts;
 use crate::dates::monday_of;
 use crate::department::Department;
 use crate::error::AppError;
+use crate::leftover;
 use crate::own;
 use crate::shopping;
 use crate::stock;
@@ -87,6 +89,13 @@ enum Change {
         week: Date,
         day: Date,
     },
+    /// What became of a food that the first screen asked about.
+    Left {
+        key: String,
+        answer: leftover::Answer,
+        /// The number of the last change when it asked.
+        stamp: i64,
+    },
 }
 
 /// A change that cannot be made, now or later.
@@ -128,7 +137,7 @@ pub fn make(store: &Store, changes: Vec<Value>, today: Date) -> Result<Vec<Refus
 
 fn read(change: Value) -> Result<Sent, AppError> {
     let unknown =
-        || AppError::invalid("Jedné změně z telefonu server nerozumí, zkus ji udělat znovu.");
+        || AppError::invalid("Jedné změně z telefonu server nerozumí, zkuste ji udělat znovu.");
     let mut sent: Sent = serde_json::from_value(change).map_err(|_| unknown())?;
     let is_short = |key: &str| key.len() <= MAX_KEY_BYTES;
     let is_sound = match &mut sent.change {
@@ -149,7 +158,9 @@ fn read(change: Value) -> Result<Sent, AppError> {
                 .for_each(keep_sound);
             !key.is_empty() && is_short(key)
         }
-        Change::Untick { key, .. } | Change::Place { key, .. } => is_short(key),
+        Change::Untick { key, .. } | Change::Place { key, .. } | Change::Left { key, .. } => {
+            is_short(key)
+        }
     };
     if !is_sound || !(1..=MAX_ID_BYTES).contains(&sent.id.len()) {
         return Err(unknown());
@@ -169,7 +180,9 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
         Change::Remove { ids } => own::remove(store, &ids, today),
         Change::Tick { week, seen, own } => {
             own::tick(store, &seen.key, &seen.name, &own, &id, seen.had)?;
-            shopping::tick(store, monday_of(week), today, &seen, &id)
+            shopping::tick(store, monday_of(week), today, &seen, &id)?;
+            // Its dinner may have been called off before the phone could tell.
+            leftover::note(store, today)
         }
         Change::Always { key, name, own } => {
             own::tick(store, &key, &name, &own, &id, true)?;
@@ -188,8 +201,8 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
             for mark in &marks {
                 if let Some(name) = store.put_away(mark)? {
                     return Err(AppError::invalid(format!(
-                        "„{name}“ už je z\u{a0}košíku uklizené. Jestli to nemáte, odeber to \
-                         v\u{a0}Doma nebo to připiš znovu."
+                        "„{name}“ už je z\u{a0}košíku uklizené. Jestli to nemáte, odeberte to \
+                         v\u{a0}Doma nebo to připište znovu."
                     )));
                 }
             }
@@ -207,6 +220,7 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
             store.place(&key, department.code())
         }
         Change::Open { week, day } => shopping::open(store, monday_of(week), day, today),
+        Change::Left { key, answer, stamp } => leftover::answer(store, &key, answer, stamp, today),
     }
 }
 
@@ -634,7 +648,7 @@ mod tests {
             let home = Home::new();
             home.plan(1, Some("3 mrkve"));
             home.add("a", "baterie");
-            for name in ["mrkve", "baterie"] {
+            for name in ["mrkev", "baterie"] {
                 let shown = home.shown(name);
                 let mark = |phone: &str| format!("{name} {phone}");
                 home.send(tick(&mark("1"), &shown));
@@ -655,7 +669,7 @@ mod tests {
     fn what_is_at_home_for_a_later_dinner_does_not_stand_for_a_tick() {
         let home = Home::new();
         home.plan(1, Some("3 mrkve"));
-        let first = home.shown("mrkve");
+        let first = home.shown("mrkev");
         home.send(tick("a", &first));
         home.send(tick("b", &first));
         // Those for the next week are bought and put away already.
@@ -668,7 +682,7 @@ mod tests {
         let keys = ["mrkv".to_owned()].into();
         stock_bought(&home.store, next, home.today, &keys).expect("moved");
         home.send(untick("d", &first, &["a"]));
-        assert_eq!(home.lines(), lines(&[], &["mrkve 3×"]));
+        assert_eq!(home.lines(), lines(&[], &["mrkev 3×"]));
         assert!(items().iter().all(|item| item.at_home));
         home.send(untick("e", &first, &["b"]));
         assert_eq!(home.lines().1, [""; 0]);
@@ -679,17 +693,17 @@ mod tests {
         let home = Home::new();
         home.plan(1, Some("3 mrkve"));
         home.add("a", "baterie");
-        let (carrots, batteries) = (home.shown("mrkve"), home.shown("baterie"));
+        let (carrots, batteries) = (home.shown("mrkev"), home.shown("baterie"));
         home.send(tick("b", &carrots));
         home.send(tick("c", &batteries));
         home.put_away(&["mrkv"]);
-        for (shown, mark, name) in [(&carrots, "b", "mrkve"), (&batteries, "c", "baterie")] {
+        for (shown, mark, name) in [(&carrots, "b", "mrkev"), (&batteries, "c", "baterie")] {
             let late = vec![untick("d", shown, &[mark])];
             let refused = make(&home.store, late, home.today).expect("made");
             assert_eq!(refused.len(), 1);
             assert!(refused[0].message.starts_with(&format!("„{name}“ už je")));
         }
-        assert_eq!(home.at_home(), ["mrkve"]);
+        assert_eq!(home.at_home(), ["mrkev"]);
         // The other phone took it back first: that is what both of them want.
         home.add("e", "kvasnice");
         let yeast = home.shown("kvasnice");
@@ -978,7 +992,7 @@ mod tests {
         home.add("a", "granule");
         home.plan(1, Some("2 mrkve"));
         assert_eq!(home.shown("granule")["department"], "other");
-        for (id, name, key) in [("b", "granule", "granul"), ("c", "mrkve", "mrkv")] {
+        for (id, name, key) in [("b", "granule", "granul"), ("c", "mrkev", "mrkv")] {
             home.send(json!({ "id": id, "kind": "place", "key": key, "department": "drinks" }));
             assert_eq!(home.shown(name)["department"], "drinks");
         }

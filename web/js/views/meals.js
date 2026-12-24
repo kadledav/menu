@@ -2,27 +2,56 @@ import { Conflict, get, post, put } from '../api.js';
 import { dotted, h, icon, notice, redraw } from '../dom.js';
 import { minutes, plural, tied } from '../format.js';
 import { photoField, thumb } from '../photo.js';
+import { keepWords, placeOf } from '../place.js';
 
-const fold = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const LIST = 'jidla';
+/** While somebody types, the server is asked only now and then. */
+const TYPING_MS = 150;
 
-const mealRow = (meal) => h('li', {},
+const mealRow = (meal, ...notes) => h('li', {},
   h('a', { href: `#/jidla/${meal.id}` },
     thumb(meal),
     h('span', {}, tied(meal.name),
       h('small', {}, dotted(
-        minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.ingredients && 'bez surovin')))));
+        minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.ingredients && 'bez surovin', meal.taste === 'never' && 'nenabízí se')),
+      notes)));
 
 export async function meals({ tip_count: tipCount }) {
   const all = await get('/meals');
   const list = h('ul', { class: 'meals' });
   // Drawn once: a search only picks from them, so no photo loads again.
-  const rows = all.map((meal) => [fold(meal.name), mealRow(meal)]);
-  const draw = (wanted) => {
-    const found = rows.filter(([name]) => name.includes(fold(wanted.trim())));
-    list.replaceChildren(...found.map(([, row]) => row));
+  const rows = new Map(all.map((meal) => {
+    const why = h('small', { class: 'because' });
+    return [meal.id, { row: mealRow(meal, why), why }];
+  }));
+  const draw = (found) => {
+    list.replaceChildren(...found.filter(({ id }) => rows.has(id)).map(({ id, because }) => {
+      const { row, why } = rows.get(id);
+      why.textContent = because.length ? `v\u00a0surovinách: ${because.join(', ')}` : '';
+      return row;
+    }));
     if (all.length && !found.length) list.append(h('li', { class: 'empty' }, 'Takové jídlo v seznamu není.'));
   };
-  draw('');
+  const everything = all.map(({ id }) => ({ id, because: [] }));
+  const find = (words) => get(`/meals/found?words=${encodeURIComponent(words)}`);
+  const { words: asked } = placeOf(LIST);
+  draw(asked.trim() ? await find(asked) : everything);
+  keepWords(LIST, asked);
+  let turn = 0;
+  let typing = 0;
+  const search = (words) => {
+    const asked = ++turn;
+    keepWords(LIST, words);
+    clearTimeout(typing);
+    if (!words.trim()) draw(everything);
+    else {
+      typing = setTimeout(async () => {
+        const found = await find(words);
+        // Meanwhile somebody typed on.
+        if (asked === turn) draw(found);
+      }, TYPING_MS);
+    }
+  };
   return h('section', {},
     h('header', { class: 'week-header' },
       h('div', {},
@@ -30,11 +59,12 @@ export async function meals({ tip_count: tipCount }) {
         h('p', { class: 'meta' }, plural(all.length, 'jídlo', 'jídla', 'jídel'))),
       h('a', { class: 'icon-button', href: '#/nastaveni', 'aria-label': 'Nastavení' }, icon('settings'))),
     all.length > 8 && h('input', {
-      type: 'search', 'aria-label': 'Hledat jídlo', placeholder: 'Hledat', oninput: ({ target }) => draw(target.value),
+      type: 'search', 'aria-label': 'Hledat jídlo nebo surovinu', placeholder: 'Hledat jídlo nebo surovinu', maxlength: 100, value: asked,
+      oninput: ({ target }) => search(target.value),
     }),
     h('div', { class: all.length ? 'quiet' : 'actions' },
       h('a', { class: all.length ? 'button' : 'button primary', href: '#/jidla/nove' }, 'Přidat jídlo'),
-      h('a', { class: 'button', href: '#/jidla/seznam' }, 'Přidat víc najednou')),
+      !all.length && h('a', { class: 'button', href: '#/jidla/seznam' }, 'Přidat víc najednou')),
     tipCount > 0 && h('p', {}, h('a', { href: '#/jidla/tipy' }, `Tipy na nová jídla (${tipCount})`)),
     list);
 }
@@ -45,9 +75,9 @@ export async function tips() {
   return h('section', {},
     h('h1', {}, 'Tipy na nová jídla'),
     h('p', {}, all.length
-      ? 'Mezi vaše jídla se nepočítají. Nabídnou se jen při plánování týdne, když k němu chceš přidat něco nového.'
+      ? 'Mezi vaše jídla se nepočítají. Nabídnou se jen při plánování týdne s\u00a0volbou „Přidat i něco nového“.'
       : 'Žádné tipy tu nejsou.'),
-    h('ul', { class: 'meals' }, all.map(mealRow)),
+    h('ul', { class: 'meals' }, all.map((meal) => mealRow(meal))),
     h('div', { class: 'actions' }, h('a', { class: 'button', href: '#/jidla' }, 'Naše jídla')));
 }
 
@@ -119,15 +149,16 @@ export async function mealForm({ portions }, id) {
   };
   return h('section', {},
     h('h1', {}, id ? 'Upravit jídlo' : 'Nové jídlo'),
+    !id && h('p', {}, h('a', { href: '#/jidla/seznam' }, 'Přidat víc jídel najednou')),
     h('form', { onsubmit: submit },
       field('name', 'Název', name),
       picture.element,
       h('div', { class: 'pair' },
-        field('time', 'Minut vaření', time),
-        field('servings', 'Recept je na porcí', servings)),
+        field('time', 'Doba vaření (min)', time),
+        field('servings', 'Počet porcí', servings)),
       h('label', { class: 'check' }, kids, h('span', {}, 'Jedí to i děti')),
       field('ingredients', 'Suroviny', ingredients,
-        'Každá na vlastní řádek. Piš je v základním tvaru („mléko 250 ml“), v nákupu se pak správně sečtou.'),
+        'Každá na vlastní řádek. Pište je v základním tvaru („mléko 250 ml“), v nákupu se pak správně sečtou.'),
       field('steps', 'Postup', steps, 'Každý krok na vlastní řádek.'),
       h('details', {},
         h('summary', {}, 'Podobná jídla'),
@@ -166,17 +197,17 @@ function newerVersion(newer, typed, picture) {
   const nameOf = (key) => (key === 'group' && newer.alike.length
     ? `stejná jako ${newer.alike.join(', ')}` : shown(key, newer[key]));
   const fields = [
-    ['name', 'Název'], ['minutes', 'Minut vaření'], ['servings', 'Recept je na porcí'],
+    ['name', 'Název'], ['minutes', 'Doba vaření v\u00a0minutách'], ['servings', 'Počet porcí'],
     ['kids_eat', 'Jedí to i děti'], ['ingredients', 'Suroviny'], ['steps', 'Postup'], ['group', 'Skupina'],
   ].filter(([key]) => shown(key, newer[key]) !== shown(key, typed[key]).trim());
   return [
     h('h2', {}, 'Recept mezitím upravil někdo jiný'),
     h('p', {}, fields.length
-      ? 'Tvoje úpravy zatím nejsou uložené, nahoře ale zůstaly. Níž je, v čem se liší to, co uložil někdo jiný. '
-        + 'Co z toho chceš zachovat, přepiš nahoru a dej Uložit znovu.'
+      ? 'Vaše úpravy zatím nejsou uložené, nahoře ale zůstaly. Níž je, v čem se liší to, co uložil někdo jiný. '
+        + 'Co z toho chcete zachovat, přepište nahoru a dejte Uložit znovu.'
       : picture
         ? 'Text receptu se neliší, jen fotka.'
-        : 'Uložil to samé co ty, takže není co doplnit. Stačí dát Uložit znovu.'),
+        : 'Uložil to samé co vy, takže není co doplnit. Stačí dát Uložit znovu.'),
     picture,
     ...fields.map(([key, label]) => {
       const text = nameOf(key);
@@ -199,7 +230,7 @@ export function namesForm() {
   return h('section', {},
     h('h1', {}, 'Přidat víc jídel'),
     h('form', { onsubmit: submit },
-      field('names', 'Názvy jídel', names, 'Každé na vlastní řádek. Suroviny a postup doplníš u jídla později.'),
+      field('names', 'Názvy jídel', names, 'Každé na vlastní řádek. Suroviny a postup doplníte u jídla později.'),
       h('label', { class: 'check' }, kids, h('span', {}, 'Jedí je i děti')),
       h('div', { class: 'actions' },
         h('button', { class: 'primary' }, 'Přidat jídla'),

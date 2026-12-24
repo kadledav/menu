@@ -44,7 +44,7 @@ pub fn move_dinner(store: &Store, wish: &Move, today: Date) -> Result<(), AppErr
     let target = find(&plan, to.date);
     let (true, true, Some(source)) = (is_as_shown(from), is_as_shown(to), source) else {
         return Err(AppError::conflict(
-            "Jídelníček mezitím změnil někdo jiný, proto se nic nepřesunulo. Teď vidíš, co platí.",
+            "Jídelníček mezitím změnil někdo jiný, proto se nic nepřesunulo. Teď vidíte, co platí.",
         ));
     };
     let replaced = target.and_then(|day| day.meal_id);

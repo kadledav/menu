@@ -45,7 +45,7 @@ export function photoField(meal) {
       h('label', { class: 'button' }, busy ? 'Připravuje se…' : image ? 'Vyměnit fotku' : 'Přidat fotku', picker),
       image && h('button', { type: 'button', onclick: () => reset(null) }, 'Odebrat fotku')),
     error,
-    h('small', { id: 'photo-hint' }, 'Vyfoť jídlo, nebo vyber fotku z galerie. Uloží se zmenšená a bez údajů o místě.'));
+    h('small', { id: 'photo-hint' }, 'Vyfoťte jídlo, nebo vyberte fotku z galerie. Uloží se zmenšená a bez údajů o místě.'));
 
   /** Forgets what was picked. */
   const reset = (wanted, image) => {
@@ -128,7 +128,7 @@ export function photoField(meal) {
     const box = h('div', { class: 'field' },
       h('strong', {}, 'Fotka (uložil někdo jiný)'),
       shown ? photo(stored) : h('p', {}, 'Fotku někdo odebral.'),
-      h('p', {}, change ? 'Když dáš Uložit znovu, bude platit ta tvoje.' : 'Když dáš Uložit znovu, fotka se odebere.'),
+      h('p', {}, change ? 'Když dáte Uložit znovu, bude platit ta vaše.' : 'Když dáte Uložit znovu, fotka se odebere.'),
       h('div', { class: 'actions' }, h('button', {
         type: 'button',
         onclick: () => {
@@ -154,8 +154,8 @@ async function shrink(file) {
   } catch {
     const heic = /hei[cf]/i.test(`${file.type} ${file.name}`);
     throw new ApiError(heic
-      ? 'Fotku ve formátu HEIC tenhle prohlížeč neumí otevřít. Ulož ji nejdřív jako JPEG, nebo ji přidej z telefonu, kterým je vyfocená.'
-      : 'Tenhle soubor se nedá otevřít jako fotka. Zkus jinou, nejlépe JPEG.');
+      ? 'Fotku ve formátu HEIC tenhle prohlížeč neumí otevřít. Uložte ji nejdřív jako JPEG, nebo ji přidejte z telefonu, kterým je vyfocená.'
+      : 'Tenhle soubor se nedá otevřít jako fotka. Zkuste jinou, nejlépe JPEG.');
   }
   const canvas = resized(image, LARGE.side);
   image.close();
@@ -183,5 +183,5 @@ async function jpeg(canvas, bytes) {
     const blob = await new Promise((resolve) => { canvas.toBlob(resolve, 'image/jpeg', quality); });
     if (blob && blob.size <= bytes) return blob;
   }
-  throw new ApiError('Fotku se nepodařilo dost zmenšit. Zkus jinou.');
+  throw new ApiError('Fotku se nepodařilo dost zmenšit. Zkuste jinou.');
 }

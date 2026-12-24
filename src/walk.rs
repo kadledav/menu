@@ -6,15 +6,14 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::dates::monday_of;
+use crate::dates::{is_workday, monday_of};
 use crate::error::AppError;
 use crate::offers::{MealBrief, NewDishes, Offers, Suggestion, brief};
 use crate::picker::Wish;
 use crate::planner::{
-    DayView, check_week, find, is_workday, portions_kept, refuse_past, revision, settle_day,
-    usual_eaters, view, week,
+    DayView, check_week, eaters, find, portions_kept, refuse_past, revision, settle_day, view, week,
 };
 use crate::store::{HabitDay, PlanDay, Store, Who};
 
@@ -29,6 +28,8 @@ pub struct Setup {
     pub weeks: Vec<SetupWeek>,
     /// Are there any new dishes to be offered?
     pub has_tips: bool,
+    /// Time limit from Monday to Friday, as the last time.
+    pub workday_minutes: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -60,6 +61,15 @@ pub struct Start {
     pub monday: Date,
     /// The days to be planned.
     pub days: Vec<StartDay>,
+    /// Time limit from Monday to Friday, `Some(None)` when it does not matter. A page
+    /// of version 0.5 does not send it.
+    #[serde(default, deserialize_with = "sent")]
+    pub workday_minutes: Option<Option<u32>>,
+}
+
+/// What was sent, also when it is null.
+fn sent<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<u32>>, D::Error> {
+    Option::deserialize(value).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,6 +123,8 @@ pub struct ReviewDay {
 pub struct Reviewed {
     pub now: DayView,
     pub past: bool,
+    /// Who will most likely eat, also when nobody was to cook.
+    pub eaters: Who,
     /// The meal of the walk; none when it was removed meanwhile.
     pub meal: Option<MealBrief>,
 }
@@ -158,6 +170,7 @@ pub fn setup(store: &Store, asked: Option<Date>, today: Date) -> Result<Setup, A
             .unwrap_or(if is_over { next } else { this }),
         weeks,
         has_tips: store.counts()?.tips > 0,
+        workday_minutes: store.workday_minutes()?,
     })
 }
 
@@ -171,15 +184,11 @@ fn setup_week(
     let day = |now: DayView| -> Result<SetupDay, AppError> {
         let weekday = now.date.weekday().to_monday_zero_offset();
         let habit = habits.get(&weekday);
-        // Whoever is written down for the day comes before the habit.
-        let is_stored = now.revision > 0 && now.who != Who::Nobody;
         let mut day = SetupDay {
             past: now.date < today,
             chosen: habit.map_or(FIRST_CHOSEN.contains(&weekday), |habit| habit.chosen),
-            eaters: match is_stored {
-                true => now.who,
-                false => usual_eaters(store, &plan, now.date)?,
-            },
+            // Whoever is written down for the day comes before the habit.
+            eaters: eaters(store, &plan, now.date)?,
             now,
         };
         day.chosen &= day.is_open();
@@ -197,7 +206,8 @@ fn habits(store: &Store) -> Result<HashMap<i8, HabitDay>, AppError> {
     Ok(habits.map(|habit| (habit.weekday, habit)).collect())
 }
 
-/// Remembers for the next time which days were chosen and who eats. A day that
+/// Remembers for the next time which days were chosen, who eats and how much time
+/// there is. A day that
 /// could not be chosen, being past or planned, says nothing about the habit.
 /// To be run atomically.
 pub fn start(store: &Store, start: &Start, today: Date) -> Result<(), AppError> {
@@ -218,6 +228,9 @@ pub fn start(store: &Store, start: &Start, today: Date) -> Result<(), AppError> 
                 who: chosen.map_or(day.eaters, |chosen| chosen.who),
             })?;
         }
+    }
+    if let Some(minutes) = start.workday_minutes {
+        store.set_workday_minutes(minutes)?;
     }
     Ok(())
 }
@@ -331,6 +344,7 @@ pub fn review(store: &Store, review: &Review, today: Date) -> Result<Vec<Reviewe
             Ok(Reviewed {
                 now: view(store, &plan, day.date)?,
                 past: day.date < today,
+                eaters: eaters(store, &plan, day.date)?,
                 meal,
             })
         })

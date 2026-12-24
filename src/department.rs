@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::food::{Food, head};
+use crate::food::{Food, head, key_of};
 use crate::text::fold;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1072,6 +1072,31 @@ const PACKED: &[&str] = &[
     "pytel", "pytle", "pytlik", "pytliky", "sacek", "sacky", "sitka", "sitky",
 ];
 
+/// What lasts for weeks though it is among what does not.
+const LASTING: &[&str] = &[
+    "brambory",
+    "celer",
+    "cibule",
+    "citron",
+    "česnek",
+    "dýně",
+    "jablko",
+    "limetka",
+    "listové těsto",
+    "máslo",
+    "mrkev",
+    "petržel",
+    "pomeranč",
+    "řepa",
+    "sýr",
+    "eidam",
+    "gouda",
+    "parmazán",
+    "vejce",
+    "zázvor",
+    "zelí",
+];
+
 struct Rule {
     food: Food,
     department: Department,
@@ -1133,6 +1158,32 @@ impl Department {
         matches!(self, Pantry | Spices | Drinks)
     }
 
+    /// Is it meat or fish, which is bad after a few days in the fridge, whatever it is?
+    /// So is a line that names it together with another food, unless the household put
+    /// it somewhere else.
+    pub fn is_meat(placements: &HashMap<String, String>, key: &str, name: &str) -> bool {
+        let is_placed = |key: &str, name: &str| Self::placed(placements, key, name) == Meat;
+        let mut parts = name.split(" a ");
+        is_placed(key, name)
+            || (!placements.contains_key(key) && parts.any(|part| is_placed(&key_of(part), part)))
+    }
+
+    /// Does a food from there have to be eaten in a few days? Fresh cheese does,
+    /// onions do not.
+    pub fn spoils(self, name: &str) -> bool {
+        let lasts = || {
+            let mut lasting = LASTING.iter().filter_map(|name| Food::named(name));
+            Food::named(name)
+                .is_some_and(|food| lasting.any(|other| other.words_within(&food).is_some()))
+                && !is_fresh(name)
+        };
+        match self {
+            Meat | Deli => true,
+            Produce | Dairy => !lasts(),
+            Bakery | Pantry | Spices | Frozen | Drinks | Household | Other => false,
+        }
+    }
+
     /// Where a food, or anything else that is bought, most likely is. A lemon
     /// for tea is where lemons are, but a paste for teeth and a tin for a cat
     /// are not among pastes and tins.
@@ -1143,8 +1194,9 @@ impl Department {
         if let Some((_, department)) = unpacked(name).and_then(|name| best(&RULES, name)) {
             return department;
         }
-        let is_fresh = fold(name).split(' ').any(|word| word.starts_with("cerstv"));
-        if is_fresh && let Some((_, department)) = best(&FRESH_RULES, name) {
+        if is_fresh(name)
+            && let Some((_, department)) = best(&FRESH_RULES, name)
+        {
             return department;
         }
         let Some((words, department)) = best(&RULES, name) else {
@@ -1157,6 +1209,11 @@ impl Department {
             _ => department,
         }
     }
+}
+
+/// Do people say of it that it is fresh?
+fn is_fresh(name: &str) -> bool {
+    fold(name).split(' ').any(|word| word.starts_with("cerstv"))
 }
 
 /// What is in the bag, unless the bag itself is to be bought: "sáčky na led".
@@ -1398,6 +1455,39 @@ mod tests {
             for name in names.split(", ") {
                 assert_eq!(Department::of(name), department, "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn what_spoils_is_not_what_lasts() {
+        let spoils = |name: &str| Department::of(name).spoils(name);
+        for name in [
+            "kuřecí prsa",
+            "mleté maso",
+            "losos",
+            "šunka",
+            "smetana ke šlehání",
+            "čerstvý sýr",
+            "tvaroh",
+            "špenát čerstvý",
+            "žampiony",
+            "salát",
+        ] {
+            assert!(spoils(name), "{name}");
+        }
+        for name in [
+            "cibule",
+            "červená cibule",
+            "brambory",
+            "strouhaný sýr",
+            "vejce",
+            "máslo",
+            "rýže",
+            "mražený hrášek",
+            "strouhanka",
+            "papírové utěrky",
+        ] {
+            assert!(!spoils(name), "{name}");
         }
     }
 

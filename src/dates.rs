@@ -1,10 +1,15 @@
 //! Counting days.
 
-use jiff::civil::Date;
+use jiff::civil::{Date, Weekday};
 use jiff::{ToSpan, Unit};
 
 pub fn monday_of(date: Date) -> Date {
     date.saturating_sub(i64::from(date.weekday().to_monday_zero_offset()).days())
+}
+
+/// From Monday to Friday.
+pub fn is_workday(date: Date) -> bool {
+    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
 }
 
 /// Negative when `to` is the earlier one.

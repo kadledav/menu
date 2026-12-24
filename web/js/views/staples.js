@@ -33,7 +33,7 @@ export function staplesCard(answer) {
   const save = (names) => answer(() => post('/staples', { names }));
   const element = h('div', { class: 'staples' },
     h('h2', {}, 'Máte tohle doma vždycky?'),
-    h('p', { class: 'meta' }, 'Co necháš vybrané, přejde do Doma a\u00a0v\u00a0nákupu už nebude.'),
+    h('p', { class: 'meta' }, 'Co necháte vybrané, už do nákupu psát nebudeme.'),
     list,
     h('div', { class: 'actions' },
       h('button', { class: 'primary', onclick: () => save(chosen()) }, 'Vybrané máme'),
@@ -57,7 +57,7 @@ export async function askStaples() {
     const { element, draw, chosen } = foods();
     draw([...known, ...missing.filter((name) => !known.includes(name))], known);
     return h('div', {},
-      h('p', { class: 'meta' }, 'Co je vybrané, se nekupuje. Klepnutím to změníš.'),
+      h('p', { class: 'meta' }, 'Co je vybrané, se nekupuje. Klepnutím to změníte.'),
       element,
       h('div', { class: 'actions' }, h('button', {
         class: 'primary',

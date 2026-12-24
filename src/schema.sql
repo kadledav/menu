@@ -24,7 +24,10 @@ CREATE TABLE meal (
     -- away in the app, so an import does not fill it in again.
     group_name  TEXT,
     base        TEXT,
-    protein     TEXT
+    protein     TEXT,
+    -- How often the household wants it: often, sometimes or never. Empty until
+    -- somebody says it.
+    taste       TEXT
 ) STRICT;
 CREATE UNIQUE INDEX meal_name ON meal (name_key) WHERE archived = 0;
 CREATE UNIQUE INDEX meal_slug ON meal (slug) WHERE archived = 0;
@@ -71,6 +74,8 @@ CREATE TABLE pantry (
     measured INTEGER,
     -- To be used up soon.
     use_up   INTEGER NOT NULL DEFAULT 0,
+    -- It is in the freezer, where it keeps for months.
+    frozen   INTEGER NOT NULL DEFAULT 0,
     -- Grows with every change, so that a stale page cannot remove food that
     -- was bought again meanwhile.
     revision INTEGER NOT NULL DEFAULT 1
@@ -211,17 +216,31 @@ CREATE TABLE refusal (
     date     TEXT NOT NULL,
     -- From 0 to 1.
     strength REAL NOT NULL,
+    -- It was too long for the evening, which says nothing about weekends.
+    only_workdays INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (meal_id, date)
 ) STRICT;
 
+-- Food that spoils and was bought for a dinner that will not come. It is asked
+-- about once; the row stays until the food is used, so that it is not asked again.
+CREATE TABLE left_food (
+    item_key TEXT PRIMARY KEY,
+    name     TEXT NOT NULL,
+    -- The day it was left.
+    day      TEXT NOT NULL,
+    answered INTEGER NOT NULL DEFAULT 0
+) STRICT;
+
 -- The household. A child eats one or two halves of a portion. `staples_asked`
--- says that somebody answered what they always have at home.
+-- says that somebody answered what they always have at home, `workday_minutes` how
+-- long they cook on working days, when that matters.
 CREATE TABLE settings (
     id           INTEGER PRIMARY KEY CHECK (id = 1),
     adults       INTEGER NOT NULL,
     children     INTEGER NOT NULL,
     child_halves INTEGER NOT NULL,
-    staples_asked INTEGER NOT NULL DEFAULT 0
+    staples_asked INTEGER NOT NULL DEFAULT 0,
+    workday_minutes INTEGER
 ) STRICT;
 INSERT INTO settings (id, adults, children, child_halves) VALUES (1, 2, 2, 1);
 

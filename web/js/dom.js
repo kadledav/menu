@@ -165,8 +165,42 @@ export function choices({ name, legend, options, value, onpick }) {
         h('span', {}, label)))));
 }
 
-/** A sheet over the screen; resolves when it closes. */
+/** An element that is not on the page after this never gets there. */
+const NEVER_SHOWN_MS = 5000;
+
+/**
+ * Runs `tell` now and twice a second, until `element` leaves the page; then `onGone`.
+ * Returns whether that happened already.
+ */
+export function ticking(element, tell, onGone = () => {}) {
+  const since = performance.now();
+  let wasShown = false;
+  let isGone = false;
+  const timer = setInterval(() => {
+    if (!element.isConnected && (wasShown || performance.now() - since > NEVER_SHOWN_MS)) {
+      isGone = true;
+      clearInterval(timer);
+      onGone();
+      return;
+    }
+    wasShown ||= element.isConnected;
+    tell();
+  }, 500);
+  tell();
+  return () => isGone || (wasShown && !element.isConnected);
+}
+
+// What was tapped last. Safari does not give the focus to a tapped button, so a
+// closed sheet would not know where to return it.
+let tapped = null;
+document.addEventListener('click', (event) => {
+  // Without a finger or a mouse it is a keyboard, and that needs to see where it is.
+  tapped = { button: event.target.closest?.('button, a'), focusVisible: event.detail === 0 };
+}, true);
+
+/** A sheet over the screen; resolves when it closes, with the focus where it was opened. */
 export function sheet(title, fill) {
+  const { button: opener, focusVisible } = tapped ?? {};
   return new Promise((resolve) => {
     const dialog = h('dialog', { class: 'sheet', 'aria-label': title });
     dialog.append(
@@ -182,11 +216,22 @@ export function sheet(title, fill) {
       const shown = dialog.querySelector('#notice');
       if (shown) document.body.append(shown);
       dialog.remove();
+      if (opener?.isConnected) opener.focus({ preventScroll: true, focusVisible });
       resolve();
     });
     document.body.append(dialog);
     dialog.showModal();
   });
+}
+
+/**
+ * The first look at what was just drawn: at the part marked `data-look`, which waits
+ * for somebody, or else at the top.
+ */
+export function lookAt(content) {
+  const wanted = content.querySelector('[data-look]');
+  if (wanted) wanted.scrollIntoView({ block: 'center' });
+  else scrollTo(0, 0);
 }
 
 /** Closes any open sheet, when the screen under it goes away. */

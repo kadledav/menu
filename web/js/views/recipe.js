@@ -1,7 +1,11 @@
-import { get, post, remove } from '../api.js';
-import { dotted, h, notice } from '../dom.js';
-import { forWhom, minutes, portions, tied } from '../format.js';
+import { get, post, put, remove } from '../api.js';
+import { choices, dotted, h, notice } from '../dom.js';
+import { forWhom, minutes, onPortions, tied } from '../format.js';
 import { photo } from '../photo.js';
+import { stepsOf } from '../steps.js';
+import { cookLink } from './cooking.js';
+import { ingredients } from './ingredients.js';
+import { openPlacing } from './move.js';
 
 /** Of a planned dinner when `who` and `date` are given. */
 export async function recipe({ today }, id, who, date) {
@@ -21,11 +25,30 @@ export async function recipe({ today }, id, who, date) {
     meal.photo && h('div', { class: 'plate served' }, photo(meal)),
     h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
     h('p', { class: 'meta' }, dotted(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé')),
+    cookLink(meal, who, date),
+    h('div', { class: 'quiet' }, h('button', { class: 'button', onclick: () => openPlacing(meal, today) }, 'Naplánovat')),
     recipeBody(meal),
+    !meal.tip && tasteField(meal),
     h('div', { class: 'actions' },
       meal.tip && h('button', { class: 'primary', onclick: adopt }, 'Přidat mezi naše'),
       h('a', { class: 'button', href: `#/jidla/${id}/upravit` }, 'Upravit'),
       h('button', { class: 'danger', onclick: drop }, 'Odebrat')));
+}
+
+/** How often they want it, as they say it after a dinner or here. */
+function tasteField(meal) {
+  const never = h('p', { class: 'meta' }, 'Nenabízí se, mezi recepty zůstává.');
+  never.hidden = meal.taste !== 'never';
+  return h('div', { class: 'taste' },
+    choices({
+      name: 'taste', legend: 'Jak často?', value: meal.taste,
+      options: [['often', 'Častěji'], ['sometimes', 'Občas'], ['never', 'Už ne']],
+      onpick: async (taste) => {
+        await put(`/meals/${meal.id}/taste`, { taste });
+        never.hidden = taste !== 'never';
+      },
+    }),
+    never);
 }
 
 /** Ingredients and steps of a recipe. */
@@ -35,16 +58,11 @@ export function recipeBody(meal) {
   }
   return h('div', { class: 'recipe' },
     meal.scaled.length > 0 && [
-      h('h2', {}, `Suroviny na ${portions(meal.portions)}`),
-      h('ul', { class: 'ingredients' }, meal.scaled.map((line) =>
-        h('li', {},
-          h('span', { class: 'quantity' }, line.quantity ?? ''),
-          h('span', {}, line.name, line.note && h('small', {}, ` ${line.note}`)),
-          line.at_home && h('span', { class: 'at-home' }, 'doma')))),
+      h('h2', {}, `Suroviny ${onPortions(meal.portions)}`),
+      ingredients(meal),
     ],
     meal.steps && [
       h('h2', {}, 'Postup'),
-      h('ol', { class: 'steps' }, meal.steps.split(/\n+/).filter((step) => step.trim())
-        .map((step) => h('li', {}, step.trim().replace(/^\d+[.)]\s*/, '')))),
+      h('ol', { class: 'steps' }, stepsOf(meal.steps).map((step) => h('li', {}, tied(step)))),
     ]);
 }

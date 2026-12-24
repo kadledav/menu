@@ -4,10 +4,12 @@ mod always;
 mod brought;
 mod had;
 mod household;
+mod left;
 mod migration;
 mod own;
 mod photos;
 mod refusals;
+mod tastes;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -30,10 +32,12 @@ pub use self::always::Known;
 pub use self::brought::Brought;
 pub use self::had::{Had, HadDinner};
 pub use self::household::{HabitDay, Settings};
+pub use self::left::LeftFood;
 pub use self::own::{OwnItem, OwnPurchase};
 pub use self::refusals::Refusal;
+pub use self::tastes::Taste;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// How long to wait for another process that has the database locked. Short,
 /// because the only thread waits with it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
@@ -98,6 +102,8 @@ pub struct Meal {
     pub edited: bool,
     #[serde(flatten)]
     pub traits: Traits,
+    /// How often the household wants it, once somebody said so.
+    pub taste: Option<Taste>,
     /// The key of the meal outside the app, when it was imported.
     pub slug: Option<String>,
     /// Version of its photo, when it has one.
@@ -109,7 +115,7 @@ pub struct Meal {
 /// What `read_meal` reads.
 const SELECT_MEAL: &str = "SELECT id, name, servings, minutes, kids_eat, ingredients, steps,
     revision, slug, (SELECT version FROM photo WHERE meal_id = meal.id),
-    tip, edited, group_name, base, protein FROM meal";
+    tip, edited, group_name, base, protein, taste FROM meal";
 
 /// How many meals there are to choose from.
 #[derive(Debug, Clone, Copy)]
@@ -130,7 +136,7 @@ pub struct PlanDay {
 }
 
 /// A ticked item of the shopping list.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Tick {
     /// Monday of the list's week.
     pub week: Date,
@@ -140,7 +146,8 @@ pub struct Tick {
     /// by the last time it was settled.
     pub amounts: Amounts,
     pub since: Date,
-    /// The last of those dinners; not known for ticks from version 0.1.
+    /// The day it was bought for, the last of those dinners: see `BoughtFor::until`.
+    /// Not known for ticks from version 0.1.
     pub last_dinner: Option<Date>,
     /// How many there are; not known for ticks from version 0.1.
     pub dinners: Option<u32>,
@@ -163,7 +170,19 @@ pub struct BoughtFor {
     /// It is at home for the dinners from this day on.
     pub since: Date,
     pub supply: Supply,
-    /// The day of the last dinner it was bought for, as it was planned then.
+    /// The day it was bought for: that of the last of its dinners, as the plan was when
+    /// somebody bought it. How long it keeps is counted from here.
+    ///
+    /// - `stock::day_bought_for` alone says which day that is, when a tick is counted
+    ///   (it is `Tick::last_dinner` then) and when that is put away.
+    /// - Nothing moves it later afterwards: not a dinner that is put off, moved to
+    ///   another week or replaced, not putting away, not a phone that tells late. Else
+    ///   old meat would count as fresh. It is another day only when more of the food is
+    ///   bought on top, and that of the fresher part then.
+    /// - Food other than meat is not that strict: it may be for a dinner planned since,
+    ///   and it is good on the day that somebody puts it away.
+    /// - When nothing is left, this is the day the last of it was eaten. It says nothing
+    ///   about what is bought next.
     pub until: Date,
 }
 
@@ -177,6 +196,7 @@ pub struct PantryItem {
     /// Without it the food is there until somebody removes it.
     pub bought_for: Option<BoughtFor>,
     pub use_up: bool,
+    pub frozen: bool,
 }
 
 impl Who {
@@ -208,7 +228,7 @@ impl MealData {
             .minutes
             .is_some_and(|minutes| !(1..=1440).contains(&minutes))
         {
-            return Err(AppError::invalid("Doba přípravy musí být 1 až 1440 minut."));
+            return Err(AppError::invalid("Doba vaření musí být 1 až 1440 minut."));
         }
         if self.ingredients.len() > 20_000 || self.steps.len() > 50_000 {
             return Err(AppError::invalid("Recept je příliš dlouhý."));
@@ -272,7 +292,10 @@ impl Store {
                 if version <= 4 {
                     self.migrate_from_4()?;
                 }
-                self.migrate_from_5()?;
+                if version <= 5 {
+                    self.migrate_from_5()?;
+                }
+                self.migrate_from_6()?;
                 Ok(self
                     .db
                     .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?)
@@ -606,7 +629,7 @@ impl Store {
         )?;
         if changed == 0 {
             Err(AppError::conflict(
-                "Tenhle den mezitím změnil někdo jiný. Teď vidíš, co je naplánované.",
+                "Tenhle den mezitím změnil někdo jiný. Teď vidíte, co je naplánované.",
             ))
         } else {
             Ok(())
@@ -620,7 +643,7 @@ impl Store {
             .db
             .prepare_cached(
                 "SELECT id, revision, name, name_key, use_up,
-                        since, until, dinners, amounts, measured FROM pantry",
+                        since, until, dinners, amounts, measured, frozen FROM pantry",
             )?
             .query_map([], |row| {
                 let key: String = row.get(3)?;
@@ -632,6 +655,7 @@ impl Store {
                     food: Food::from_key(&key),
                     bought_for: read_bought_for(row, 5)?,
                     use_up: row.get(4)?,
+                    frozen: row.get(10)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -672,7 +696,8 @@ impl Store {
     /// Writes down a food bought for some dinners, in place of what was known
     /// about it. One that is there without a date stays without it. `same`
     /// tells that a part of what was there still is; otherwise it is another
-    /// purchase and is not marked to be used up.
+    /// purchase and is not marked to be used up. What is bought is fresh, so
+    /// together they do not count as frozen.
     pub fn stock(
         &self,
         name: &str,
@@ -690,6 +715,7 @@ impl Store {
                  amounts = excluded.amounts,
                  measured = excluded.measured,
                  use_up = use_up AND ?8,
+                 frozen = 0,
                  revision = revision + 1
              WHERE until IS NOT NULL",
             params![
@@ -745,6 +771,16 @@ impl Store {
         left.map_or(Ok(()), |left| self.settle_pantry(id, left))
     }
 
+    /// Writes down whether a food is to be used up and whether it is frozen,
+    /// whatever was known of that.
+    pub fn mark_in_pantry(&self, id: i64, use_up: bool, frozen: bool) -> Result<(), AppError> {
+        self.db.execute(
+            "UPDATE pantry SET use_up = ?2, frozen = ?3, revision = revision + 1 WHERE id = ?1",
+            params![id, use_up, frozen],
+        )?;
+        Ok(())
+    }
+
     /// Fails when the food is no longer at `revision`, the one the page showed.
     /// One that is not there at all is fine.
     pub fn remove_from_pantry(&self, id: i64, revision: i64) -> Result<(), AppError> {
@@ -763,10 +799,13 @@ impl Store {
         Ok(())
     }
 
-    /// Forgets the food bought for dinners before `date` only.
-    pub fn forget_pantry_before(&self, date: Date) -> Result<(), AppError> {
-        self.db
-            .execute("DELETE FROM pantry WHERE until < ?1", [date.to_string()])?;
+    /// Forgets the food bought for dinners before `date` only, and the frozen one
+    /// for those before `frozen`.
+    pub fn forget_pantry_before(&self, date: Date, frozen: Date) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM pantry WHERE until < iif(frozen, ?2, ?1)",
+            [date.to_string(), frozen.to_string()],
+        )?;
         Ok(())
     }
 
@@ -931,6 +970,7 @@ fn read_meal(row: &Row<'_>) -> rusqlite::Result<Meal> {
         tip: row.get(10)?,
         edited: row.get(11)?,
         traits: read_traits(row, 12)?,
+        taste: tastes::read_taste(row, 15)?,
     })
 }
 
@@ -1015,7 +1055,7 @@ fn written_json(value: &impl Serialize) -> Result<String, AppError> {
 }
 
 fn pantry_changed() -> AppError {
-    AppError::conflict("Seznam Doma mezitím změnil někdo jiný. Teď vidíš, co v něm je.")
+    AppError::conflict("Seznam Doma mezitím změnil někdo jiný. Teď vidíte, co v něm je.")
 }
 
 fn unreadable(column: usize, error: Box<dyn std::error::Error + Send + Sync>) -> rusqlite::Error {

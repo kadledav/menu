@@ -1,8 +1,9 @@
 // A planned dinner goes to another day, on a sheet: nobody cooks and it waits for
-// the next free day, or two days change places.
+// the next free day, or two days change places. And a meal from the recipes, or one
+// wanted tonight in place of the planned one, gets a day.
 
-import { get, post } from '../api.js';
-import { h, notice, sheet } from '../dom.js';
+import { Conflict, get, post, put } from '../api.js';
+import { h, notice, redraw, sheet } from '../dom.js';
 import { addDays, dayMonth, mondayOf, onDay, shortDay, tied, weekday } from '../format.js';
 
 /** Plans change by a few days, not by more. */
@@ -19,30 +20,106 @@ async function daysAround(date, today) {
   return weeks.flat().filter((day) => day.date >= today && day.date <= last);
 }
 
+const shown = ({ date, revision }) => ({ date, revision });
+
+const dayRow = (day, onclick, says) => h('li', {}, h('button', { type: 'button', onclick },
+  h('span', { class: 'day', 'aria-label': weekday(day.date) }, shortDay(day.date), h('small', {}, ` ${dayMonth(day.date)}`)),
+  day.meal ? h('span', {}, says, tied(day.meal.name))
+    : h('span', { class: 'free' }, day.who === 'nobody' ? 'nevaříme' : 'volno')));
+
+const isFree = (day) => !day.meal && day.who !== 'nobody';
+
+/**
+ * What to do with the dinner of `day` when another one takes its place: it goes away
+ * only when somebody says where. `place` gets the free day it goes to, or nothing.
+ */
+function otherwise(day, days, place) {
+  const free = days.find((next) => next.date > day.date && isFree(next)) ?? days.find(isFree);
+  return [
+    h('p', {}, `${onDay(day.date).replace('na', 'Na')} je v\u00a0plánu `, h('b', {}, tied(day.meal.name)), '. Co s\u00a0tím?'),
+    free && h('button', { type: 'button', class: 'primary', onclick: () => place(free) }, `Přesunout ${onDay(free.date)}`),
+    h('button', { type: 'button', onclick: () => place() }, 'Vyřadit z\u00a0plánu'),
+  ];
+}
+
+/** Plans a meal for a day; one that is planned already moves instead. */
+export async function openPlacing(meal, today) {
+  const days = await daysAround(today, today);
+  const planned = days.find((day) => day.meal?.id === meal.id);
+  if (planned) {
+    await openMove(planned, today);
+    return;
+  }
+  const name = tied(meal.name);
+  await sheet('Naplánovat', (close) => {
+    const body = h('div', { class: 'move-sheet' });
+    const place = async (day, otherTo) => {
+      await post('/place', { meal_id: meal.id, on: shown(day), other_to: otherTo ? shown(otherTo) : null });
+      close();
+      notice(`${name}: ${onDay(day.date)}`);
+    };
+    const pick = (day) => (day.meal ? redraw(body, otherwise(day, days, (free) => place(day, free))) : place(day));
+    body.append(
+      h('p', {}, h('b', {}, name), meal.for_weekend && `, trvá ${meal.minutes} minut, hodí se spíš na víkend`),
+      h('ul', { class: 'moves' }, days.map((day) => dayRow(day, () => pick(day), 'je tu: '))));
+    return body;
+  });
+}
+
+/**
+ * Plans `meal` for today in place of the dinner of `day`. Answers what became of that
+ * one and how to take it all back, or null when nobody said what to do with it.
+ */
+export async function openReplacing(day, meal, who) {
+  const days = await daysAround(day.date, day.date);
+  let done = null;
+  await sheet('Změna plánu', (close) => h('div', { class: 'move-sheet' }, otherwise(day, days, async (free) => {
+    await post('/place', { meal_id: meal.id, on: shown(day), other_to: free ? shown(free) : null, who });
+    done = {
+      says: `${tied(day.meal.name)}: ${free ? `přesunuto ${onDay(free.date)}` : 'vyřazeno z\u00a0plánu'}`,
+      undo: () => putBack(day, meal, free),
+    };
+    close();
+  })));
+  return done;
+}
+
+/** The dinner of `day` is there again instead of `meal`, back from the day `free` it went to. */
+async function putBack(day, meal, free) {
+  const days = await daysAround(free?.date ?? day.date, day.date);
+  const now = (date) => days.find((other) => other.date === date);
+  const [here, there] = [now(day.date), free && now(free.date)];
+  if ((here.meal && here.meal.id !== meal.id) || (there && there.meal?.id !== day.meal.id)) {
+    throw new Conflict('Jídelníček mezitím změnil někdo jiný, proto se nic nevrátilo. Teď vidíte, co platí.');
+  }
+  const { who, portions } = day;
+  const emptied = await put(`/day/${day.date}`, { who, portions, meal_id: free ? null : day.meal.id, revision: here.revision });
+  if (!free) return;
+  // Moved, not only written down again: what was bought for it goes with it.
+  await post('/move', { from: shown(there), to: shown(emptied), nobody_cooks: false });
+  if (there.who === free.who && there.portions === free.portions) return;
+  await put(`/day/${free.date}`, { who: free.who, portions: free.portions, meal_id: null, revision: there.revision + 1 });
+}
+
 /** Moves the dinner of `day`. Says whether it was moved. */
 export async function openMove(day, today) {
   const days = (await daysAround(day.date, today)).filter(({ date }) => date !== day.date);
-  const free = days.find((other) => other.date > day.date && !other.meal && other.who !== 'nobody');
+  const free = days.find((other) => other.date > day.date && isFree(other));
   const name = tied(day.meal.name);
   let isMoved = false;
   await sheet('Přesunout večeři', (close) => {
     const move = async (to, nobodyCooks) => {
-      const shown = ({ date, revision }) => ({ date, revision });
       await post('/move', { from: shown(day), to: shown(to), nobody_cooks: nobodyCooks });
       isMoved = true;
       close();
       notice(`${name}: ${onDay(to.date)}`);
     };
-    const row = (other) => h('li', {}, h('button', { type: 'button', onclick: () => move(other, false) },
-      h('span', { class: 'day', 'aria-label': weekday(other.date) }, shortDay(other.date), h('small', {}, ` ${dayMonth(other.date)}`)),
-      other.meal ? h('span', {}, 'prohodit: ', tied(other.meal.name))
-        : h('span', { class: 'free' }, other.who === 'nobody' ? 'nevaříme' : 'volno')));
     return h('div', { class: 'move-sheet' },
       h('p', {}, h('b', {}, name)),
       free && h('button', { type: 'button', class: 'primary', onclick: () => move(free, true) },
         h('span', { class: 'two-rows' },
           `${day.date === today ? 'Dnes' : 'Ten den'} nevaříme`, h('small', {}, `přesunout ${onDay(free.date)}`))),
-      h('ul', { class: 'moves' }, days.map(row)));
+      h('ul', { class: 'moves' }, days.map((other) => dayRow(other, () => move(other, false), 'prohodit: '))));
   });
   return isMoved;
 }

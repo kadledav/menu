@@ -1,14 +1,14 @@
 // The week as a menu: seven days, each with its meal.
 
 import { get, post, put } from '../api.js';
-import { choices, dotted, h, icon, notice, redraw, sheet } from '../dom.js';
-import { WHO, addDays, dayMonth, forWhom, minutes, portions, shortDay, tied, weekday } from '../format.js';
+import { dotted, h, icon, notice, redraw, sheet } from '../dom.js';
+import { addDays, dayMonth, forWhom, minutes, portions, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
 import { shop } from '../shop.js';
 import { dropWalk, openWalk } from '../walk.js';
+import { eatersField } from './eaters.js';
 import { openMove } from './move.js';
 import { mealSelect } from './offer.js';
-import { portionsField } from './portions.js';
 
 /** Heading with arrows to the neighbouring weeks. */
 export function weekHeader(title, address, monday, current) {
@@ -26,7 +26,8 @@ export function weekHeader(title, address, monday, current) {
 export const noMeals = () => h('p', {},
   'V seznamu zatím nejsou žádná jídla. ', h('a', { href: '#/jidla/seznam' }, 'Zapsat jídla'));
 
-export async function week({ today, monday: current, meal_count: count, portions: usual }, asked) {
+export async function week(start, asked) {
+  const { today, monday: current, meal_count: count } = start;
   const monday = asked ?? current;
   const list = h('ol', { class: 'week' });
   const save = (day, change) => put(`/day/${day.date}`, {
@@ -58,17 +59,11 @@ export async function week({ today, monday: current, meal_count: count, portions
     const { element: pick } = await mealSelect(day.meal?.id, h('option', { value: '' }, 'Zatím nic'));
     let isMoving = false;
     await sheet(`${weekday(day.date)} ${dayMonth(day.date)}`, (close) => {
-      let who = day.who;
-      const cooked = portionsField(usual[who] ?? usual.family, day.portions);
-      const pickWho = (value) => {
-        who = value;
-        cooked.element.hidden = who === 'nobody';
-        if (who !== 'nobody') cooked.reset(usual[who]);
-      };
-      cooked.element.hidden = who === 'nobody';
+      const eaters = eatersField(day, start);
       // Meals already offered in this sheet, so that each tap brings a new one.
       let offered = [];
       const suggest = async () => {
+        const who = eaters.who();
         if (who === 'nobody') {
           notice('Když se nevaří, není co navrhovat.');
           return;
@@ -91,8 +86,9 @@ export async function week({ today, monday: current, meal_count: count, portions
       };
       const submit = async (event) => {
         event.preventDefault();
+        const who = eaters.who();
         const meal = pick.value && who !== 'nobody' ? Number(pick.value) : null;
-        await save(day, { who, meal_id: meal, portions: who === 'nobody' ? null : cooked.chosen() });
+        await save(day, { who, meal_id: meal, portions: eaters.portions() });
         close();
       };
       const move = () => {
@@ -100,8 +96,7 @@ export async function week({ today, monday: current, meal_count: count, portions
         close();
       };
       return h('form', { onsubmit: submit },
-        choices({ name: 'who', legend: 'Kdo večeří?', options: WHO, value: who, onpick: pickWho }),
-        cooked.element,
+        eaters.element,
         h('label', { for: 'pick' }, 'Jídlo'),
         pick,
         h('div', { class: 'actions' },

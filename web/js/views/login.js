@@ -8,7 +8,7 @@ export const login = (done) => h('section', { class: 'login' },
 
 /** For a sheet over a screen with something in it that is not saved yet. */
 export const loginAgain = (done) => form({},
-  h('p', {}, 'Přihlášení mezitím vypršelo. Co máš rozepsané, zůstalo na místě. Po zadání hesla to ulož znovu.'), done);
+  h('p', {}, 'Přihlášení mezitím vypršelo. Co máte rozepsané, zůstalo na místě. Po zadání hesla to uložte znovu.'), done);
 
 function form(attrs, intro, done) {
   const error = h('p', { class: 'error', role: 'alert' });

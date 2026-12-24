@@ -140,6 +140,25 @@ impl Store {
         Ok(())
     }
 
+    /// From version 0.5. A meal has a taste, food left after a dinner that was called
+    /// off is asked about and may be frozen, a refusal may be only for working days, and the time for
+    /// cooking then is remembered.
+    pub(super) fn migrate_from_6(&self) -> Result<(), AppError> {
+        self.db.execute_batch(
+            "ALTER TABLE meal ADD COLUMN taste TEXT;
+             ALTER TABLE pantry ADD COLUMN frozen INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE refusal ADD COLUMN only_workdays INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE settings ADD COLUMN workday_minutes INTEGER;
+             CREATE TABLE left_food (
+                 item_key TEXT PRIMARY KEY,
+                 name     TEXT NOT NULL,
+                 day      TEXT NOT NULL,
+                 answered INTEGER NOT NULL DEFAULT 0
+             ) STRICT;",
+        )?;
+        Ok(())
+    }
+
     /// From version 0.2. There are tips, meals that are alike and refusals, and
     /// the portions follow from the people of the household.
     pub(super) fn migrate_from_2(&self) -> Result<(), AppError> {
@@ -250,15 +269,17 @@ mod tests {
 
     use super::*;
     use crate::food::Food;
+    use crate::leftover;
     use crate::own;
     use crate::photo::Size;
     use crate::shopping;
-    use crate::store::{Traits, Who};
+    use crate::store::{PlanDay, Traits, Who};
 
     const OLD: &str = include_str!("../../tests/v0.1.0.sql");
     const OLD_2: &str = include_str!("../../tests/v0.2.0.sql");
     const OLD_3: &str = include_str!("../../tests/v0.3.0.sql");
     const OLD_4: &str = include_str!("../../tests/v0.4.0.sql");
+    const OLD_5: &str = include_str!("../../tests/v0.5.0.sql");
 
     fn old(dump: &str) -> Connection {
         let db = Connection::open_in_memory().expect("in-memory database");
@@ -514,6 +535,84 @@ mod tests {
     }
 
     #[test]
+    fn a_household_of_version_0_5_moves_with_everything() {
+        let store = Store::prepare(old(OLD_5)).expect("migrated");
+        assert_sound(&store);
+        let meals = store.meals().expect("meals");
+        assert_eq!(meals.len(), 4);
+        // Nobody was asked yet.
+        assert!(meals.iter().all(|meal| meal.taste.is_none()));
+        assert!(store.left_foods().expect("foods").is_empty());
+        let plan = store.plan().expect("a plan");
+        assert_eq!(plan.len(), 4);
+        assert_eq!(plan[3].portions, Some(6));
+        assert_eq!(store.pantry().expect("a pantry").len(), 5);
+        assert_eq!(store.last_change().expect("a number"), 14);
+
+        // The list says what the one of version 0.5 said: what is ticked, what they
+        // have this time, what was put away, and what six portions need on top.
+        let (monday, today) = (date("2026-12-28"), date("2026-12-24"));
+        let lines = || -> Vec<String> {
+            let items = shopping::list(&store, monday, today).expect("a list").items;
+            let line = |item: shopping::Item| {
+                let state = match (item.at_home, item.had, item.bought) {
+                    (true, ..) => "HOME",
+                    (_, true, _) => "HAD",
+                    (_, _, true) => "BASKET",
+                    _ => "BUY",
+                };
+                format!(
+                    "{} {} {state}",
+                    item.name,
+                    item.quantity.unwrap_or_default()
+                )
+            };
+            items.into_iter().map(line).collect()
+        };
+        assert_eq!(
+            lines(),
+            [
+                "cibule 2× BUY",
+                "granule  BUY",
+                "hladká mouka 250 g HOME",
+                "kuřecí prsa 200 g BUY",
+                "kuřecí prsa 400 g BASKET",
+                "mléko 2,5 l BUY",
+                "mleté maso 150 g BUY",
+                "papírové utěrky  BASKET",
+                "rajčata 2× BUY",
+                "rýže 450 g BASKET",
+                "sýr 50 g BUY",
+                "sýr 100 g HOME",
+                "těstoviny 200 g BASKET",
+                "vejce 3× HAD",
+            ]
+        );
+        let brought = store.brought(monday, "syr").expect("cheese");
+        assert_eq!(brought.len(), 1);
+        // The second tick of the rice goes, the first one stays.
+        shopping::untick(&store, monday, today, "ryz", &["t6".to_owned()].into())
+            .expect("unticked");
+        let rice = lines().into_iter().filter(|line| line.starts_with("rýže"));
+        assert_eq!(
+            rice.collect::<Vec<_>>(),
+            ["rýže 150 g BUY", "rýže 300 g BASKET"]
+        );
+
+        // What was bought before the change is known to be left after it.
+        let day = plan.iter().find(|day| day.meal_id == Some(4));
+        let empty = PlanDay {
+            meal_id: None,
+            ..*day.expect("a dinner")
+        };
+        store.set_day(&empty).expect("dropped");
+        leftover::note(&store, today).expect("noted");
+        let left = store.left_foods().expect("foods");
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].name, "kuřecí prsa");
+    }
+
+    #[test]
     fn a_family_keeps_its_portions() {
         for two in 1..=20 {
             for family in two..=20 {
@@ -583,7 +682,7 @@ mod tests {
         // One fails in the last step, the other comes from a newer version.
         for (change, is_newer) in [
             ("UPDATE bought SET since = 'nikdy'", false),
-            ("PRAGMA user_version = 7", true),
+            ("PRAGMA user_version = 8", true),
         ] {
             let db = Connection::open(&file).expect("a file");
             db.execute_batch(OLD).expect("the old database");

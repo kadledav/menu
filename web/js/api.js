@@ -8,7 +8,7 @@ export class Conflict extends ApiError {}
 /** No answer, or one that is not from this app: a proxy or a network with a login. */
 export class Unreachable extends ApiError {
   constructor() {
-    super('Server neodpovídá. Zkontroluj připojení a zkus to znovu.');
+    super('Server neodpovídá. Zkontrolujte připojení a zkuste to znovu.');
   }
 }
 /** This page does not fit the server any more. */

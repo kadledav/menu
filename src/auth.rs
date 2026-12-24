@@ -74,7 +74,7 @@ impl Auth {
         let wait = failures.wait(now);
         if wait > 0 {
             return Err(AppError::invalid(format!(
-                "Příliš mnoho pokusů. Zkus to znovu za {wait} s."
+                "Příliš mnoho pokusů. Zkuste to znovu za {wait} s."
             )));
         }
         let matches = Sha256::digest(password).ct_eq(&Sha256::digest(&self.password));

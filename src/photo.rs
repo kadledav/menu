@@ -30,7 +30,7 @@ impl<'a> Photo<'a> {
     pub fn from_upload(upload: &'a [u8], small: usize) -> Result<Self, AppError> {
         let (small, large) = upload
             .split_at_checked(small)
-            .ok_or_else(|| AppError::invalid("Fotka nedorazila celá. Zkus to znovu."))?;
+            .ok_or_else(|| AppError::invalid("Fotka nedorazila celá. Zkuste to znovu."))?;
         if !small.starts_with(JPEG) || !large.starts_with(JPEG) {
             return Err(AppError::invalid("Fotka musí být ve formátu JPEG."));
         }

@@ -4,6 +4,7 @@ mod added;
 mod photos;
 mod planning;
 mod shopping;
+mod tonight;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -27,12 +28,13 @@ use crate::dates::monday_of;
 use crate::error::AppError;
 use crate::moving::{Move, move_dinner};
 use crate::need::needs_of;
+use crate::placing::{Place, place_meal};
 use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest};
 use crate::recipe::{Kitchen, Recipe, recipe};
 use crate::shopping::{forget_stocked, note_eaten};
 use crate::stock::{self, Stock, StockedFood};
 use crate::store::{Editor, MealData, Settings, Store, Traits, Who};
-use crate::{assets, text};
+use crate::{assets, leftover, search, text, today};
 
 const COOKIE: &str = "menu_session";
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -75,6 +77,20 @@ impl App {
             .map_err(|_| AppError::Internal("the added meals are poisoned".to_owned()))
     }
 
+    /// Runs a change of the plan, all of it or nothing, and notes what food is left
+    /// by it.
+    fn change_plan<T>(
+        &self,
+        change: impl FnOnce(&Store, Date) -> Result<T, AppError>,
+    ) -> Result<T, AppError> {
+        let today = self.today();
+        self.store()?.atomically(|store| {
+            let changed = change(store, today)?;
+            leftover::note(store, today)?;
+            Ok(changed)
+        })
+    }
+
     fn today(&self) -> Date {
         Timestamp::now().to_zoned(self.time_zone.clone()).date()
     }
@@ -115,6 +131,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/settings", put(set_settings))
         .route("/meals", get(meals).post(add_meal))
         .route("/meals/names", post(add_names))
+        .route("/meals/found", get(find_meals))
         .route("/tips", get(tips))
         .route(
             "/meals/{id}",
@@ -128,6 +145,8 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/meals/{id}/thumb/{version}", get(photos::small))
         .route("/meals/{id}/kids", put(set_kids_eat))
         .route("/meals/{id}/ours", post(adopt))
+        .route("/meals/{id}/taste", put(tonight::say))
+        .route("/today", get(tonight::today))
         .route("/suggest", post(suggest))
         .route(
             "/refusals/{meal_id}",
@@ -141,6 +160,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/week/{monday}", get(week).post(fill_week))
         .route("/day/{date}", put(set_day))
         .route("/move", post(change_place))
+        .route("/place", post(place))
         .route("/pantry", get(pantry).post(add_to_pantry))
         .route("/pantry/{id}", put(change_food).delete(remove_from_pantry))
         .route("/staples", get(staples).post(set_staples))
@@ -150,7 +170,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route(
             "/shopping/{monday}",
             get(shopping::week)
-                .put(async || reopen("Aplikace se aktualizovala. Zavři ji a otevři znovu.")),
+                .put(async || reopen("Aplikace se aktualizovala. Zavřete ji a otevřete znovu.")),
         )
         .route("/shopping/{monday}/stock", post(shopping::put_away))
         .route_layer(from_fn_with_state(app.clone(), require_login));
@@ -189,7 +209,7 @@ async fn check_request(State(app): Shared, request: Request, next: Next) -> Resp
     }
     let is_outdated = text(API_HEADER).is_some_and(|version| version != API_VERSION);
     let mut response = if is_outdated {
-        reopen("Aplikace je na serveru v jiné verzi. Načti stránku znovu.")
+        reopen("Aplikace je na serveru v jiné verzi. Načtěte stránku znovu.")
     } else {
         next.run(request).await
     };
@@ -230,7 +250,7 @@ async fn require_login(State(app): Shared, request: Request, next: Next) -> Resp
         Ok(true) => next.run(request).await,
         Ok(false) => (
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "message": "Nejdřív zadej heslo." })),
+            Json(json!({ "message": "Nejdřív zadejte heslo." })),
         )
             .into_response(),
         Err(error) => error.into_response(),
@@ -327,7 +347,21 @@ async fn tips(State(app): Shared) -> Answer<Value> {
 }
 
 #[derive(Deserialize)]
+struct Wanted {
+    words: String,
+}
+
+async fn find_meals(
+    State(app): Shared,
+    Query(wanted): Query<Wanted>,
+) -> Answer<Vec<search::Found>> {
+    Ok(Json(search::find(&*app.store()?, &wanted.words)?))
+}
+
+#[derive(Deserialize)]
 struct Dinner {
+    /// Not given for a recipe that is just looked at. When it is for dinner that
+    /// day, it is counted for those who eat then all the same.
     who: Option<Who>,
     /// Its day, today when not given.
     date: Option<Date>,
@@ -344,7 +378,8 @@ async fn show_meal(
     let date = dinner.date.unwrap_or(today);
     let plan = store.plan()?;
     let planned = planner::find(&plan, date).filter(|day| day.meal_id == Some(id));
-    let portions = dinner.who.map(|who| {
+    let who = dinner.who.or(planned.map(|day| day.who));
+    let portions = who.map(|who| {
         planner::portions_kept(planned, who).map_or_else(|| settings.portions(who), f64::from)
     });
     // What a dinner of the past was cooked from does not matter.
@@ -355,12 +390,11 @@ async fn show_meal(
         needs: &needs_of(&store, ahead.into_iter())?,
         is_as_planned: portions == ahead.map(|day| settings.portions_on(day)),
     };
-    Ok(Json(recipe(
-        store.meal(id)?,
-        portions,
-        store.names_alike(id)?,
-        &kitchen,
-    )))
+    let mut shown = recipe(store.meal(id)?, portions, store.names_alike(id)?, &kitchen);
+    if planned.is_some_and(|day| day.date == today) {
+        shown.missing = today::missing(&store, today)?;
+    }
+    Ok(Json(shown))
 }
 
 #[derive(Deserialize)]
@@ -534,9 +568,7 @@ async fn adopt(State(app): Shared, Path(id): Path<i64>) -> Result<StatusCode, Ap
 }
 
 async fn remove_meal(State(app): Shared, Path(id): Path<i64>) -> Result<StatusCode, AppError> {
-    let today = app.today();
-    app.store()?
-        .atomically(|store| store.remove_meal(id, today))?;
+    app.change_plan(|store, today| store.remove_meal(id, today))?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -557,9 +589,8 @@ async fn fill_week(
     Path(monday): Path<Date>,
     Json(request): Json<FillRequest>,
 ) -> Answer<Vec<DayView>> {
-    let today = app.today();
     let monday = monday_of(monday);
-    let days = app.store()?.atomically(|store| {
+    let days = app.change_plan(|store, today| {
         planner::fill(store, monday, &request, today, random)?;
         planner::week(store, monday)
     })?;
@@ -571,18 +602,19 @@ async fn set_day(
     Path(date): Path<Date>,
     Json(change): Json<DayChange>,
 ) -> Answer<DayView> {
-    let today = app.today();
-    let day = app
-        .store()?
-        .atomically(|store| planner::change_day(store, date, &change, today))?;
+    let day = app.change_plan(|store, today| planner::change_day(store, date, &change, today))?;
     Ok(Json(day))
 }
 
 /// Moves a dinner. Both days are loaded again by whoever asked.
 async fn change_place(State(app): Shared, Json(wish): Json<Move>) -> Result<StatusCode, AppError> {
-    let today = app.today();
-    app.store()?
-        .atomically(|store| move_dinner(store, &wish, today))?;
+    app.change_plan(|store, today| move_dinner(store, &wish, today))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Plans a meal from its recipe.
+async fn place(State(app): Shared, Json(wish): Json<Place>) -> Result<StatusCode, AppError> {
+    app.change_plan(|store, today| place_meal(store, &wish, today))?;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -28,6 +28,17 @@ const REFUSED: f64 = 0.95;
 /// With a large choice a refusal counts so many times over, which keeps the
 /// meal away for about three weeks; less with a smaller choice.
 const REFUSED_POWER: f64 = 5.0;
+/// Chance alone would leave some meals out for years. So one that is long rested
+/// gets one more share after so many days, and so on up to the most.
+const MISSED_DAYS: f64 = 90.0;
+const MOST_MISSED: f64 = 5.0;
+/// What the household wants often. It rests after a dinner as any other meal, and
+/// only then it comes sooner than the others.
+const LIKED: f64 = 5.0;
+/// On a working day. Now and then somebody has the time.
+const TOO_LONG: f64 = 0.1;
+/// For a meal that needs what is to be used up, when nobody asked for one.
+const USES_UP: f64 = 8.0;
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -45,8 +56,15 @@ pub struct Candidate {
     pub same_protein: bool,
     /// Would it be the third dinner with this protein in five days?
     pub protein_too_often: bool,
+    /// Days since it was last eaten, or since the household has a plan when it
+    /// never was.
+    pub missed_days: i32,
     /// How much it was refused lately, from 0 to 1.
     pub refused: f64,
+    /// Somebody said that they want it more often.
+    pub liked: bool,
+    /// It takes too long for the evening.
+    pub too_long: bool,
     pub at_home: usize,
     pub ingredients: usize,
     /// How many foods that are to be used up it needs.
@@ -166,12 +184,30 @@ fn weight(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
         1.0
     };
     let use_up = match candidate.uses_up {
-        _ if !wish.use_up => 1.0,
+        0 if !wish.use_up => 1.0,
+        // The food does not make the evening any longer.
+        _ if !wish.use_up && candidate.too_long => 1.0,
+        _ if !wish.use_up => USES_UP,
         // Still possible, once the others are turned down.
         0 => 1e-12,
+        _ if candidate.too_long => 1.0,
         foods => (foods * foods) as f64,
     };
-    rest * similar * base * protein * refused * time * at_home * use_up
+    let missed_days = (candidate.missed_days - LONGEST_REST_DAYS).max(0);
+    let missed = (1.0 + f64::from(missed_days) / MISSED_DAYS).min(MOST_MISSED);
+    let liked = if candidate.liked && rest >= 1.0 {
+        LIKED
+    } else {
+        1.0
+    };
+    // The longer it is missed the less that matters. Some households only plan
+    // working days, and it would never come there.
+    let long = if candidate.too_long {
+        (TOO_LONG * missed).min(1.0)
+    } else {
+        1.0
+    };
+    rest * similar * base * protein * missed * refused * liked * long * time * at_home * use_up
 }
 
 #[cfg(test)]
@@ -188,7 +224,10 @@ mod tests {
             same_base: false,
             same_protein: false,
             protein_too_often: false,
+            missed_days: 0,
             refused: 0.0,
+            liked: false,
+            too_long: false,
             at_home: 0,
             ingredients: 4,
             uses_up: 0,
@@ -327,6 +366,70 @@ mod tests {
         };
         assert!((15..25).contains(&wins(&[too_often.clone(), meal(2)])));
         assert_eq!(wins(&[too_often]), 1000);
+    }
+
+    #[test]
+    fn liked_meals_come_more_often_and_long_ones_seldom() {
+        let liked = Candidate {
+            liked: true,
+            ..meal(1)
+        };
+        assert_eq!(wins(&[liked.clone(), meal(2)]), 834);
+        // Not again right after it was eaten.
+        let eaten = Candidate {
+            nearest_days: Some(8),
+            ..liked
+        };
+        let mut many: Vec<Candidate> = (2..=60).map(meal).collect();
+        many.insert(0, eaten);
+        assert!(wins(&many) <= 1);
+
+        let missed = |missed_days| Candidate {
+            missed_days,
+            ..meal(1)
+        };
+        assert_eq!(wins(&[missed(LONGEST_REST_DAYS), meal(2)]), 500);
+        assert_eq!(wins(&[missed(LONGEST_REST_DAYS + 90), meal(2)]), 667);
+        assert_eq!(wins(&[missed(5000), meal(2)]), 834);
+
+        let long = Candidate {
+            too_long: true,
+            ..meal(1)
+        };
+        assert!((80..100).contains(&wins(&[long.clone(), meal(2)])));
+        assert_eq!(wins(&[long]), 1000);
+        let using = Candidate {
+            uses_up: 1,
+            ..meal(1)
+        };
+        assert!((880..900).contains(&wins(&[using.clone(), meal(2)])));
+        // Food to be used up makes no time for a long meal.
+        let long_using = Candidate {
+            too_long: true,
+            ..using
+        };
+        assert!((80..100).contains(&wins(&[long_using.clone(), meal(2)])));
+        // Not even when it is what they ask for, as long as a shorter one does it.
+        let wish = Wish {
+            use_up: true,
+            ..Wish::default()
+        };
+        let of_three = Candidate {
+            uses_up: 3,
+            ..long_using
+        };
+        let short = Candidate {
+            uses_up: 1,
+            ..meal(2)
+        };
+        let long_wins = |others: &[Candidate]| {
+            let candidates = [std::slice::from_ref(&of_three), others].concat();
+            let is_long =
+                |step: &i32| pick(&candidates, &wish, || f64::from(*step) / 1000.0) == Some(1);
+            (0..1000).filter(is_long).count()
+        };
+        assert!((80..100).contains(&long_wins(&[short])));
+        assert_eq!(long_wins(&[meal(2)]), 1000);
     }
 
     #[test]

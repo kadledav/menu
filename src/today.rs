@@ -1,0 +1,79 @@
+//! The first screen: the dinner of today and at most one question.
+
+use jiff::civil::Date;
+use serde::Serialize;
+
+use crate::dates::monday_of;
+use crate::error::AppError;
+use crate::planner::{self, DayView};
+use crate::store::{LeftFood, Store, Who};
+use crate::{leftover, shopping, taste};
+
+#[derive(Debug, Serialize)]
+pub struct Today {
+    pub day: DayView,
+    /// Who eats when somebody decides to cook after all.
+    pub eaters: Who,
+    pub question: Option<Question>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Question {
+    /// What became of these foods? One question after another, each about some of them.
+    /// The answers bring `stamp` back.
+    Left {
+        foods: Vec<Vec<LeftName>>,
+        stamp: i64,
+    },
+    /// How was the dinner of yesterday?
+    Taste { meal_id: i64, name: String },
+}
+
+#[derive(Debug, Serialize)]
+pub struct LeftName {
+    pub key: String,
+    pub name: String,
+}
+
+pub fn view(store: &Store, today: Date) -> Result<Today, AppError> {
+    let plan = store.plan()?;
+    Ok(Today {
+        day: planner::view(store, &plan, today)?,
+        eaters: planner::eaters(store, &plan, today)?,
+        // Food does not wait, so it goes first.
+        question: match left(store, today)? {
+            Some(question) => Some(question),
+            None => taste::to_ask(store, &plan, today)?.map(|meal| Question::Taste {
+                meal_id: meal.id,
+                name: meal.data.name,
+            }),
+        },
+    })
+}
+
+/// Names of what the shopping list still has for the dinner of today. Salt and the
+/// like count only once somebody said what they always have.
+pub fn missing(store: &Store, today: Date) -> Result<Vec<String>, AppError> {
+    let list = shopping::list(store, monday_of(today), today)?;
+    let is_for_today = |item: &shopping::Item| {
+        let tonight = item.tonight.as_ref();
+        tonight.is_some_and(|tonight| !tonight.days.is_empty())
+    };
+    let items = list.items.into_iter().filter(is_for_today);
+    let names = items.map(|item| item.name);
+    Ok(names.filter(|name| !list.staples.contains(name)).collect())
+}
+
+fn left(store: &Store, today: Date) -> Result<Option<Question>, AppError> {
+    let name = |food: LeftFood| LeftName {
+        key: food.key,
+        name: food.name,
+    };
+    let foods: Vec<Vec<LeftName>> = leftover::to_ask(store, today)?
+        .into_iter()
+        .map(|foods| foods.into_iter().map(name).collect())
+        .collect();
+    let stamp = store.last_change()?;
+    Ok((!foods.is_empty()).then_some(Question::Left { foods, stamp }))
+}

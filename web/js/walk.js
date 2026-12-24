@@ -4,7 +4,7 @@
 // only by the questions and by the finished week.
 
 import { post } from './api.js';
-import { addDays, shortDay } from './format.js';
+import { addDays, daysAsObject, isWorkday } from './format.js';
 
 const KEY = 'menu-walk';
 /** Changes with the shape of what is stored; another one is thrown away. */
@@ -78,6 +78,8 @@ export function newWalk({ monday, days, options, earlier }) {
       return before?.who === who ? before : freshDay(day, who);
     }),
     refused: earlier?.refused ?? [],
+    // Long meals refused for a working day: on a weekend they are welcome.
+    refused_on_workdays: earlier?.refused_on_workdays ?? [],
     // The day on the screen, null for the overview.
     at: 0,
     // Was the day opened from the overview? Then it leads back there.
@@ -142,6 +144,23 @@ export const withOpened = (walk, at) => ({
   single: true,
 });
 
+// A walk stored by an older version of the page has no list of them.
+const onWorkdays = (walk) => walk.refused_on_workdays ?? [];
+
+/** The meals not to be offered for that day. */
+const refusedFor = (walk, date) => (isWorkday(date) ? [...walk.refused, ...onWorkdays(walk)] : walk.refused);
+
+/** Nobody feels like this meal, or only on working days, when it takes too long. */
+export const withRefused = (walk, id, isOnWorkdays) => (isOnWorkdays
+  ? { ...walk, refused_on_workdays: [...onWorkdays(walk), id] }
+  : { ...walk, refused: [...walk.refused, id] });
+
+/** That is taken back, for one meal or for all of them. */
+export const withoutRefused = (walk, meal = null) => {
+  const others = (ids) => ids.filter((id) => meal !== null && id !== meal);
+  return { ...walk, refused: others(walk.refused), refused_on_workdays: others(onWorkdays(walk)) };
+};
+
 /** What the server needs to know to offer a meal for `date`. */
 export const question = (walk, date) => ({
   date,
@@ -152,7 +171,7 @@ export const question = (walk, date) => ({
       who: day.state === 'nobody' && day.date !== date ? 'nobody' : day.who,
       meal_id: day.state === 'meal' && day.date !== date ? day.offer.meal.id : null,
     })),
-  refused: walk.refused,
+  refused: refusedFor(walk, date),
   workday_minutes: walk.workday_minutes,
   prefer_at_home: walk.prefer_at_home,
   new_dishes: walk.new_dishes,
@@ -184,7 +203,7 @@ export function isOfferValid(walk, day) {
   if (!day.offer) return false;
   if (day.state === 'meal') return true;
   const { id } = day.offer.meal;
-  return !walk.refused.includes(id)
+  return !refusedFor(walk, day.date).includes(id)
     && !walk.days.some((other) => other.state === 'meal' && other.offer.meal.id === id);
 }
 
@@ -232,7 +251,7 @@ export async function review(walk) {
 /** What a review found, for a notice. */
 export const whatChanged = ({ walk, over, lost, taken }) => [
   over > 0 && 'Mezitím začal nový den, ten minulý z plánování vypadl.',
-  lost.length > 0 && `${lost.join(', ')}: tohle jídlo už v seznamu není, vyber jiné.`,
-  taken.length > 0 && `Někdo jiný mezitím naplánoval: ${taken.map(shortDay).join(', ')}. ${
-    walk.at === null ? 'Vyber, co platí.' : 'Co platí, vybereš na konci.'}`,
+  lost.length > 0 && `${lost.join(', ')}: tohle jídlo už v\u00a0seznamu není, vyberte jiné.`,
+  taken.length > 0 && `Na druhém telefonu mezitím někdo naplánoval ${daysAsObject(taken)}. ${
+    walk.at === null ? 'Vyberte, co platí.' : 'Co platí, vyberete na konci.'}`,
 ].filter(Boolean).join(' ');

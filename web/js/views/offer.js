@@ -2,12 +2,12 @@
 
 import { Conflict, get, put, remove } from '../api.js';
 import { dotted, h, sheet } from '../dom.js';
-import { fewNames, lastEaten, minutes, tied } from '../format.js';
+import { atHome, fewNames, lastEaten, minutes, tied } from '../format.js';
 import { photo } from '../photo.js';
 import { recipeBody } from './recipe.js';
 
 /** The plate with the meal and the reasons for it; one from the list has none. */
-export function offerPlate({ meal, days_since: days, never_eaten: isNew, at_home: home, ingredients, uses_up: usesUp = [] }) {
+export function offerPlate({ meal, days_since: days, never_eaten: isNew, at_home: home, ingredients, uses_up: usesUp = [], for_weekend: long }) {
   return h('div', { class: meal.photo ? 'plate offer served' : 'plate offer', 'aria-live': 'polite' },
     photo(meal),
     h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
@@ -15,7 +15,8 @@ export function offerPlate({ meal, days_since: days, never_eaten: isNew, at_home
       minutes(meal.minutes) ?? 'doba neuvedena', !meal.tip && (days ? lastEaten(days) : isNew && 'v plánu ještě nebylo'))),
     usesUp.length > 0
       ? h('p', { class: 'meta' }, `Spotřebuje se: ${fewNames(usesUp)}`)
-      : home > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`),
+      : home > 0 && h('p', { class: 'meta' }, atHome(home, ingredients)),
+    long && h('p', { class: 'meta' }, 'Hodí se spíš na víkend'),
     // Nobody knows a new dish by its name.
     meal.tip && h('button', { class: 'plain', onclick: () => showRecipe(meal) }, 'Ukázat recept'));
 }
@@ -28,9 +29,10 @@ async function showRecipe({ id, name }) {
 // An answer to an offer that can be taken back. Each remembers the offer, and
 // what the server needs to know to forget it.
 
-export async function refuse(offer, during) {
-  const { date } = await put(`/refusals/${offer.meal.id}`, { during });
-  return { kind: 'refused', offer, date };
+/** `dinner` is the day it was offered for. A long meal may be refused only for working days. */
+export async function refuse(offer, during, dinner) {
+  const { date, only_workdays: isOnWorkdays } = await put(`/refusals/${offer.meal.id}`, { during, dinner });
+  return { kind: 'refused', offer, date, isOnWorkdays };
 }
 
 export async function notForKids(offer) {
@@ -61,8 +63,8 @@ async function setKidsEat(offer, eat) {
 
 /** The button that takes back the last answer. */
 export const undoButton = (last, onclick) => h('button', {
-  class: 'chip', 'data-focus': 'undo', onclick, 'aria-label': `Zpět, vrátit ${last.offer.meal.name}`,
-}, 'Zpět');
+  class: 'chip', 'data-focus': 'undo', onclick, 'aria-label': `Vrátit ${last.offer.meal.name}`,
+}, 'Vrátit');
 
 /** A choice from the family's own meals; `extra` options go first. */
 export async function mealSelect(selected, ...extra) {

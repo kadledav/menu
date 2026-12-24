@@ -1,21 +1,21 @@
 // The walk through the days of a week and the overview at its end.
 
 import { Conflict, post } from '../api.js';
-import { dotted, h, icon, notice, redraw, sheet } from '../dom.js';
-import { addDays, dayMonth, forWhom, minutes, plural, shortDay, tied, weekday } from '../format.js';
+import { dotted, h, icon, lookAt, notice, redraw, sheet } from '../dom.js';
+import { addDays, dayMonth, daysAsObject, forWhom, listed, minutes, outOf, plural, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
 import {
   agreed, dropWalk, ending, isClash, isDecided, isOfferValid, keepWalk, question, review, whatChanged, withChange,
-  withDay, withOpened, withOurs, withTheirs,
+  withDay, withOpened, withOurs, withRefused, withTheirs, withoutRefused,
 } from '../walk.js';
 import { mealSelect, notForKids, offerPlate, refuse, takeBack, undoButton } from './offer.js';
 
 const STATES = { meal: 'vybráno', nobody: 'nevaříme', left: 'beze změny' };
 
 const ENDINGS = {
-  unsettled: 'Některý den mezitím změnil někdo jiný. Vyber, co platí.',
-  save: 'Klepnutím den změníš. Zatím není nic uložené.',
-  nothing: 'Klepnutím den změníš. Není co ukládat, týden zůstane, jak je.',
+  unsettled: 'Některý den mezitím změnil někdo jiný. Vyberte, co platí.',
+  save: 'Klepnutím den změníte. Zatím není nic uložené.',
+  nothing: 'Klepnutím den změníte. Není co ukládat, týden zůstane, jak je.',
 };
 
 const planOf = ({ who, meal }) => (meal ? tied(meal.name) : who === 'nobody' ? 'nevaří se' : 'nic');
@@ -54,7 +54,7 @@ export function walkScreen({ body, today, showSetup }) {
       });
       keep(next);
       redraw(body, overview(week));
-      scrollTo(0, 0);
+      lookAt(body);
       return;
     }
     const day = next.days[next.at];
@@ -87,20 +87,15 @@ export function walkScreen({ body, today, showSetup }) {
     const { offer, undo } = walk.days[walk.at];
     const said = await say(offer);
     // It is said, whether the next offer comes or not.
-    keep({
-      ...withChange(walk, { state: 'open', offer: null, undo: [...undo, said] }),
-      refused: said.kind === 'refused' ? [...walk.refused, offer.meal.id] : walk.refused,
-    });
+    const next = withChange(walk, { state: 'open', offer: null, undo: [...undo, said] });
+    keep(said.kind === 'refused' ? withRefused(next, offer.meal.id, said.isOnWorkdays) : next);
     await show(walk);
   });
 
   const undoLast = async () => {
     const { undo } = walk.days[walk.at];
     const offer = await takeBack(undo.at(-1));
-    await show({
-      ...withChange(walk, { state: 'open', offer, undo: undo.slice(0, -1) }),
-      refused: walk.refused.filter((id) => id !== offer.meal.id),
-    });
+    await show(withoutRefused(withChange(walk, { state: 'open', offer, undo: undo.slice(0, -1) }), offer.meal.id));
   };
 
   const goBack = () => {
@@ -130,6 +125,16 @@ export function walkScreen({ body, today, showSetup }) {
     const { date, who, state, offer, undo, planned, theirs } = walk.days[walk.at];
     // Only an empty day stays empty when nobody decides about it.
     const leave = planned || theirs ? 'Nechat, jak je' : 'Nechat prázdné';
+    const otherwise = async () => {
+      let next = null;
+      await sheet('Jinak', (close) => {
+        const way = (label, work) => h('button', { type: 'button', onclick: () => { next = work; close(); } }, label);
+        return h('div', { class: 'move-sheet' },
+          offer && way('Vybrat ze seznamu', pickFromList),
+          way(leave, step(() => decide({ state: 'left' }))));
+      });
+      await next?.();
+    };
     const chip = (key, label, onclick) => h('button', { class: 'chip', 'data-focus': key, onclick }, label);
     return [
       h('header', { class: 'walk-header' },
@@ -140,7 +145,7 @@ export function walkScreen({ body, today, showSetup }) {
         h('div', {},
           h('p', { class: 'walk-day' }, `${weekday(date)} ${dayMonth(date)}`),
           h('p', { class: 'meta' }, dotted(
-            !walk.single && `${walk.at + 1} z ${walk.days.length}`, forWhom(who), STATES[state]))),
+            !walk.single && outOf(walk.at + 1, walk.days.length), forWhom(who), STATES[state]))),
         undo.length > 0 && undoButton(undo.at(-1), step(undoLast))),
       theirs && h('p', { class: 'meta theirs' }, `Někdo jiný tam dal: ${planOf(theirs)}`),
       offer ? offerPlate(offer) : nothingLeft(refusedFit, who),
@@ -149,17 +154,16 @@ export function walkScreen({ body, today, showSetup }) {
           h('button', {
             class: 'primary', 'data-focus': 'accept', 'data-autofocus': true, onclick: answer(() => decide({ state: 'meal' })),
           }, 'Beru'),
-          h('button', { 'data-focus': 'refuse', onclick: turnDown((shown) => refuse(shown, 'planning')) }, 'Nemáme chuť'))
+          h('button', { 'data-focus': 'refuse', onclick: turnDown((shown) => refuse(shown, 'planning', date)) }, 'Nemáme chuť'))
         : h('div', { class: 'actions' },
           refusedFit > 0 && h('button', {
-            class: 'primary', 'data-autofocus': true, onclick: step(() => show({ ...walk, refused: [] })),
+            class: 'primary', 'data-autofocus': true, onclick: step(() => show(withoutRefused(walk))),
           }, 'Projít je znovu'),
           h('button', { class: refusedFit ? null : 'primary', onclick: pickFromList }, 'Vybrat ze seznamu')),
       h('div', { class: 'more' },
         chip('nobody', 'Nevaříme', step(() => decide({ state: 'nobody' }))),
-        chip('skip', leave, step(() => decide({ state: 'left' }))),
-        offer && chip('list', 'Ze seznamu', pickFromList),
-        offer && who === 'family' && chip('kids', 'Děti\u00a0to nejedí', turnDown(notForKids))),
+        offer && who === 'family' && chip('kids', 'Děti\u00a0to nejedí', turnDown(notForKids)),
+        chip('otherwise', 'Jinak…', otherwise)),
     ];
   };
 
@@ -173,14 +177,16 @@ export function walkScreen({ body, today, showSetup }) {
 
   const overview = (week) => {
     const end = ending(walk);
+    const unsettled = walk.days.filter(isClash).map(({ date }) => date);
     return [
       h('h1', {}, 'Přehled týdne'),
       h('p', { class: 'meta' }, ENDINGS[end]),
-      h('ol', { class: 'week overview' }, week.filter(({ past }) => !past).map(({ now }) => {
+      h('ol', { class: 'week overview' }, week.filter(({ past }) => !past).map(({ now, eaters }) => {
         const at = walk.days.findIndex((day) => day.date === now.date);
-        return row(now, walk.days[at], at);
+        return row(now, eaters, walk.days[at], at);
       })),
       h('div', { class: 'dock' },
+        unsettled.length > 0 && h('p', { class: 'meta' }, `Nejdřív vyberte, co platí na ${daysAsObject(unsettled)}.`),
         h('button', {
           class: 'primary', 'data-focus': 'save', 'data-autofocus': true,
           disabled: end === 'unsettled', onclick: step(end === 'nothing' ? finish : save),
@@ -188,8 +194,11 @@ export function walkScreen({ body, today, showSetup }) {
     ];
   };
 
-  /** A day as it is going to be: from the walk, or else as it is planned `now`. */
-  const row = (now, day, at) => {
+  /**
+   * A day as it is going to be: from the walk, or else as it is planned `now`.
+   * `eaters` will most likely be there if it is cooked after all.
+   */
+  const row = (now, eaters, day, at) => {
     const isOurs = Boolean(day) && isDecided(day);
     const isUnsettled = Boolean(day) && isClash(day);
     const { who, meal } = isOurs
@@ -197,8 +206,8 @@ export function walkScreen({ body, today, showSetup }) {
       : now;
     const open = day
       ? () => show(withOpened(walk, at))
-      : () => show(withDay(walk, now, now.who === 'nobody' ? 'two' : now.who));
-    return h('li', { class: isOurs ? null : 'as-it-was' },
+      : () => show(withDay(walk, now, eaters));
+    return h('li', { class: isOurs ? null : 'as-it-was', 'data-look': isUnsettled },
       h('span', { class: 'day' }, shortDay(now.date), h('small', {}, dayMonth(now.date))),
       meal ? thumb(meal) : h('span', { class: 'thumb none' }),
       h('div', { class: 'dish' },
@@ -216,11 +225,11 @@ export function walkScreen({ body, today, showSetup }) {
     const leaveTheirs = async () => {
       const { walk: next, again } = withTheirs(walk, day.date);
       await show(next);
-      if (again) notice(`${theirs.meal.name} už v týdnu bude. Vyber jiné jídlo na ${shortDay(again.date)}.`);
+      if (again) notice(`${theirs.meal.name} už v týdnu bude. Vyberte jiné jídlo na ${daysAsObject([again.date])}.`);
     };
     return h('div', { class: 'clash' },
       h('p', {}, `Někdo jiný tam dal: ${planOf(theirs)}`),
-      h('button', { class: 'chip', onclick: step(leaveTheirs) }, 'Nechat to tak'),
+      h('button', { class: 'chip', onclick: step(leaveTheirs) }, 'Nechat jejich'),
       h('button', { class: 'chip', onclick: step(() => show(withOurs(walk, day.date))) }, 'Dát tam naše'));
   };
 
@@ -246,7 +255,7 @@ export function walkScreen({ body, today, showSetup }) {
     }
     finish();
     notice(['Týden je uložený.', ...doubles.map(({ name, days }) =>
-      `Dvakrát v něm teď je: ${name} (${days.map(shortDay).join(' a ')}).`)].join(' '));
+      `Dvakrát v něm teď je: ${name} (${listed(days.map(weekday))}).`)].join(' '));
   };
 
   const showChanged = (found) => {

@@ -12,6 +12,6 @@ export function statusText({ left, bought }, { problem, isSlow, waiting, isSafe 
   // All of it has to fit on one line of a phone.
   const all = isTonight ? 'Na dnešek vše' : wrong ? 'Vše v\u00a0košíku' : 'Všechno je v\u00a0košíku';
   const progress = left ? `${isTonight ? 'Na dnešek' : 'Zbývá'} ${left}` : bought || isTonight ? all : 'Nic nechybí';
-  const kept = waiting > 0 && (isSafe ? 'uloženo v\u00a0telefonu' : 'nezavírej aplikaci');
+  const kept = waiting > 0 && (isSafe ? 'uloženo v\u00a0telefonu' : 'nezavírejte aplikaci');
   return [progress, ...(wrong ? [wrong, kept] : [isSlow && 'odesílám…'])].filter(Boolean).join(' · ');
 }

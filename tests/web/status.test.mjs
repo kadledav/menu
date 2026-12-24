@@ -11,7 +11,7 @@ test('without a connection it says that all is kept, not that something is to be
   assert.equal(says({ left: 12 }, { problem: 'offline', waiting: 36 }), 'Zbývá 12 · bez spojení · uloženo v telefonu');
   assert.equal(says({ left: 12 }, { problem: 'offline' }), 'Zbývá 12 · bez spojení');
   assert.equal(says({ bought: 5 }, { problem: 'offline', waiting: 5 }), 'Vše v košíku · bez spojení · uloženo v telefonu');
-  assert.equal(says({ left: 12 }, { problem: 'offline', waiting: 1, isSafe: false }), 'Zbývá 12 · bez spojení · nezavírej aplikaci');
+  assert.equal(says({ left: 12 }, { problem: 'offline', waiting: 1, isSafe: false }), 'Zbývá 12 · bez spojení · nezavírejte aplikaci');
 });
 
 test('with a connection only slow sending is mentioned', () => {

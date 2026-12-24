@@ -72,6 +72,10 @@ async fn planning_needs_the_password() {
         ("GET", "/api/tips"),
         ("PUT", "/api/meals/1/kids"),
         ("POST", "/api/meals/1/ours"),
+        ("GET", "/api/meals/found?words=nic"),
+        ("PUT", "/api/meals/1/taste"),
+        ("GET", "/api/today"),
+        ("POST", "/api/place"),
     ] {
         assert_eq!(client.status(method, path, json!({})).await, 401, "{path}");
     }
@@ -86,7 +90,7 @@ async fn days_and_eaters_are_remembered_for_the_next_time() {
     let chosen =
         |days: &[Value]| -> Vec<bool> { days.iter().map(|day| day["chosen"] == true).collect() };
     assert_eq!(chosen(&days), [true, true, true, true, true, false, false]);
-    assert_eq!(days[0]["eaters"], "two");
+    assert_eq!(days[0]["eaters"], "family");
 
     // Tuesday is planned already, Wednesday is without cooking.
     client.plan_day(monday + 1.day(), "family", soup).await;
@@ -100,13 +104,13 @@ async fn days_and_eaters_are_remembered_for_the_next_time() {
     assert_eq!(days[1]["meal"]["name"], "Polévka");
     assert_eq!(
         (&days[2]["who"], &days[2]["eaters"]),
-        (&json!("nobody"), &json!("two"))
+        (&json!("nobody"), &json!("family"))
     );
 
-    // This time Monday and Saturday, for the family.
+    // This time Monday and Saturday, for the two of them.
     let start = |days: Value| json!({ "monday": monday, "days": days });
-    let family = |offset: i64| json!({ "date": monday + offset.days(), "who": "family" });
-    let begun = start(json!([family(0), family(5)]));
+    let two = |offset: i64| json!({ "date": monday + offset.days(), "who": "two" });
+    let begun = start(json!([two(0), two(5)]));
     assert_eq!(
         client.status("POST", "/api/planning/start", begun).await,
         204
@@ -119,13 +123,13 @@ async fn days_and_eaters_are_remembered_for_the_next_time() {
     );
     assert_eq!(
         (&later[0]["eaters"], &later[5]["eaters"]),
-        (&json!("family"), &json!("family"))
+        (&json!("two"), &json!("two"))
     );
 
     for wrong in [
         start(json!([{ "date": monday, "who": "nobody" }])),
-        start(json!([family(7)])),
-        start(json!([family(0), family(0)])),
+        start(json!([two(7)])),
+        start(json!([two(0), two(0)])),
         start(json!([{ "date": today() - 7.days(), "who": "two" }])),
     ] {
         let status = client
@@ -140,6 +144,81 @@ async fn days_and_eaters_are_remembered_for_the_next_time() {
         client.status("POST", "/api/planning/start", past).await,
         409
     );
+}
+
+#[tokio::test]
+async fn the_time_for_cooking_on_working_days_is_remembered() {
+    let client = Client::logged_in().await;
+    client.add_meal("Polévka", true, "").await;
+    let monday = next_monday();
+    let limit = async || client.get("/api/planning").await["workday_minutes"].clone();
+    assert_eq!(limit().await, Value::Null);
+    let start = async |more: Value| {
+        let mut start = json!({ "monday": monday, "days": [{ "date": monday, "who": "two" }] });
+        for (key, value) in more.as_object().expect("an object") {
+            start[key] = value.clone();
+        }
+        let status = client.status("POST", "/api/planning/start", start).await;
+        assert_eq!(status, 204);
+    };
+    start(json!({ "workday_minutes": 30 })).await;
+    assert_eq!(limit().await, json!(30));
+    // A page of version 0.5 says nothing about it.
+    start(json!({})).await;
+    assert_eq!(limit().await, json!(30));
+    // It does not matter any more.
+    start(json!({ "workday_minutes": null })).await;
+    assert_eq!(limit().await, Value::Null);
+}
+
+#[tokio::test]
+async fn an_overview_tells_who_would_eat_on_a_day_without_cooking() {
+    let client = Client::logged_in().await;
+    let monday = next_monday();
+    let day = client.day(monday).await;
+    assert_eq!(client.set_day(&day, "nobody", None).await.status, 200);
+    let days = json!({ "days": [{ "date": monday, "meal_id": null }] });
+    let seen = client.call("POST", "/api/planning/review", days).await;
+    assert_eq!(
+        (&seen.body[0]["now"]["who"], &seen.body[0]["eaters"]),
+        (&json!("nobody"), &json!("family"))
+    );
+}
+
+#[tokio::test]
+async fn a_long_meal_refused_for_monday_is_offered_for_saturday() {
+    let client = Client::logged_in().await;
+    let meal = json!({
+        "name": "Svíčková", "servings": 4, "minutes": 180, "kids_eat": true,
+        "ingredients": "", "steps": "",
+    });
+    let long = client.call("POST", "/api/meals", meal).await.body["id"].clone();
+    client.add_meal("Polévka", true, "").await;
+    let (monday, saturday) = (next_monday(), next_monday() + 5.days());
+    let path = format!("/api/refusals/{long}");
+    let refuse = async |dinner: Value| {
+        let mut said = json!({ "during": "planning" });
+        if !dinner.is_null() {
+            said["dinner"] = dinner;
+        }
+        client.call("PUT", &path, said).await.body["only_workdays"].clone()
+    };
+    let offered = async || {
+        let mut times = 0;
+        for _ in 0..200 {
+            let asked = question(&[(saturday, "two", None)], &[], false);
+            times += usize::from(client.ask(asked).await["suggestion"]["meal"]["id"] == long);
+        }
+        times
+    };
+    assert_eq!(refuse(json!(monday)).await, true);
+    let times = offered().await;
+    assert!((60..140).contains(&times), "{times}");
+    // For Saturday it is the meal nobody feels like.
+    assert_eq!(refuse(json!(saturday)).await, false);
+    assert!(offered().await < 40);
+    // A page of version 0.5 does not say the day.
+    assert_eq!(refuse(Value::Null).await, false);
 }
 
 #[tokio::test]

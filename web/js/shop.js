@@ -230,6 +230,13 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
     return next;
   };
 
+  /** It is told only once. */
+  const takeRefused = () => {
+    const messages = untold;
+    untold = [];
+    return messages;
+  };
+
   const close = () => {
     isClosed = true;
     logouts += 1;
@@ -298,8 +305,8 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
       for (const { monday } of pages.lists) due.add(monday);
       view = { week: week ?? null, slot, update, refused };
       isLoggedOut = false;
-      if (untold.length) refused(untold);
-      untold = [];
+      const messages = takeRefused();
+      if (messages.length) refused(messages);
     },
 
     /** Stays with a week that is on the screen, whichever the server would open. */
@@ -310,6 +317,9 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
     leave() {
       view = null;
     },
+
+    /** What the server refused, for a screen without a list. */
+    takeRefused,
 
     /** Makes a change here at once and tells the server as soon as it can. */
     change(change, shown) {

@@ -139,6 +139,15 @@ input:not([type="checkbox"], [type="radio"]), select, textarea {
   font: inherit;
 }
 textarea { resize: vertical; }
+/* Safari draws its own one lower than a finger needs. */
+select {
+  appearance: none;
+  padding-right: 2.75rem;
+  background-image: linear-gradient(45deg, transparent 50%, var(--rim) 50%), linear-gradient(-45deg, transparent 50%, var(--rim) 50%);
+  background-position: right 1.45rem center, right 1rem center;
+  background-repeat: no-repeat;
+  background-size: 0.5rem 0.5rem;
+}
 ::placeholder { color: var(--muted); opacity: 0.8; }
 
 form { display: grid; gap: 1rem; margin-top: 1rem; }
@@ -256,6 +265,60 @@ section > h1 > .badge { margin-left: 0; }
   .offer + .actions, .deal .more, section > .more { margin: 0; flex-wrap: nowrap; }
 }
 
+/* ── tonight ──────────────────────────────────────────────────────────── */
+
+/* The photo is low, so that the button to cook is on the first screen. */
+.planned .photo { --photo-height: 0.5; }
+.planned.served h1 { margin-top: 0.75rem; }
+.planned.served { padding-bottom: 0.75rem; }
+.eaters { width: 100%; min-height: 2.75rem; padding: 0.25rem 0.5rem; color: var(--muted); font: inherit; }
+.eaters .dotted > span:first-child { color: var(--rim); font-weight: 600; }
+.lacking { margin: 0; }
+.lacking a { display: inline-block; padding: 0.5rem; font-weight: 600; }
+.cook { width: 100%; min-height: 3.5rem; margin-top: 1rem; border-radius: 1.75rem; font-size: 1.2rem; }
+
+/* One question, quiet enough to be passed over. */
+.question { margin: 1rem 0; }
+.question p { margin: 0 0 0.35rem; color: var(--muted); font-size: 0.95rem; }
+.question div { display: flex; gap: 0.4rem; }
+/* The three about food that was left fit into one row. */
+.question .chip { flex: 1 1 auto; padding: 0.25rem 0.3rem; }
+.question .small { flex: none; padding-inline: 1.25rem; }
+.tonight:has(.offer) .question { flex: none; margin: 0.5rem 0 0; }
+.taste { margin-top: 1.5rem; }
+.taste .meta { margin-top: 0.35rem; }
+.because:empty { display: none; }
+
+/* ── cooking ──────────────────────────────────────────────────────────── */
+
+/* It fills the screen: the text scrolls when it has to, the buttons never move. */
+.cooking { display: flex; flex-direction: column; height: calc(100dvh - 1rem - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+main:has(.cooking) { padding-top: calc(0.5rem + env(safe-area-inset-top)); padding-bottom: 0; }
+.cooking header { display: flex; align-items: center; gap: 0.5rem; }
+.cooking header > div { flex: 1; min-width: 0; }
+.cooking header .icon-button { margin-left: -0.5rem; }
+.cooking h1 { margin: 0; overflow: hidden; font-size: 1.1rem; text-overflow: ellipsis; white-space: nowrap; }
+.progress { margin: 0; color: var(--muted); font-weight: 600; }
+.step { flex: 1; min-height: 0; display: grid; align-content: safe center; overflow-y: auto; padding: 0.75rem 0; font: 600 1.6rem/1.35 var(--round); }
+.step.middle { font-size: 1.9rem; }
+.step.short { font-size: 2.4rem; line-height: 1.25; }
+.step p { margin: 0; }
+.step:focus-visible { outline: none; }
+.visually-hidden { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+.cook .countdown, .other-time .countdown { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.other-time { width: 100%; margin-bottom: 0.75rem; }
+.times { flex: none; }
+.times .meta { margin: 0.25rem 0 0; font-size: 0.85rem; }
+.timer { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.4rem; padding: 0 0.25rem 0 1rem; border: 2px solid var(--line); border-radius: 1.25rem; background: var(--enamel); }
+.timer b { font: 700 1.5rem/1.3 var(--round); font-variant-numeric: tabular-nums; }
+.timer.over { border-color: var(--mustard); background: var(--mustard); color: #17213a; }
+.timer.over small, .timer.over .icon-button { color: inherit; }
+.offered-times { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
+.offered-times .chip { flex: 1 1 auto; min-height: 3.25rem; border: 2px solid var(--rim); color: var(--rim); font-size: 1.1rem; }
+.turns { flex: none; display: grid; grid-template-columns: 1fr 2fr; gap: 0.5rem; margin-top: 0.75rem; }
+.turn { min-height: clamp(5rem, 24vh, 12rem); border-radius: 1.5rem; font-size: 1.6rem; }
+.turn:not(.primary) { padding: 0; background: var(--enamel); font-size: 1.2rem; }
+
 /* ── planning a week ──────────────────────────────────────────────────── */
 
 .planning[aria-busy] .actions, .planning[aria-busy] .more { opacity: 0.6; transition: opacity 0.2s 0.3s; }
@@ -286,6 +349,8 @@ summary { min-height: 2.75rem; padding: 0.65rem 0; color: var(--rim); font-weigh
 details[open] { display: grid; gap: 0.75rem; }
 /* The button that goes on stays in view over a longer list. */
 .dock { position: sticky; z-index: 1; bottom: calc(4.2rem + env(safe-area-inset-bottom)); display: grid; margin-inline: -0.5rem; padding: 0.5rem; background: linear-gradient(transparent, var(--ground) 0.5rem); }
+/* Why the button waits. */
+.dock .meta { margin: 0 0 0.35rem; color: var(--ink); text-align: center; }
 .dock > :only-child { min-height: 3.25rem; font-size: 1.1rem; }
 .actions.dock { display: flex; margin-block: 0.75rem 0; }
 .dock .primary:disabled { opacity: 1; background: var(--line); border-color: var(--line); color: var(--muted); }
@@ -317,10 +382,11 @@ button:disabled { opacity: 0.45; cursor: default; }
   @keyframes serve { from { transform: translateY(1rem) scale(0.98); opacity: 0; } }
 }
 
-.given { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0 0 1.25rem; }
-.given:empty { display: none; }
+.given { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 1.25rem; }
+.given .chip { flex: 0 1 auto; padding-inline: 0.6rem; font-size: 0.85rem; }
 .answers { display: grid; gap: 0.75rem; margin-top: 1.5rem; }
-.answers button { min-height: 4.25rem; border-radius: 1.25rem; background: var(--enamel); font-size: 1.2rem; }
+.answers button { min-height: 4.25rem; border-radius: 1.25rem; font-size: 1.2rem; }
+.answers button:not(.primary) { background: var(--enamel); }
 .tonight > button { width: 100%; margin-top: 1.5rem; }
 .tonight .plate + button { width: 100%; margin-top: 1rem; }
 h2 + button { margin-top: 0.75rem; }
@@ -409,15 +475,6 @@ h2 + button { margin-top: 0.75rem; }
 .undo button { flex: none; border: 0; background: var(--ground); color: var(--rim); }
 
 .line-sheet { display: grid; gap: 1rem; margin-top: 0.5rem; }
-/* Safari draws its own one lower than a finger needs. */
-.line-sheet select {
-  appearance: none;
-  padding-right: 2.75rem;
-  background-image: linear-gradient(45deg, transparent 50%, var(--rim) 50%), linear-gradient(-45deg, transparent 50%, var(--rim) 50%);
-  background-position: right 1.45rem center, right 1rem center;
-  background-repeat: no-repeat;
-  background-size: 0.5rem 0.5rem;
-}
 .line-sheet h3 { margin: 0 0 -0.6rem; font: 700 1rem/1.3 var(--round); }
 .line-sheet .meta { margin: 0; }
 .wish { grid-template-columns: 1fr auto auto; gap: 0.5rem; margin: 0; }
@@ -438,7 +495,7 @@ h2 + button { margin-top: 0.75rem; }
 .days { margin: 0.25rem 0 0.75rem; }
 .days legend { position: absolute; clip-path: inset(50%); }
 .days .meta { margin-top: 0.35rem; }
-.ingredients .chip { flex: none; min-height: 2.5rem; margin: -0.35rem 0; }
+.ingredients .chip { flex: none; margin: -0.35rem 0; }
 .ingredients .thing { font-size: inherit; }
 
 /* A title that opens what is under it. */
@@ -476,7 +533,7 @@ span.food { min-height: 0; color: var(--muted); }
 .food small { white-space: nowrap; }
 .food .use-up { padding: 0 0.5rem; border-radius: 0.75rem; background: var(--mustard); color: #17213a; font-weight: 600; }
 .meta + .stock { margin-top: 0.75rem; }
-.stock .chip { flex: none; }
+.stock .chip { flex: none; margin-right: 0.35rem; padding-inline: 0.65rem; }
 .inline { grid-template-columns: 1fr auto; gap: 0.35rem 0.75rem; margin-bottom: 1.25rem; }
 .inline label { grid-column: 1 / -1; }
 
@@ -487,7 +544,7 @@ span.food { min-height: 0; color: var(--muted); }
 .names li:not(:last-child)::after { content: ", "; }
 
 .ingredients li { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
-.ingredients .quantity { flex: none; width: 6.5rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ingredients .quantity { flex: none; min-width: 6.5rem; white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
 .at-home { margin-left: auto; color: var(--dill); font-size: 0.85rem; font-weight: 600; }
 .steps { counter-reset: step; }
 .steps li { counter-increment: step; position: relative; padding: 0.6rem 0 0.6rem 2.5rem; }
@@ -526,5 +583,5 @@ span.food { min-height: 0; color: var(--muted); }
   visibility: hidden;
 }
 /* It must not lie over the buttons it is about. */
-body:has(.offer, .dock, .undo:not([hidden])) #notice { inset-block: calc(0.75rem + env(safe-area-inset-top)) auto; z-index: 3; }
+body:has(.offer, .dock, .cooking, .undo:not([hidden])) #notice { inset-block: calc(0.75rem + env(safe-area-inset-top)) auto; z-index: 3; }
 #notice.shown { visibility: visible; }

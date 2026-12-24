@@ -6,14 +6,14 @@ use std::collections::{HashMap, HashSet};
 use jiff::civil::Date;
 use serde::Serialize;
 
-use crate::dates::days_between;
+use crate::dates::{days_between, is_workday};
 use crate::error::AppError;
 use crate::food::Food;
 use crate::ingredient::needed_foods;
 use crate::picker::{self, Candidate, Wish};
-use crate::refusal;
+use crate::refusal::Refusals;
 use crate::stock::Stock;
-use crate::store::{Meal, PlanDay, Store, Traits};
+use crate::store::{Meal, PlanDay, Store, Taste, Traits};
 use crate::text::fold;
 
 /// Dinners further away make no difference to a pick.
@@ -23,6 +23,8 @@ const BALANCED_DAYS: i32 = 5;
 const MOST_OF_PROTEIN: usize = 2;
 /// Since the first dinner in the plan, before "never" says anything of a meal.
 const HISTORY_DAYS: i32 = 28;
+/// Whatever takes longer is rather for a weekend.
+const WORKDAY_MINUTES: u32 = 60;
 /// The most new dishes in one planning.
 const MOST_NEW: usize = 2;
 /// The chance of a new dish on each day after one was turned down.
@@ -55,6 +57,8 @@ pub struct Suggestion {
     pub ingredients: usize,
     /// Names of the food to be used up that it needs.
     pub uses_up: Vec<String>,
+    /// It is offered for a working day, though it takes long.
+    pub for_weekend: bool,
 }
 
 /// The new dishes of a week that is being planned.
@@ -85,7 +89,7 @@ pub struct Offers<'a> {
     /// Tips among them only when they were asked for.
     meals: Vec<(Meal, Vec<Food>)>,
     alike: HashMap<i64, Traits>,
-    refused: HashMap<i64, f64>,
+    refused: Refusals,
     plan: Vec<PlanDay>,
     stock: Stock,
 }
@@ -110,7 +114,7 @@ impl<'a> Offers<'a> {
             store,
             meals: meals.into_iter().map(with_foods).collect(),
             alike: comparable(store.traits()?),
-            refused: refusal::in_force(store, today)?,
+            refused: Refusals::in_force(store, today)?,
             stock: Stock::planned(store, &plan)?,
             plan,
         })
@@ -181,6 +185,7 @@ impl<'a> Offers<'a> {
             at_home: self.at_home(foods, date),
             ingredients: foods.len(),
             uses_up: self.stock.used_up_by(foods, date),
+            for_weekend: is_too_long(meal, date),
         })
     }
 
@@ -199,11 +204,27 @@ impl<'a> Offers<'a> {
         foods.iter().filter(is_there).count()
     }
 
+    /// When each meal was eaten the last time before the date.
+    fn last_eaten(&self, date: Date) -> HashMap<i64, Date> {
+        let mut last: HashMap<i64, Date> = HashMap::new();
+        for day in self.plan.iter().filter(|day| day.date < date) {
+            if let Some(id) = day.meal_id {
+                let known = last.entry(id).or_insert(day.date);
+                *known = day.date.max(*known);
+            }
+        }
+        last
+    }
+
+    /// Without those that nobody wants any more.
     fn candidates(&self, date: Date, tips: bool) -> Vec<Candidate> {
         let near = Nearby::of(date, &self.plan, &self.alike);
+        let last = self.last_eaten(date);
+        let dinners = self.plan.iter().filter(|day| day.meal_id.is_some());
+        let first = dinners.map(|day| day.date).min().unwrap_or(date);
         self.meals
             .iter()
-            .filter(|(meal, _)| meal.tip == tips)
+            .filter(|(meal, _)| meal.tip == tips && meal.taste != Some(Taste::Never))
             .map(|(meal, foods)| {
                 let alike = self.alike.get(&meal.id);
                 let group = alike.and_then(|alike| alike.group.as_deref());
@@ -220,7 +241,10 @@ impl<'a> Offers<'a> {
                     same_base: is_next(&near.bases, alike.and_then(|a| a.base.as_ref())),
                     same_protein: is_next(&near.proteins, protein),
                     protein_too_often: protein.is_some_and(|protein| near.is_often(protein)),
-                    refused: self.refused.get(&meal.id).copied().unwrap_or_default(),
+                    missed_days: days_between(*last.get(&meal.id).unwrap_or(&first), date),
+                    refused: self.refused.of(meal.id, date),
+                    liked: meal.taste == Some(Taste::Often),
+                    too_long: is_too_long(meal, date),
                     at_home: self.at_home(foods, date),
                     ingredients: foods.len(),
                     uses_up: self.stock.used_up_by(foods, date).len(),
@@ -300,6 +324,18 @@ fn comparable(traits: HashMap<i64, Traits>) -> HashMap<i64, Traits> {
             (id, traits)
         })
         .collect()
+}
+
+/// Does it take longer than there is time for on a working day?
+pub fn is_for_weekend(meal: &Meal) -> bool {
+    meal.data
+        .minutes
+        .is_some_and(|minutes| minutes > WORKDAY_MINUTES)
+}
+
+/// Is there no time for it that evening?
+pub fn is_too_long(meal: &Meal, date: Date) -> bool {
+    is_for_weekend(meal) && is_workday(date)
 }
 
 pub fn brief(meal: &Meal) -> MealBrief {

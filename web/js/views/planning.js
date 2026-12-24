@@ -35,15 +35,15 @@ export async function planning({ today, meal_count: count }, asked) {
 }
 
 /** What to plan; everything is answered beforehand. `earlier` is a walk being changed. */
-function setupForm({ monday: first, weeks, has_tips: hasTips }, earlier, begin) {
+function setupForm({ monday: first, weeks, has_tips: hasTips, workday_minutes: usualMinutes }, earlier, begin) {
   let monday = earlier?.monday ?? first;
-  let limit = earlier ? String(earlier.workday_minutes ?? '') : '60';
+  let limit = String((earlier ? earlier.workday_minutes : usualMinutes) ?? '');
   let fresh = earlier?.new_dishes ?? false;
   const home = h('input', { type: 'checkbox', checked: earlier?.prefer_at_home });
   const list = h('ul', { class: 'setup-days' });
-  const full = h('p', { class: 'meta' }, 'Všechny dny už jsou rozhodnuté. Klepnutím vybereš den znovu.');
+  const full = h('p', { class: 'meta' }, 'Všechny dny už jsou rozhodnuté. Klepnutím vyberete den znovu.');
   const go = h('button', { class: 'primary' }, 'Začít');
-  const quick = h('button', { type: 'button', class: 'plain', onclick: () => planAtOnce() }, 'Naplánovat bez procházení');
+  const quick = h('button', { type: 'button', onclick: () => planAtOnce() }, 'Naplánovat rovnou');
 
   // What is ticked, by day; a change of the week and back keeps it.
   const picked = new Map(weeks.flatMap((week) => week.days.map((day) => {
@@ -95,7 +95,7 @@ function setupForm({ monday: first, weeks, has_tips: hasTips }, earlier, begin) 
     workday_minutes: limit ? Number(limit) : null, prefer_at_home: home.checked, new_dishes: fresh,
   });
   const remember = () => post('/planning/start', {
-    monday, days: chosen().map(({ day, who }) => ({ date: day.date, who })),
+    monday, days: chosen().map(({ day, who }) => ({ date: day.date, who })), workday_minutes: options().workday_minutes,
   });
   const submit = async (event) => {
     event.preventDefault();
@@ -126,7 +126,7 @@ function setupForm({ monday: first, weeks, has_tips: hasTips }, earlier, begin) 
     choices({
       name: 'week', legend: 'Který týden?', value: monday,
       options: weeks.map((week, index) => [week.monday, h('span', { class: 'two-lines' },
-        ['Tenhle', 'Příští'][index] ?? 'Další',
+        ['Tento', 'Příští'][index] ?? 'Další',
         h('small', {}, `${dayMonth(week.monday)} – ${dayMonth(addDays(week.monday, 6))}`))]),
       onpick: (value) => { monday = value; draw(); },
     }),
@@ -137,13 +137,12 @@ function setupForm({ monday: first, weeks, has_tips: hasTips }, earlier, begin) 
       options: [['no', 'Jen naše jídla'], ['yes', 'Přidat i něco nového']],
       onpick: (value) => { fresh = value === 'yes'; },
     }),
-    h('details', { open: limit !== '60' || home.checked },
+    h('details', { open: limit !== '' || home.checked },
       h('summary', {}, 'Čas a co je doma'),
       choices({
         name: 'limit', legend: 'Kolik času je ve všední dny?', options: TIME_LIMITS, value: limit,
         onpick: (value) => { limit = value; },
       }),
       h('label', { class: 'check' }, home, h('span', {}, 'Vařit hlavně z toho, co je doma'))),
-    quick,
-    h('div', { class: 'dock' }, go));
+    h('div', { class: 'actions dock' }, go, quick));
 }

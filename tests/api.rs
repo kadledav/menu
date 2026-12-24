@@ -16,6 +16,8 @@ use tower::ServiceExt;
 
 #[path = "api/planning.rs"]
 mod planning;
+#[path = "api/tonight.rs"]
+mod tonight;
 
 const PASSWORD: &str = "testovaci heslo";
 const HOST: &str = "menu.example.com";
@@ -1449,14 +1451,14 @@ async fn food_to_be_used_up_decides_what_is_offered() {
     );
     let other = ask(true, vec![gratin]).await;
     assert_eq!(other["uses_up"], json!([]));
-    // Not asked for, not even when that very meal comes.
+    // Nobody asked for it, but it is worth saying.
     let others = client.get("/api/meals").await;
     let others = others.as_array().expect("meals").iter();
     let others = others.filter_map(|meal| meal["id"].as_i64());
     let others = others.filter(|id| *id != gratin).collect();
     let offered = ask(false, others).await;
     assert_eq!(offered["meal"]["id"], gratin);
-    assert_eq!(offered["uses_up"], json!([]));
+    assert_eq!(offered["uses_up"], json!(["brokolice"]));
 }
 
 #[tokio::test]
@@ -1743,9 +1745,51 @@ async fn pages_and_the_server_know_each_others_version() {
     let body: Value = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(
         body["message"],
-        "Aplikace se aktualizovala. Zavři ji a otevři znovu."
+        "Aplikace se aktualizovala. Zavřete ji a otevřete znovu."
     );
 
     let logout = ask("POST", "/api/logout", None).await;
     assert_eq!(logout.headers()["clear-site-data"], "\"cache\"");
+}
+
+#[tokio::test]
+async fn a_recipe_in_natural_czech_makes_a_list_in_basic_forms() {
+    const WRITTEN: &str = "300 g mletého masa\n2 stroužky česneku\n1 kg brambor\nšpetka soli\n\
+                           200 ml smetany ke šlehání\n2 lžíce petrželky";
+    let client = Client::logged_in().await;
+    let salt = json!({ "names": ["sůl"] });
+    assert_eq!(client.call("POST", "/api/staples", salt).await.status, 204);
+    let meal = client.add_meal("Placky", true, WRITTEN).await;
+    let other = client
+        .add_meal("Pyré", true, "500 g brambory\nčesnek")
+        .await;
+    let monday = next_monday();
+    let list = format!("/api/shopping/{monday}");
+    client.plan_day(monday, "family", meal).await;
+    client.plan_day(monday + 1.day(), "family", other).await;
+
+    let items = client.items(&list).await;
+    let to_buy = items.iter().filter(|item| item["at_home"] == false);
+    let names: Vec<&Value> = to_buy.map(|item| &item["name"]).collect();
+    let wanted = [
+        "brambory",
+        "česnek",
+        "mleté maso",
+        "petrželka",
+        "smetana ke šlehání",
+    ];
+    assert_eq!(names, wanted);
+    let garlic = client.item(&list, "česnek").await;
+    client.tick(&list, &garlic).await;
+    assert_eq!(client.stock(&list, &["česnek"]).await.status, 200);
+    let pantry = client.pantry().await;
+    let names: Vec<&Value> = pantry.iter().map(|food| &food["name"]).collect();
+    assert_eq!(names, ["česnek", "sůl"]);
+    // The recipe says what they wrote.
+    let recipe = client.get(&format!("/api/meals/{meal}")).await;
+    assert_eq!(recipe["ingredients"], WRITTEN);
+    let lines = recipe["scaled"].as_array().expect("lines").iter();
+    let names: Vec<&Value> = lines.map(|line| &line["name"]).collect();
+    assert_eq!(names[1..4], ["česneku", "brambor", "soli"]);
+    assert_eq!(recipe["scaled"][3]["quantity"], "špetka");
 }

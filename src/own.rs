@@ -56,7 +56,7 @@ fn read(text: &str) -> Result<Typed, AppError> {
         .pop()
         .filter(|item| !fold(&item.name).is_empty());
     let Some(item) = item else {
-        return Err(AppError::invalid("Napiš, co se má koupit."));
+        return Err(AppError::invalid("Napište, co se má koupit."));
     };
     let key = key_of(&item.name);
     let name = match item.note {

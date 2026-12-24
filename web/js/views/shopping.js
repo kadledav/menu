@@ -148,7 +148,7 @@ export async function shopping(_, asked) {
         type: 'button', class: 'chip', 'aria-label': `${line.name}: přece koupit`, onclick: () => untick(line, line.marks),
       }, 'Přece koupit')));
   const home = h('details', {}, homeTitle,
-    h('p', { class: 'meta' }, 'Jen zkontroluj, jestli to bude stačit.'), homeList);
+    h('p', { class: 'meta' }, 'Jen zkontrolujte, jestli to bude stačit.'), homeList);
 
   const missingList = h('ul', { class: 'names' });
   const missingRows = keptRows((meal) => meal.id, (meal) =>
@@ -224,7 +224,7 @@ export async function shopping(_, asked) {
         : isFood ? 'Uklizeno. Suroviny na večeře jsou teď v\u00a0seznamu Doma.' : 'Uklizeno.');
     } catch (error) {
       if (!(error instanceof Unreachable)) throw error;
-      notice('Teď není spojení. Košík na tebe počká.');
+      notice('Teď není spojení. Košík na vás počká.');
     }
   };
 
@@ -251,11 +251,11 @@ export async function shopping(_, asked) {
     basket.hidden = !bought.length;
     basketTitle.say(`V košíku (${bought.length})`);
     basketRows(basketList, bought);
-    putAway.textContent = isFood ? 'Koupené přesunout do Doma' : 'Uklidit z\u00a0košíku';
+    putAway.textContent = isFood ? 'Uklidit nákup domů' : 'Uklidit z\u00a0košíku';
     putAway.className = left ? '' : 'primary';
     putAway.disabled = !isOnline;
     putAwayNote.textContent = !isOnline ? 'Uklidit nákup půjde, až bude spojení.'
-      : isFood && isOwn ? 'Suroviny na večeře přejdou do Doma, co se přidalo ručně, jen zmizí.' : '';
+      : isFood && isOwn ? 'Suroviny na večeře se zapíšou do Doma, co jste připsali sami, jen zmizí.' : '';
     putAwayNote.hidden = !putAwayNote.textContent;
   };
 
@@ -390,7 +390,7 @@ export async function shopping(_, asked) {
   const patience = known && problem !== 'login' && wait(problem === 'offline' ? 0 : PATIENCE_MS);
   await Promise.race([first, isHere, patience].filter(Boolean));
   page ??= known;
-  if (!page) throw shop.status().problem === 'offline' ? new Unreachable() : new ApiError('Server má potíže. Zkus to za chvíli znovu.');
+  if (!page) throw shop.status().problem === 'offline' ? new Unreachable() : new ApiError('Server má potíže. Zkuste to za chvíli znovu.');
   // An error that comes later is one of the page that is already open.
   first.then();
   refresh();

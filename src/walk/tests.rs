@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use super::*;
 use crate::dates::days_between;
 use crate::refusal::{self, During};
-use crate::store::{Editor, MealData, Traits};
+use crate::store::{Editor, MealData, Taste, Traits};
+use crate::taste;
 
 const MONDAY: Date = jiff::civil::date(2026, 12, 28);
 
@@ -60,6 +61,10 @@ struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     fn new(store: &'a Store, monday: Date, family: &[usize]) -> Self {
+        Self::through(5, store, monday, family)
+    }
+
+    fn through(days: usize, store: &'a Store, monday: Date, family: &[usize]) -> Self {
         let day = |offset: usize| WalkDay {
             date: monday + (offset as i64).days(),
             who: if family.contains(&offset) {
@@ -74,7 +79,7 @@ impl<'a> Walk<'a> {
             today: monday,
             question: Question {
                 date: monday,
-                days: (0..5).map(day).collect(),
+                days: (0..days).map(day).collect(),
                 refused: HashSet::new(),
                 workday_minutes: Some(60),
                 prefer_at_home: false,
@@ -94,7 +99,7 @@ impl<'a> Walk<'a> {
 
     fn refuse(&mut self, meal: i64) {
         self.question.refused.insert(meal);
-        refusal::refuse(self.store, meal, During::Planning, self.today).expect("refused");
+        refusal::refuse(self.store, meal, During::Planning, false, self.today).expect("refused");
     }
 
     fn save(self) {
@@ -138,7 +143,7 @@ fn no_meal_is_offered_twice_and_the_refused_ones_come_only_when_asked() {
     for id in store.meals().expect("meals").iter().map(|meal| meal.id) {
         for back in 0..3 {
             let day = MONDAY - i64::from(back).days();
-            refusal::refuse(&store, id, During::Planning, day).expect("refused");
+            refusal::refuse(&store, id, During::Planning, false, day).expect("refused");
         }
     }
     assert!(Walk::new(&store, MONDAY, &[]).offered(0, &dice).is_some());
@@ -420,4 +425,156 @@ fn half_a_year_of_dinners_is_varied() {
     assert!(soon < usual * 0.3);
     assert!(later > usual * 0.9);
     assert!(tally.returned_meals * 2 > tally.refused_meals);
+}
+
+/// What a couple thinks of a meal, by its number: every tenth they want more
+/// often and one of thirteen never again.
+fn opinion(number: usize) -> Taste {
+    match number {
+        number if number.is_multiple_of(10) => Taste::Often,
+        number if number % 13 == 5 => Taste::Never,
+        _ => Taste::Sometimes,
+    }
+}
+
+/// What came of some years in which the couple says how the dinners were. They
+/// plan so many days of each week, without a limit of time.
+struct Years {
+    /// By the number of the meal: weeks it was offered in and its dinners.
+    offered: Vec<Vec<i64>>,
+    dinners: Vec<Vec<Date>>,
+    /// The week somebody said that they never want it.
+    given_up: Vec<Option<i64>>,
+}
+
+const LONG: std::ops::RangeInclusive<usize> = 10..=11;
+
+/// More than an hour, see `household`.
+fn is_long(number: usize) -> bool {
+    LONG.contains(&(number % 12)) && !number.is_multiple_of(13)
+}
+
+fn years_of_opinions(seed: u64, days: usize, weeks: i64) -> Years {
+    let dice = Dice::new(seed);
+    let (store, _) = household(&dice);
+    let ids: Vec<i64> = (0..130)
+        .map(|number| {
+            let name = format!("Jídlo {number}");
+            let meals = store.meals().expect("meals");
+            let meal = meals.iter().find(|meal| meal.data.name == name);
+            meal.expect("the meal").id
+        })
+        .collect();
+    let number_of = |id: i64| ids.iter().position(|other| *other == id).expect("known");
+    let mut years = Years {
+        offered: vec![Vec::new(); 130],
+        dinners: vec![Vec::new(); 130],
+        given_up: vec![None; 130],
+    };
+    for week in 0..weeks {
+        let monday = MONDAY + (7 * week).days();
+        let mut walk = Walk::through(days, &store, monday, &[0, 2, 5]);
+        walk.question.workday_minutes = None;
+        for day in 0..days {
+            loop {
+                let meal = walk.offered(day, &dice).expect("an offer");
+                years.offered[number_of(meal)].push(week);
+                if dice.roll() < 0.2 {
+                    walk.refuse(meal);
+                    continue;
+                }
+                walk.question.days[day].meal_id = Some(meal);
+                years.dinners[number_of(meal)].push(monday + (day as i64).days());
+                break;
+            }
+        }
+        walk.save();
+        // Every other question is left without an answer.
+        let plan = store.plan().expect("a plan");
+        for day in 1..=days {
+            let today = monday + (day as i64).days();
+            let asked = taste::to_ask(&store, &plan, today).expect("a question");
+            if let Some(meal) = asked.filter(|_| dice.roll() < 0.5) {
+                let number = number_of(meal.id);
+                let opinion = opinion(number);
+                taste::say(&store, meal.id, Some(opinion)).expect("said");
+                if opinion == Taste::Never {
+                    years.given_up[number] = Some(week);
+                }
+            }
+        }
+    }
+    years
+}
+
+/// Run it with `--nocapture` to see the numbers.
+#[test]
+fn opinions_and_long_meals_leave_the_dinners_varied() {
+    const WEEKS: i64 = 104;
+    for (seed, days) in [(1, 7), (2, 7), (3, 5), (4, 5)] {
+        let years = years_of_opinions(seed, days, WEEKS);
+        let average = |wanted: &dyn Fn(usize) -> bool| {
+            let numbers: Vec<usize> = (0..130).filter(|number| wanted(*number)).collect();
+            let dinners = numbers.iter().map(|number| years.dinners[*number].len());
+            dinners.sum::<usize>() as f64 / numbers.len() as f64
+        };
+        let is = |number, taste| opinion(number) == taste;
+        let often = average(&|number| is(number, Taste::Often) && !is_long(number));
+        let usual = average(&|number| is(number, Taste::Sometimes) && !is_long(number));
+        let long = average(&|number| is(number, Taste::Sometimes) && is_long(number));
+
+        let dates = |wanted: &dyn Fn(usize) -> bool, workday: bool| {
+            let wanted = (0..130).filter(|number| wanted(*number));
+            let dates = wanted.flat_map(|number| &years.dinners[number]);
+            dates.filter(|date| is_workday(**date) == workday).count()
+        };
+        let share = |workday| {
+            100.0 * dates(&is_long, workday) as f64 / dates(&|_| true, workday).max(1) as f64
+        };
+        let gaps = years.dinners.iter().flat_map(|dates| {
+            let pairs = dates.windows(2);
+            pairs.map(|pair| days_between(pair[0], pair[1]))
+        });
+        let gaps: Vec<i32> = gaps.collect();
+        let shortest = gaps.iter().min().copied().expect("repeats");
+        let early = gaps.iter().filter(|days| **days < 35).count();
+        // The longest time without an offer, for those that are still wanted.
+        let mut longest_silence = 0;
+        for number in 0..130 {
+            let offered = &years.offered[number];
+            if let Some(week) = years.given_up[number] {
+                assert!(offered.iter().all(|other| *other <= week), "{number}");
+                continue;
+            }
+            let ends = [0].into_iter().chain(offered.iter().copied());
+            let next = offered.iter().copied().chain([WEEKS]);
+            let silence = ends.zip(next).map(|(one, other)| other - one).max();
+            longest_silence = longest_silence.max(silence.unwrap_or(WEEKS));
+            assert!(
+                !offered.is_empty(),
+                "seed {seed}: {number} was never offered"
+            );
+        }
+        let given_up = years.given_up.iter().flatten().count();
+        println!(
+            "{days} days a week, {WEEKS} weeks: dinners of a meal: wanted often {often:.1}, \
+             others {usual:.1}, over an hour {long:.1}; {given_up} given up"
+        );
+        println!(
+            "  over an hour: {:.1} % of working days, {:.1} % of weekends; shortest repeat \
+             {shortest} days, {early} of {} within five weeks; longest without an offer \
+             {longest_silence} weeks",
+            share(true),
+            share(false),
+            gaps.len()
+        );
+
+        assert!(often > usual * 1.1, "seed {seed}");
+        assert!(given_up >= 7, "seed {seed}");
+        // They are a sixth of the meals.
+        assert!((1.0..10.0).contains(&share(true)), "seed {seed}");
+        assert!(days == 5 || share(false) > 15.0, "seed {seed}");
+        assert!(shortest >= 14, "seed {seed}");
+        assert!(early * 25 <= gaps.len(), "seed {seed}");
+    }
 }

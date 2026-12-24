@@ -6,7 +6,7 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::Deserialize;
 
-use crate::dates::days_between;
+use crate::dates::{days_between, is_workday};
 use crate::error::AppError;
 use crate::store::{Refusal, Store};
 
@@ -40,25 +40,59 @@ fn left_after(days: i32) -> f64 {
     left.max(0.0).powi(2)
 }
 
-/// How much each refused meal is refused on that day, from 0 to 1.
-pub fn in_force(store: &Store, today: Date) -> Result<HashMap<i64, f64>, AppError> {
-    let mut refused: HashMap<i64, f64> = HashMap::new();
-    for refusal in store.refusals()? {
-        let left = refusal.strength * left_after(days_between(refusal.date, today));
-        let all = refused.entry(refusal.meal_id).or_default();
-        *all = (*all + left).min(1.0);
+/// How much meals are refused, from 0 to 1.
+pub struct Refusals {
+    on_workdays: HashMap<i64, f64>,
+    at_weekends: HashMap<i64, f64>,
+}
+
+impl Refusals {
+    /// What still counts that day.
+    pub fn in_force(store: &Store, today: Date) -> Result<Self, AppError> {
+        let mut refused = Self {
+            on_workdays: HashMap::new(),
+            at_weekends: HashMap::new(),
+        };
+        for refusal in store.refusals()? {
+            let left = refusal.strength * left_after(days_between(refusal.date, today));
+            let add = |all: &mut HashMap<i64, f64>| {
+                let all = all.entry(refusal.meal_id).or_default();
+                *all = (*all + left).min(1.0);
+            };
+            add(&mut refused.on_workdays);
+            if !refusal.only_workdays {
+                add(&mut refused.at_weekends);
+            }
+        }
+        Ok(refused)
     }
-    Ok(refused)
+
+    /// How much a meal is refused for a dinner on `date`.
+    pub fn of(&self, meal_id: i64, date: Date) -> f64 {
+        let refused = match is_workday(date) {
+            true => &self.on_workdays,
+            false => &self.at_weekends,
+        };
+        refused.get(&meal_id).copied().unwrap_or_default()
+    }
 }
 
 /// Remembers a refusal and drops those that do not count any more. Said again
-/// the same day it changes nothing. To be run atomically.
-pub fn refuse(store: &Store, meal_id: i64, during: During, today: Date) -> Result<(), AppError> {
+/// the same day it changes nothing. With `only_workdays` it was the evening that
+/// was too short: that says nothing about a weekend. To be run atomically.
+pub fn refuse(
+    store: &Store,
+    meal_id: i64,
+    during: During,
+    only_workdays: bool,
+    today: Date,
+) -> Result<(), AppError> {
     store.forget_refusals_before(today.saturating_sub(FORGOTTEN_AFTER_DAYS.days()))?;
     store.add_refusal(&Refusal {
         meal_id,
         date: today,
         strength: during.strength(),
+        only_workdays,
     })
 }
 
@@ -95,24 +129,46 @@ mod tests {
         };
         let id = store.add_meal(&meal).expect("added");
         let refused = |day| {
-            in_force(&store, date(day))
-                .expect("refusals")
-                .get(&id)
-                .copied()
-                .unwrap_or_default()
+            let refused = Refusals::in_force(&store, date(day)).expect("refusals");
+            refused.of(id, date(5))
         };
-        refuse(&store, id, During::Tonight, date(0)).expect("refused");
+        refuse(&store, id, During::Tonight, false, date(0)).expect("refused");
         assert_eq!(refused(0), 0.5);
-        refuse(&store, id, During::Planning, date(0)).expect("refused");
-        refuse(&store, id, During::Tonight, date(0)).expect("refused");
+        refuse(&store, id, During::Planning, false, date(0)).expect("refused");
+        refuse(&store, id, During::Tonight, false, date(0)).expect("refused");
         assert_eq!(refused(0), 1.0);
-        refuse(&store, id, During::Planning, date(14)).expect("refused");
+        refuse(&store, id, During::Planning, false, date(14)).expect("refused");
         assert_eq!(refused(14), 1.0);
         assert!(refused(28) > left_after(14));
 
-        refuse(&store, 999, During::Planning, date(60)).expect("nothing to refuse");
+        refuse(&store, 999, During::Planning, false, date(60)).expect("nothing to refuse");
         assert_eq!(store.refusals().expect("refusals").len(), 1);
-        refuse(&store, 999, During::Planning, date(70)).expect("nothing to refuse");
+        refuse(&store, 999, During::Planning, false, date(70)).expect("nothing to refuse");
         assert!(store.refusals().expect("refusals").is_empty());
+    }
+
+    #[test]
+    fn a_long_meal_refused_for_a_working_day_is_not_refused_for_the_weekend() {
+        let store = Store::in_memory().expect("in-memory database");
+        let meal = MealData {
+            name: "Svíčková".to_owned(),
+            servings: 4,
+            minutes: Some(180),
+            kids_eat: true,
+            ingredients: String::new(),
+            steps: String::new(),
+        };
+        let id = store.add_meal(&meal).expect("added");
+        let refused = |day| {
+            let refused = Refusals::in_force(&store, date(0)).expect("refusals");
+            refused.of(id, date(day))
+        };
+        refuse(&store, id, During::Planning, true, date(0)).expect("refused");
+        assert_eq!([refused(0), refused(4)], [1.0, 1.0]);
+        assert_eq!([refused(5), refused(6)], [0.0, 0.0]);
+        // Said for a weekend as well, it counts there too, in whichever order.
+        refuse(&store, id, During::Planning, false, date(0)).expect("refused");
+        refuse(&store, id, During::Planning, true, date(0)).expect("refused");
+        assert_eq!([refused(0), refused(5)], [1.0, 1.0]);
     }
 }

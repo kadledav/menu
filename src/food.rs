@@ -5,6 +5,10 @@
 
 use crate::text::fold;
 
+mod forms;
+
+pub use forms::basic_name;
+
 /// Words that do not change what is bought, as stems.
 const IGNORED: &[&str] = &[
     "cel",
@@ -154,14 +158,23 @@ const STAPLES: &[&str] = &[
     "mletý koriandr",
     "muškátový oříšek",
     "nové koření",
+    "ocet",
+    "balzamikový ocet",
+    "jablečný ocet",
+    "vinný ocet",
+    "bílý vinný ocet",
+    "červený vinný ocet",
     "oregano",
     "provensálské koření",
     "rozmarýn",
     "římský kmín",
     "skořice",
     "sušená bazalka",
+    "sušené bylinky",
     "sušený česnek",
     "sušený kopr",
+    "sušený rozmarýn",
+    "sušený tymián",
     "tymián",
     "uzená paprika",
 ];
@@ -179,6 +192,7 @@ const IRREGULAR: &[(&str, &[&str])] = &[
     ("file", &["file"]),
     ("houb", &["hub"]),
     ("jatr", &["jater"]),
+    ("kedlubn", &["kedluben"]),
     ("koreni", &["koreni", "korenim"]),
     ("kridl", &["kridel"]),
     ("kroup", &["krup"]),
@@ -216,6 +230,9 @@ const GENITIVES: &[&str] = &[
     "tunaka",
     "vajec",
 ];
+
+/// Meat and what it is from, in stems.
+const ANIMALS: &[(&str, &str)] = &[("kralic", "kralik"), ("kurec", "kure")];
 
 /// What is said about water that comes from the tap.
 const WATER: &str = "vod";
@@ -317,6 +334,67 @@ pub fn key_of(name: &str) -> String {
     Food::named(name).map_or_else(|| fold(name), |food| food.key())
 }
 
+/// A word somebody looks for among meals and ingredients.
+pub struct Asked {
+    word: String,
+    root: String,
+}
+
+impl Asked {
+    /// The words that matter: of "vejce s mlékem" the first and the last.
+    pub fn words(text: &str) -> Vec<Self> {
+        let is_small = |word: &str| word == AND || PREPOSITIONS.contains(&word);
+        let all = plain_words(text);
+        let only_small = all.iter().all(|word| is_small(word));
+        all.into_iter()
+            .filter(|word| only_small || !is_small(word))
+            .map(|word| Self {
+                root: root(&word),
+                word,
+            })
+            .collect()
+    }
+
+    /// Without háčky and capital letters.
+    pub fn as_typed(&self) -> &str {
+        &self.word
+    }
+
+    /// Is it this very word, in any form? Its start is not enough.
+    pub fn means(&self, word: &str) -> bool {
+        let root = root(&fold(word));
+        root == self.root || (root.len() >= MANY_LETTERS && self.word.starts_with(&root))
+    }
+
+    /// Is it one of the words of the name, in any form? The start of a word is
+    /// enough: people look while they are still typing, and "cibule" may be a
+    /// "cibulka" as well.
+    pub fn is_in(&self, name: &str) -> bool {
+        plain_words(name).iter().any(|word| {
+            word.starts_with(&self.word)
+                || (self.root.len() >= MANY_LETTERS && word.starts_with(&self.root))
+                || root(word) == self.root
+        })
+    }
+}
+
+/// So many letters of a root say what the word is about. Three do not: "maso"
+/// and "máslo".
+const MANY_LETTERS: usize = 4;
+
+/// What a word has in common with the adjective made of it: "brambory" and
+/// "bramborová", "rýže" and "rýžový", "kuře" and "kuřecí".
+fn root(word: &str) -> String {
+    let stem = stem(word);
+    if let Some((_, animal)) = ANIMALS.iter().find(|(adjective, _)| *adjective == stem) {
+        return (*animal).to_owned();
+    }
+    match stem.strip_suffix("ov") {
+        Some(noun) if noun.len() >= 3 => self::stem(noun),
+        _ => stem,
+    }
+}
+
 /// Water from the tap, which nobody buys: "horká voda" or "voda na těstoviny",
 /// not "perlivá voda".
 pub fn is_tap_water(name: &str) -> bool {
@@ -360,14 +438,23 @@ pub fn best_name<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str
     })
 }
 
-/// Folded words of a name without the ones that do not matter, unless there
-/// are no others.
-fn deciding_words(name: &str) -> Vec<String> {
-    let all: Vec<String> = fold(name)
+/// The best of the names of one food for a list to shop by.
+pub fn shown_name<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    best_name(names).map(basic_name)
+}
+
+fn plain_words(text: &str) -> Vec<String> {
+    fold(text)
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .map(str::to_owned)
-        .collect();
+        .collect()
+}
+
+/// Folded words of a name without the ones that do not matter, unless there
+/// are no others.
+fn deciding_words(name: &str) -> Vec<String> {
+    let all = plain_words(name);
     let stems: Vec<String> = all.iter().map(|word| stem(word)).collect();
     let stands_by = |pairs: &[(&str, &str)], word: &str| {
         pairs
@@ -468,6 +555,8 @@ mod tests {
             "kmín",
             "mletá paprika",
             "bobkový list",
+            "bílý vinný ocet",
+            "rozmarýn sušený",
         ] {
             assert!(food(staple).is_staple(), "{staple}");
         }
@@ -481,7 +570,6 @@ mod tests {
             "bazalka",
             "vejce",
             "rýže",
-            "ocet",
             "mléko",
             "sůl a máslo",
             "vanilkový cukr",
@@ -519,6 +607,7 @@ mod tests {
             &["povidla", "povidel"],
             &["třešně", "třešní", "třešeň"],
             &["pórek", "pórku", "pór"],
+            &["kedluben", "kedlubny", "kedlubnu"],
         ] {
             for name in same {
                 assert_eq!(food(name), food(same[0]), "{name}");
@@ -564,6 +653,7 @@ mod tests {
             .chain(TAP_WATER.iter().copied())
             .chain(pairs.flat_map(|(word, food)| [*word, *food]))
             .chain(IRREGULAR.iter().map(|(word, _)| *word))
+            .chain(ANIMALS.iter().flat_map(|(meat, animal)| [*meat, *animal]))
             .chain([WATER, AND])
         {
             assert_eq!(stem(word), word);

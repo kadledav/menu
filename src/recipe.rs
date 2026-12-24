@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::ingredient::{Ingredient, parse_lines};
 use crate::need::{Need, asked_for};
+use crate::offers::is_for_weekend;
 use crate::stock::Stock;
 use crate::store::Meal;
 
@@ -17,6 +18,11 @@ pub struct Recipe {
     pub scaled: Vec<Line>,
     /// Names of the other meals of its group.
     pub alike: Vec<String>,
+    /// It takes long for a working day.
+    pub for_weekend: bool,
+    /// Names of what still has to be bought, when it is for dinner today. It is up
+    /// to the shopping list, so whoever shows that dinner adds it.
+    pub missing: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,9 +87,11 @@ pub fn recipe(
     };
     let scaled = ingredients.iter().map(line).collect();
     Recipe {
+        for_weekend: is_for_weekend(&meal),
         meal,
         portions,
         scaled,
         alike,
+        missing: Vec::new(),
     }
 }

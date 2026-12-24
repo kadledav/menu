@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 
 use jiff::ToSpan;
-use jiff::civil::{Date, Weekday};
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::dates::monday_of;
+use crate::dates::{is_workday, monday_of};
 use crate::error::AppError;
 use crate::offers::{MealBrief, NewDishes, Offers, Suggestion, brief};
 use crate::picker::Wish;
@@ -100,9 +100,9 @@ pub fn view(store: &Store, plan: &[PlanDay], date: Date) -> Result<DayView, AppE
 }
 
 /// Who eats on such a day of the week: those the household decided about when it
-/// planned a whole week, else the same as in the last few weeks. One evening without
-/// cooking is no habit, so it is passed over.
-pub fn usual_eaters(store: &Store, plan: &[PlanDay], date: Date) -> Result<Who, AppError> {
+/// planned a whole week, else the same as in the last few weeks, else all who live
+/// here. One evening without cooking is no habit, so it is passed over.
+fn usual_eaters(store: &Store, plan: &[PlanDay], date: Date) -> Result<Who, AppError> {
     let weekday = date.weekday().to_monday_zero_offset();
     let habits = store.habits()?;
     if let Some(habit) = habits.iter().find(|habit| habit.weekday == weekday) {
@@ -113,7 +113,19 @@ pub fn usual_eaters(store: &Store, plan: &[PlanDay], date: Date) -> Result<Who, 
         .filter_map(|date| find(plan, date))
         .map(|day| day.who)
         .find(|who| *who != Who::Nobody);
-    Ok(who.unwrap_or(Who::Two))
+    let everybody = match store.settings()?.children {
+        0 => Who::Two,
+        _ => Who::Family,
+    };
+    Ok(who.unwrap_or(everybody))
+}
+
+/// Who eats when there is a dinner that day, also when nobody was to cook.
+pub fn eaters(store: &Store, plan: &[PlanDay], date: Date) -> Result<Who, AppError> {
+    match find(plan, date).map(|day| day.who) {
+        None | Some(Who::Nobody) => usual_eaters(store, plan, date),
+        Some(who) => Ok(who),
+    }
 }
 
 pub fn find(plan: &[PlanDay], date: Date) -> Option<&PlanDay> {
@@ -144,7 +156,7 @@ pub fn change_day(
         && find(&store.plan()?, date).and_then(|day| day.meal_id) != Some(id)
     {
         return Err(AppError::conflict(
-            "Tohle jídlo už v seznamu není. Vyber jiné.",
+            "Tohle jídlo už v seznamu není. Vyberte jiné.",
         ));
     }
     settle_day(
@@ -175,7 +187,7 @@ pub fn settle_day(store: &Store, day: &PlanDay) -> Result<(), AppError> {
 pub fn refuse_past(date: Date, today: Date) -> Result<(), AppError> {
     if date < today {
         return Err(AppError::conflict(
-            "Mezitím začal nový den a minulé dny už se nemění. Zkus to znovu.",
+            "Mezitím začal nový den a minulé dny už se nemění. Zkuste to znovu.",
         ));
     }
     Ok(())
@@ -199,12 +211,7 @@ pub fn suggest(
     let Some(id) = offers.pick(request.date, &wish, None, random) else {
         return Ok(None);
     };
-    let mut suggestion = offers.suggestion(id, request.date)?;
-    if !wish.use_up {
-        // Tonight it is a reason only for those who asked for it.
-        suggestion.uses_up.clear();
-    }
-    Ok(Some(suggestion))
+    offers.suggestion(id, request.date).map(Some)
 }
 
 /// Checks the days of a request for one week.
@@ -241,7 +248,7 @@ pub fn fill(
         refuse_past(day.date, today)?;
         if day.revision != revision(find(&plan, day.date)) {
             return Err(AppError::conflict(
-                "Jídelníček mezitím změnil někdo jiný, proto se nic nenaplánovalo. Zkus to znovu.",
+                "Jídelníček mezitím změnil někdo jiný, proto se nic nenaplánovalo. Zkuste to znovu.",
             ));
         }
     }
@@ -311,14 +318,10 @@ fn wish(day: &FillDay, request: &FillRequest) -> Wish {
     }
 }
 
-pub fn is_workday(date: Date) -> bool {
-    !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{HabitDay, MealData};
+    use crate::store::{HabitDay, MealData, Settings};
 
     /// Plans a week with one day for the family, who eat only the last of the
     /// meals; returns the meals by day.
@@ -418,6 +421,15 @@ mod tests {
     fn one_evening_without_cooking_is_no_habit() {
         let store = Store::in_memory().expect("in-memory database");
         let monday: Date = "2026-12-21".parse().expect("a date");
+        let settle = |children| {
+            let settings = store.settings().expect("settings");
+            let settings = Settings {
+                children,
+                ..settings
+            };
+            store.set_settings(&settings).expect("set");
+        };
+        settle(0);
         let set = |offset: i32, who| {
             let day = PlanDay {
                 date: monday + offset.days(),
@@ -438,6 +450,11 @@ mod tests {
         assert_eq!(expected(1), [Who::Nobody, Who::Two, Who::Two]);
         assert_eq!(expected(2), [Who::Family, Who::Two, Who::Two]);
         assert_eq!(expected(5), [Who::Two; 3]);
+        // The children eat too, unless it was otherwise lately.
+        settle(1);
+        assert_eq!(expected(5), [Who::Family; 3]);
+        set(2, Who::Two);
+        assert_eq!(expected(2), [Who::Family, Who::Family, Who::Two]);
         // What was decided when a week was planned comes before.
         for (weekday, who) in [(0, Who::Two), (1, Who::Family)] {
             let chosen = true;
@@ -450,5 +467,6 @@ mod tests {
         }
         assert_eq!(expected(1), [Who::Nobody, Who::Family, Who::Two]);
         assert_eq!(expected(2), [Who::Two, Who::Family, Who::Two]);
+        assert_eq!(expected(6), [Who::Two, Who::Family, Who::Family]);
     }
 }

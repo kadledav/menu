@@ -50,6 +50,19 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
+    /// Did anybody say after the change with this number that they bought this food? It
+    /// may be at home by now.
+    pub fn is_bought_after(&self, key: &str, number: i64) -> Result<bool, AppError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM sent_change WHERE number > ?2 AND id IN (
+                       SELECT mark FROM purchase WHERE item_key = ?1
+                       UNION ALL
+                       SELECT value FROM brought, json_each(brought.marks) WHERE item_key = ?1))";
+        Ok(self
+            .db
+            .prepare_cached(sql)?
+            .query_row(params![key, number], |row| row.get(0))?)
+    }
+
     pub fn note_brought(&self, brought: &Brought) -> Result<(), AppError> {
         self.db.execute(
             "INSERT INTO brought (week, item_key, amounts, days, marks, day, number)

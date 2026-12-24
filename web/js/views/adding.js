@@ -27,7 +27,7 @@ export function addingForm({ add, known }) {
   const save = (text) => {
     const things = divided(text);
     if (things.some(isTooLong)) {
-      notice('Jedna věc může mít nejvýš 80 znaků. Víc věcí odděl čárkou.');
+      notice('Jedna věc může mít nejvýš 80 znaků. Víc věcí oddělte čárkou.');
       return;
     }
     if (things.length) add(things);

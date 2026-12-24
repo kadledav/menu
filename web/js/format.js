@@ -28,6 +28,9 @@ export function addDays(iso, days) {
 /** Monday of the week with the day. */
 export const mondayOf = (iso) => addDays(iso, -((parse(iso).getUTCDay() + 6) % 7));
 
+/** From Monday to Friday. */
+export const isWorkday = (iso) => ![0, 6].includes(parse(iso).getUTCDay());
+
 /** Today by the clock of this phone, for when the server cannot say. */
 export const todayHere = () => {
   const now = new Date();
@@ -40,10 +43,20 @@ export function plural(count, one, few, many) {
   return count >= 2 && count <= 4 ? `${count} ${few}` : `${count} ${many}`;
 }
 
+/** "3 ze 7", "1 z 5": as the number is read, "sedmi" and "pěti". */
+export const outOf = (one, all) => `${one} ${/^([23467]|1[2-7]|[2-47]\d|6\d|1\d\d)$/.test(all) && all !== 15 ? 'ze' : 'z'}\u00a0${all}`;
+
 /** "3 porce", "2,5 porce" */
 export const portions = (count) => (Number.isInteger(count)
   ? plural(count, 'porce', 'porce', 'porcí')
   : `${count.toLocaleString('cs-CZ')} porce`);
+
+/** "na 1 porci", "na 3 porce" */
+export const onPortions = (count) => `na\u00a0${count === 1 ? '1 porci' : portions(count)}`;
+
+/** "Doma jsou 3 ze 7 surovin", "Doma je 5 z 8 surovin" */
+export const atHome = (home, all) =>
+  `Doma ${home >= 2 && home <= 4 ? 'jsou' : 'je'} ${outOf(home, all)} ${all === 1 ? 'suroviny' : 'surovin'}`;
 
 /** "a, b, c" cut after `most` names: "a, b a 5 dalších". */
 export function fewNames(names, most = 2) {
@@ -52,8 +65,17 @@ export function fewNames(names, most = 2) {
   return `${names.slice(0, most).join(', ')} a\u00a0${plural(rest, 'další', 'další', 'dalších').replace(' ', '\u00a0')}`;
 }
 
+/** "středu", as after "na" and "naplánoval" */
+const dayAsObject = (iso) => weekday(iso).replace(/a$/, 'u').replace(/e$/, 'i');
+
 /** "na středu 30. 12." */
-export const onDay = (iso) => `na ${weekday(iso).replace(/a$/, 'u').replace(/e$/, 'i')} ${dayMonth(iso)}`;
+export const onDay = (iso) => `na ${dayAsObject(iso)} ${dayMonth(iso)}`;
+
+/** "a, b a c" */
+export const listed = (names) => [names.slice(0, -1).join(', '), ...names.slice(-1)].filter(Boolean).join(' a\u00a0');
+
+/** "pátek, sobotu a neděli" */
+export const daysAsObject = (days) => listed(days.map(dayAsObject));
 
 /** For how many dinners a food was bought and when is the last. */
 export const boughtFor = (dinners, last) => (dinners > 1
@@ -65,8 +87,17 @@ export function lastEaten(days) {
   return `naposledy před ${days} dny`;
 }
 
-/** A name as shown: a one-letter word does not end a line. Not for data. */
-export const tied = (name) => name.replace(/(^|[\s(„])((?:[aikosuvz] +)+)/gi,
-  (_, before, words) => before + words.replace(/ +/g, '\u00a0'));
+const UNIT = 'min(?:ut\\p{L}*)?|hod(?:in\\p{L}*)?|h|° ?C|°|stup\\p{L}*|%|g|dkg|dag|dek\\p{L}*|kg|ml|cl|dl|l|mm|cm|ks|kus\\p{L}*|PL|ČL'
+  + '|lžic\\p{L}*|lžič\\p{L}*|hrn\\p{L}*|strouž\\p{L}*|plát\\p{L}*|porc\\p{L}*';
+const NUMBER_AND_UNIT = new RegExp(`(\\d|[½¼¾]|(?<!\\p{L})(?:půl|čtvrt|čtvrtě|čtvrti)) +(?=(?:${UNIT})(?!\\p{L}))`, 'giu');
+
+/**
+ * A text as shown: a one-letter word does not end a line and a number stays with
+ * its unit. Not for data.
+ */
+export const tied = (text) => text
+  .replace(/(^|[\s(„])((?:[aikosuvz] +)+)/gi, (_, before, words) => before + words.replace(/ +/g, '\u00a0'))
+  .replace(/(\d) +(?=\d\/\d|[½¼¾])/g, '$1\u00a0')
+  .replace(NUMBER_AND_UNIT, '$1\u00a0');
 
 export const minutes = (value) => value && `${value}\u00a0min`;

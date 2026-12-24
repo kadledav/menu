@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LoginNeeded, Unreachable } from '../../web/js/api.js';
+import { linesOf } from '../../web/js/lines.js';
 import { shopWith } from '../../web/js/shop.js';
 import { storageOf } from './storage.mjs';
 
@@ -58,6 +59,22 @@ test('without a connection changes wait, and go in order once it is back', async
   await again.sync();
   assert.deepEqual(kinds(server), ['add', 'tick']);
   assert.deepEqual([again.status().problem, again.status().waiting], [null, 0]);
+});
+
+test('what became of food that was left is told once there is a connection', async () => {
+  const server = serverOf();
+  const shop = phone(server);
+  await shop.sync();
+  server.problem = new Unreachable();
+  shop.change({ kind: 'left', key: 'kure', answer: 'frozen' });
+  shop.change({ kind: 'left', key: 'kure', answer: 'gone' });
+  await shop.sync();
+  assert.equal(shop.isWaiting(), true);
+  // It is no line of the list.
+  assert.deepEqual(linesOf(shop.known(), shop.entries(shop.known())), []);
+  server.problem = null;
+  await shop.sync();
+  assert.deepEqual([kinds(server), shop.isWaiting()], [['left', 'left'], false]);
 });
 
 test('an answer that got lost makes nothing twice', async () => {

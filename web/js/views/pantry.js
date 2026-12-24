@@ -1,21 +1,27 @@
 import { Conflict, get, post, put, remove } from '../api.js';
 import { everyTap, folded, h, icon, keptRows, notice } from '../dom.js';
+import { calmOf } from '../calm.js';
 import { boughtFor } from '../format.js';
-import { keepFresh } from '../refresh.js';
+import { keepFresh, sliding } from '../refresh.js';
+import { inOrderOf, markedFirst } from '../stock.js';
 import { askStaples } from './staples.js';
+
+/** What was marked stays in its place until the finger is gone for this long. */
+const HELD_MS = 1500;
 
 export async function pantry() {
   const list = h('ul', { class: 'stock' });
   const goneList = h('ul', { class: 'stock' });
-  const empty = h('p', {}, 'Zapiš, co je v lednici a ve spíži. Podle toho se dá vybírat večeře a kratší bude i nákup.');
-  const hint = h('p', { class: 'meta' }, 'Klepnutím označíš, co je potřeba spotřebovat.');
+  const empty = h('p', {}, 'Zapište, co je v lednici a ve spíži. Podle toho se vybírají večeře a kratší bude i nákup.');
+  const hint = h('p', { class: 'meta' }, 'Klepnutím označíte, co je potřeba spotřebovat.');
   const goneFoods = h('div', {},
-    h('p', { class: 'meta' }, '„Ještě je“ platí na jednu další večeři, nejdéle 14\u00a0dní.'),
+    h('p', { class: 'meta' },
+      '„Ještě je“ platí na jednu další večeři, nejdéle 14\u00a0dní. „Máme vždycky“, dokud to neodeberete.'),
     goneList);
   const goneTitle = folded('gone', goneFoods);
   const gone = h('div', {}, goneTitle.element, goneFoods);
 
-  // What the page shows.
+  // What the page shows, in its order.
   let shown = [];
   // Changes are saved one after another, so the last tap is the one that stays.
   let earlier = Promise.resolve();
@@ -56,7 +62,9 @@ export async function pantry() {
       onclick: everyTap(() => set(item, (now) => ({ use_up: !now.use_up }))),
     }, h('span', {}, item.name),
     item.use_up && h('small', { class: 'use-up' }, 'spotřebovat'),
-    (item.until || item.waits) && h('small', {}, item.waits ? 'na další večeři' : boughtFor(item.dinners, item.until))),
+    item.until && h('small', {}, boughtFor(item.dinners, item.until)),
+    item.waits && !item.frozen && h('small', {}, 'na další večeři'),
+    item.frozen && h('small', {}, 'v\u00a0mrazáku')),
     removal(item)));
   const drawGone = keptRows((item) => item.id, (item) => h('li', {},
     h('span', { class: 'food' }, item.name),
@@ -64,10 +72,22 @@ export async function pantry() {
       class: 'chip', 'data-focus': `keep-${item.id}`, 'aria-label': `${item.name}: ještě je`,
       onclick: () => set(item, () => ({ still_there: true })),
     }, 'Ještě je'),
+    h('button', {
+      class: 'chip', 'data-focus': `always-${item.id}`, 'aria-label': `${item.name}: máme vždycky`,
+      onclick: () => inTurn(async () => draw(await post('/pantry', { names: item.name }))),
+    }, 'Máme vždycky'),
     removal(item)));
 
   const draw = (items) => {
-    shown = items;
+    shown = inOrderOf(shown, items);
+    drawRows();
+    settled.after(HELD_MS, () => {
+      const ordered = markedFirst(shown);
+      if (ordered.some((food, index) => food !== shown[index])) sliding(content, () => { shown = ordered; drawRows(); });
+    });
+  };
+  const drawRows = () => {
+    const items = shown;
     const here = items.filter((item) => !item.likely_gone);
     const past = items.filter((item) => item.likely_gone);
     empty.hidden = items.length > 0;
@@ -102,6 +122,7 @@ export async function pantry() {
     empty, hint, list, gone,
     h('button', { class: 'plain', onclick: async () => { if (await askStaples()) draw(await get('/pantry')); } },
       'Co máme doma vždycky'));
+  const settled = calmOf(content);
   const keep = keepFresh(content, () => get('/pantry'), draw);
   draw(await get('/pantry'));
   return content;

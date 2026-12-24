@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use super::{Answer, Shared, random};
 use crate::error::AppError;
+use crate::offers::is_too_long;
 use crate::refusal::{self, During};
 use crate::walk::{self, Agreed, Question, Review, Reviewed, Setup, Start};
 
@@ -41,29 +42,37 @@ pub async fn review(State(app): Shared, Json(review): Json<Review>) -> Answer<Ve
 }
 
 pub async fn save(State(app): Shared, Json(agreed): Json<Agreed>) -> Answer<Value> {
-    let today = app.today();
-    let doubles = app
-        .store()?
-        .atomically(|store| walk::save(store, &agreed, today))?;
+    let doubles = app.change_plan(|store, today| walk::save(store, &agreed, today))?;
     Ok(Json(json!({ "doubles": doubles })))
 }
 
 #[derive(Deserialize)]
 pub struct Refused {
     during: During,
+    /// The day it was offered for; a page of version 0.5 does not say it.
+    #[serde(default)]
+    dinner: Option<Date>,
 }
 
 /// Sent again it changes nothing. Answers the day it is written under, for
-/// taking it back.
+/// taking it back, and whether it says nothing about weekends.
 pub async fn refuse(
     State(app): Shared,
     Path(meal_id): Path<i64>,
     Json(refused): Json<Refused>,
 ) -> Answer<Value> {
     let today = app.today();
-    app.store()?
-        .atomically(|store| refusal::refuse(store, meal_id, refused.during, today))?;
-    Ok(Json(json!({ "date": today })))
+    let only_workdays = app.store()?.atomically(|store| {
+        let is_long = match refused.dinner {
+            Some(date) if store.offers_meal(meal_id)? => is_too_long(&store.meal(meal_id)?, date),
+            _ => false,
+        };
+        refusal::refuse(store, meal_id, refused.during, is_long, today)?;
+        Ok(is_long)
+    })?;
+    Ok(Json(
+        json!({ "date": today, "only_workdays": only_workdays }),
+    ))
 }
 
 #[derive(Deserialize)]

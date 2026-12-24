@@ -1,8 +1,8 @@
 import { Unreachable, get, post, put } from '../api.js';
 import { choices, h, notice } from '../dom.js';
-import { portions } from '../format.js';
+import { onPortions, tied } from '../format.js';
+import { logOutHere } from '../household.js';
 import { shop } from '../shop.js';
-import { dropWalk } from '../walk.js';
 
 export function settings({ settings: saved, portions: counted }) {
   const count = (value, min) => h('input', {
@@ -13,7 +13,7 @@ export function settings({ settings: saved, portions: counted }) {
   let whole = saved.child_eats_whole;
   const result = h('p', { class: 'meta', role: 'status' });
   const explain = ({ two, family }) => {
-    result.textContent = `Pro dva se počítá na ${portions(two)}, pro rodinu na ${portions(family)}.`;
+    result.textContent = tied(`Pro dva se počítá ${onPortions(two)}, pro rodinu ${onPortions(family)}.`);
   };
   explain(counted);
   const submit = async (event) => {
@@ -33,8 +33,7 @@ export function settings({ settings: saved, portions: counted }) {
       return;
     }
     await post('/logout');
-    dropWalk();
-    shop.forget();
+    logOutHere();
     location.hash = '#/';
   };
   return h('section', {},

@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  agreed, ending, isClash, newWalk, question, review, whatChanged, withChange, withDay, withOpened, withOurs,
-  withTheirs,
+  agreed, ending, isClash, isOfferValid, newWalk, question, review, whatChanged, withChange, withDay, withOpened,
+  withOurs, withRefused, withTheirs, withoutRefused,
 } from '../../web/js/walk.js';
 
 const DAYS = ['2027-01-04', '2027-01-05', '2027-01-06'];
@@ -39,7 +39,7 @@ test('a week saved on the other phone is not overwritten after a reload', async 
   const plan = [planned(0, { meal: RICE, revision: 1 }), planned(1, { who: 'nobody', revision: 1 }), planned(2)];
   const found = await reviewed(walkOf(planned(0), planned(1), planned(2)), plan);
   assert.deepEqual(found.taken, [DAYS[0], DAYS[1]]);
-  assert.match(whatChanged(found), /Někdo jiný mezitím naplánoval/);
+  assert.match(whatChanged(found), /^Na druhém telefonu mezitím někdo naplánoval pondělí a\súterý\. Co platí, vyberete na konci\.$/);
   assert.equal(found.isSaved, true, 'nothing was decided here');
 
   // The days are decided after that, and only then it matters whose they are.
@@ -169,4 +169,23 @@ test('the question tells what was agreed on, without the day asked about', () =>
     { date: DAYS[1], who: 'two', meal_id: null },
     { date: DAYS[2], who: 'family', meal_id: null },
   ]);
+});
+
+test('a long meal refused for a working day is still offered for the weekend', () => {
+  const saturday = { date: '2027-01-09', who: 'two', meal: null, revision: 0 };
+  const asked = (walk) => [DAYS[1], saturday.date].map((date) => question(walk, date).refused);
+  let walk = withRefused(withRefused(walkOf(planned(0), planned(1), saturday), SOUP.id, false), STEW.id, true);
+  assert.deepEqual(asked(walk), [[SOUP.id, STEW.id], [SOUP.id]]);
+  const isValid = (day, meal) => isOfferValid(walk, { ...day, state: 'open', offer: { meal } });
+  assert.deepEqual([isValid(planned(1), STEW), isValid(saturday, STEW), isValid(saturday, SOUP)], [false, true, false]);
+  assert.deepEqual(asked(withoutRefused(walk, STEW.id)), [[SOUP.id], [SOUP.id]]);
+  assert.deepEqual(asked(withoutRefused(walk)), [[], []]);
+  // Refused on Saturday too, it is not offered there either.
+  assert.deepEqual(asked(withRefused(walk, STEW.id, false))[1], [SOUP.id, STEW.id]);
+
+  // A walk begun before an update of the app goes on.
+  const { refused_on_workdays: _, ...older } = walkOf(planned(0));
+  assert.deepEqual(asked({ ...older, refused: [SOUP.id] }), [[SOUP.id], [SOUP.id]]);
+  walk = withRefused(older, STEW.id, true);
+  assert.deepEqual(asked(walk), [[STEW.id], []]);
 });
