@@ -180,11 +180,15 @@ odhlásit se a používat ostatní stránky (Dnes, Týden, Doma, Jídla, Nastave
 ## Co je doma
 
 - Aplikace si pamatuje, kolik se na večeře koupilo, a sama to z nich odečítá; vy žádná
-  množství nezadáváte. Co v receptu množství nemá nebo se nedá porovnat (`2 hrnky` a `300 g`),
-  vystačí na tolik večeří, na kolik se kupovalo.
-  Když jídlo potřebuje surovinu v gramech a k tomu po kusech, je v nákupu to, co z toho není.
-  Jen kvůli lžíci navíc se znovu nekupuje.
+  množství nezadáváte. Co se koupilo bez množství, vystačí na tolik večeří, na kolik se
+  kupovalo.
+  Jednotky, které se nedají porovnat, se nezastupují: `500 g` mrkve doma není `3 mrkve`,
+  takže je nákup chce a jedním klepnutím řeknete „Tentokrát máme“.
+  Kvůli lžíci nebo surovině bez množství se nekupuje, dokud jí je aspoň 10 g, 10 ml nebo
+  kus, a nic se za ni neodečte.
   Co jste do Doma přesunuli ještě před verzí 0.5.0, se dál počítá na večeře, ne na množství.
+  Verze 0.1 přesunuté jídlo od ručně zapsaného nerozlišovala, takže po přechodu z ní je doma
+  napořád: hned po aktualizaci projděte Doma a odeberte, co už není.
 - Když se večeře prohodí nebo zruší, co se nesnědlo, počká na další večeři, nejdéle 14 dní
   po té původní nebo po přesunutí do Doma.
 - Co se snědlo, zmizí. Jen trvanlivé, koření a nápoje se přesunou do sbalené části „Asi už

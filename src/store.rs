@@ -168,7 +168,7 @@ pub struct BoughtFor {
 }
 
 /// A food at home.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct PantryItem {
     pub id: i64,
     pub revision: i64,

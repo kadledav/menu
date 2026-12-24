@@ -614,7 +614,12 @@ fn count_in(store: &Store, monday: Date, today: Date, seen: &Seen) -> Result<boo
     // The days it may still be for.
     let mut open = seen.days.clone();
     open.retain(|day| !days_of(&over).contains(day));
-    if seen.need.is_empty() {
+    // Next to what was ticked already it may be just some of the food, without an amount.
+    let on_top = match already {
+        Some(already) => less(&seen.need, &already.amounts),
+        None => seen.need.clone(),
+    };
+    if on_top.is_empty() {
         // By the amounts nobody can tell.
         open.retain(|day| !home.days.contains(day));
     }
@@ -662,7 +667,7 @@ fn count_in(store: &Store, monday: Date, today: Date, seen: &Seen) -> Result<boo
         }
     };
     have = less(&have, &home.unknown);
-    if open.is_empty() || (have.is_empty() && !seen.need.is_empty()) {
+    if open.is_empty() || (have.is_empty() && !on_top.is_empty()) {
         return Ok(false);
     }
     // What of it is eaten already was bought by an amount, too: then a spoon that is

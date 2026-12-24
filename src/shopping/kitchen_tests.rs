@@ -340,31 +340,39 @@ fn food_that_somebody_says_is_there_does_for_any_amount() {
 }
 
 #[test]
-fn what_cannot_be_compared_is_counted_by_dinners() {
-    // Without an amount, by the spoon, and in units that differ.
-    for (bought, needed) in [
-        ("sůl", "sůl"),
-        ("1 lžíce olej", "1 lžíce olej"),
-        ("1 hrnek rýže", "200 g rýže"),
-    ] {
+fn what_has_no_amount_is_counted_by_dinners() {
+    for needed in ["sůl", "1 lžíce olej"] {
         let mut home = Home::new();
-        home.plan(0, Who::Two, bought);
+        home.plan(0, Who::Two, needed);
         let name = home.items(0)[0].name.clone();
         home.buy(0, &name);
         home.cook_for(0, 9);
-        home.plan(0, Who::Two, needed);
         home.put_away(0);
-        assert!(
-            !home.lines(0).iter().any(|line| line.ends_with("BUY")),
-            "{needed}"
-        );
+        assert_eq!(asked(&home), [] as [&str; 0], "{needed}");
         assert_eq!(home.at_home(0), [name.as_str()], "{needed}");
         // It was for one dinner.
         home.plan(1, Who::Two, needed);
-        assert!(
-            home.lines(0).iter().any(|line| line.ends_with("BUY")),
-            "{needed}"
-        );
+        assert_eq!(asked(&home), [format!("{name} BUY")]);
+    }
+}
+
+#[test]
+fn units_that_cannot_be_compared_do_not_stand_for_each_other() {
+    for (bought, needed, asked_for) in [
+        ("1 hrnek mrkev", "200 g mrkev", "mrkev 200 g BUY"),
+        ("500 g mrkev", "3 mrkev", "mrkev 3× BUY"),
+        ("3 mrkev", "2 hrnky mrkev", "mrkev 2 hrnky BUY"),
+        ("1 lžíce mrkev", "650 g mrkev", "mrkev 650 g BUY"),
+    ] {
+        let mut home = Home::new();
+        home.plan(1, Who::Family, bought);
+        home.buy(0, "mrkev");
+        home.plan(1, Who::Family, needed);
+        for place in ["basket", "kitchen"] {
+            assert_eq!(asked(&home), [asked_for], "{bought} in the {place}");
+            assert!(home.at_home(1).is_empty(), "{bought} in the {place}");
+            home.put_away(0);
+        }
     }
 }
 
@@ -619,6 +627,43 @@ fn a_recipe_that_is_not_planned_needs_all_its_lines_of_a_food_together() {
 }
 
 #[test]
+fn a_dinner_that_has_a_part_at_home_is_one_dinner_when_the_rest_comes_there() {
+    let mut home = Home::new();
+    home.plan(1, Who::Family, "300 g cibule");
+    home.buy(0, "cibule");
+    home.put_away(0);
+    home.edit(1, "453 g cibule");
+    home.buy(0, "cibule");
+    home.put_away(0);
+    // The 7 g that rounding leaves are nobody's dinner.
+    home.plan(3, Who::Family, "5 cibule");
+    for today in [0, 2] {
+        home.today = today;
+        let lines = home.lines(0);
+        assert!(lines.contains(&"cibule 5× BUY".to_owned()), "{lines:?}");
+    }
+}
+
+#[test]
+fn who_has_the_grams_this_time_takes_no_grams_for_the_pieces() {
+    let mut home = Home::new();
+    home.plan(1, Who::Family, "2 cibule");
+    let mark = home.buy(0, "cibule");
+    home.edit(1, "300 g cibule\n2 cibule");
+    home.have(0, "cibule");
+    // The pieces were not bought after all.
+    home.untick(0, "cibule", &[&mark]);
+    home.plan(8, Who::Family, "200 g cibule");
+    home.buy(1, "cibule");
+    for state in ["BASKET", "HOME"] {
+        let lines = home.lines(0);
+        assert!(lines.contains(&"cibule 2× BUY".to_owned()), "{lines:?}");
+        assert_eq!(home.lines(1), [format!("cibule 200 g {state}")]);
+        home.put_away(1);
+    }
+}
+
+#[test]
 fn a_unit_that_ran_out_does_not_come_back_with_another_tick() {
     let mut home = Home::new();
     home.plan(0, Who::Family, "100 g cibule\n2 cibule");
@@ -816,4 +861,145 @@ fn they_have_the_rest_of_what_is_there() {
     home.plan(4, Who::Family, "200 g rýže");
     let lines = ["rýže 200 g BUY", "rýže 200 g HAD", "rýže 200 g HOME"];
     assert_eq!(home.lines(0), lines);
+}
+
+/// The lines of this week that are to be bought.
+fn asked(home: &Home) -> Vec<String> {
+    let lines = home.lines(0).into_iter();
+    lines.filter(|line| line.ends_with("BUY")).collect()
+}
+
+#[test]
+fn what_is_bought_is_not_asked_for_again_in_any_unit() {
+    let mut home = Home::new();
+    home.plan(3, Who::Family, "100 g rýže");
+    home.plan(4, Who::Family, "500 g rýže");
+    home.buy(0, "rýže");
+    home.put_away(0);
+    home.plan(2, Who::Family, "2 hrnky rýže");
+    assert_eq!(asked(&home), ["rýže 2 hrnky BUY"]);
+    home.buy(0, "rýže");
+    assert_eq!(asked(&home), [] as [&str; 0]);
+    home.put_away(0);
+    assert_eq!(asked(&home), [] as [&str; 0]);
+}
+
+#[test]
+fn what_rounding_left_is_no_dinner_in_another_unit() {
+    for spoon in ["", "\n1 lžíce rýže"] {
+        let mut home = Home::new();
+        home.plan(0, Who::Family, "333 g rýže");
+        home.buy(0, "rýže");
+        home.today = 1;
+        home.plan(3, Who::Family, "1 rýže");
+        home.plan(4, Who::Family, &format!("333 g rýže{spoon}"));
+        assert_eq!(asked(&home), ["rýže 1× + 330 g BUY"]);
+        home.put_away(0);
+        assert_eq!(asked(&home), ["rýže 1× + 330 g BUY"]);
+    }
+}
+
+#[test]
+fn half_an_onion_that_is_left_is_still_there_after_another_purchase() {
+    let mut home = Home::new();
+    home.plan(0, Who::Family, "1/2 cibule\n333 g cibule");
+    home.buy(0, "cibule");
+    home.today = 1;
+    home.put_away(0);
+    home.plan(3, Who::Family, "1/2 cibule\n333 g cibule");
+    home.buy(0, "cibule");
+    assert_eq!(asked(&home), [] as [&str; 0]);
+    home.put_away(0);
+    assert_eq!(asked(&home), [] as [&str; 0]);
+}
+
+#[test]
+fn some_of_it_that_is_bought_on_top_is_not_asked_for_again() {
+    for some in ["máslo", "1 lžíce máslo"] {
+        let mut home = Home::new();
+        home.plan(1, Who::Family, "253 g máslo\n1 lžíce máslo");
+        home.buy(0, "máslo");
+        home.plan(2, Who::Family, some);
+        assert_eq!(asked(&home), ["máslo BUY"], "{some}");
+        home.buy(0, "máslo");
+        assert_eq!(asked(&home), [] as [&str; 0], "{some}");
+        home.put_away(0);
+        assert_eq!(asked(&home), [] as [&str; 0], "{some}");
+    }
+}
+
+#[test]
+fn a_dinner_that_has_all_at_home_takes_no_spoon_of_the_basket() {
+    let mut home = Home::new();
+    home.plan(1, Who::Family, "480 g máslo");
+    home.buy(0, "máslo");
+    home.put_away(0);
+    home.plan(2, Who::Family, "80 g máslo");
+    home.plan(3, Who::Family, "máslo");
+    assert_eq!(asked(&home), ["máslo 80 g BUY"]);
+    home.buy(0, "máslo");
+    assert_eq!(asked(&home), [] as [&str; 0]);
+}
+
+#[test]
+fn foods_written_together_are_bought_once() {
+    for line in [
+        "cibule a česnek",
+        "300 g cibule a česnek",
+        "2 cibule a česnek",
+        "sůl a pepř",
+    ] {
+        // One dinner, two of them, and one that needs only the first of the foods.
+        let first = line.replace(" a česnek", "").replace(" a pepř", "");
+        for others in [vec![], vec![line], vec![first.as_str()], vec![&first, line]] {
+            for is_first in [true, false] {
+                let mut home = Home::new();
+                let mut dinners = others.clone();
+                dinners.insert(if is_first { 0 } else { others.len() }, line);
+                for (offset, dinner) in (0..).zip(&dinners) {
+                    home.plan(offset, Who::Family, dinner);
+                }
+                for item in home.items(0) {
+                    home.buy(0, &item.name);
+                }
+                assert_eq!(asked(&home), [] as [&str; 0], "{dinners:?}");
+                home.put_away(0);
+                assert_eq!(asked(&home), [] as [&str; 0], "{dinners:?} at home");
+                // One dinner more is one more to buy.
+                home.plan(5, Who::Family, line);
+                assert_eq!(asked(&home).len(), 1, "{dinners:?}, one more");
+            }
+        }
+    }
+}
+
+#[test]
+fn foods_written_together_are_there_when_each_of_them_is() {
+    let mut home = Home::new();
+    home.plan(1, Who::Family, "300 g cibule");
+    home.buy(0, "cibule");
+    home.plan(0, Who::Family, "200 g cibule a česnek");
+    for _ in ["basket", "kitchen"] {
+        // The onions alone are no reason to take them from the other dinner.
+        assert_eq!(asked(&home), ["cibule a česnek 200 g BUY"]);
+        home.put_away(0);
+    }
+    home.plan(1, Who::Family, "300 g cibule\n200 g česnek");
+    home.buy(0, "česnek");
+    home.put_away(0);
+    home.plan(1, Who::Family, "");
+    assert_eq!(asked(&home), [] as [&str; 0], "{:?}", home.lines(0));
+}
+
+#[test]
+fn some_of_it_that_both_phones_bought_on_top_is_one_purchase() {
+    let mut home = Home::new();
+    home.plan(1, Who::Family, "253 g máslo\n1 lžíce máslo");
+    home.buy(0, "máslo");
+    home.plan(2, Who::Family, "máslo");
+    let late = home.change(0, &home.to_buy(0, "máslo"), false);
+    home.buy(0, "máslo");
+    home.put_away(0);
+    home.send(late);
+    assert!(home.store.ticks().expect("ticks").is_empty());
 }
