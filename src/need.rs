@@ -63,10 +63,16 @@ pub fn is_sold(unit: &str) -> bool {
     Unit::from_code(unit).is_some_and(|unit| !unit.is_spoon())
 }
 
-/// What to ask a `Supply` for one line of a recipe, counted for the portions.
-pub fn asked_for(ingredient: &Ingredient) -> Amounts {
-    let amounts = amounts_of(ingredient);
-    asked(&amounts, is_vague(&amounts))
+/// What to ask a `Supply` for the lines of a recipe about one food, counted for the
+/// portions.
+pub fn asked_for<'a>(lines: impl Iterator<Item = &'a Ingredient>) -> Amounts {
+    let mut all = Amounts::new();
+    let mut is_any_vague = false;
+    for amounts in lines.map(amounts_of) {
+        is_any_vague |= is_vague(&amounts);
+        add(&mut all, &amounts);
+    }
+    asked(&all, is_any_vague)
 }
 
 fn asked(amounts: &Amounts, is_vague: bool) -> Amounts {

@@ -47,8 +47,8 @@ export const tickOf = (line, page) => ({
   own: wishesOf(line),
 });
 
-/** They have it at home, this time only. */
-export const hadOf = (line, page) => ({ ...tickOf(line, page), had: true });
+/** They have it at home, this time only: for these meals, not for others that come to their days. */
+export const hadOf = (line, page) => ({ ...tickOf(line, page), meals: line.meals, had: true });
 
 /** They always have it at home. */
 export const alwaysOf = (line) => ({ kind: 'always', key: line.key, name: line.name, own: wishesOf(line) });

@@ -39,8 +39,9 @@ pub struct Kitchen<'a> {
 }
 
 impl Kitchen<'_> {
-    /// Is there enough of an ingredient, given as it was counted for the portions?
-    fn has(&self, ingredient: &Ingredient) -> bool {
+    /// Is there enough of an ingredient of a recipe, given as it was counted for the
+    /// portions? All lines about the food together: for the meat and for the sauce.
+    fn has(&self, ingredient: &Ingredient, recipe: &[Ingredient]) -> bool {
         let Some(food) = ingredient.food() else {
             return false;
         };
@@ -51,7 +52,8 @@ impl Kitchen<'_> {
             // They have it for this dinner whatever it needs.
             Some(share) if share.had.is_some() => true,
             _ => {
-                let asked = asked_for(ingredient);
+                let same = recipe.iter().filter(|other| other.key() == key);
+                let asked = asked_for(same);
                 self.stock.would_do(&food, &asked, self.date)
             }
         }
@@ -67,19 +69,17 @@ pub fn recipe(
     let portions = portions
         .filter(|portions| *portions > 0.0)
         .unwrap_or(f64::from(meal.data.servings));
-    let scaled = parse_lines(&meal.data.ingredients)
+    let ingredients: Vec<Ingredient> = parse_lines(&meal.data.ingredients)
         .into_iter()
-        .map(|ingredient| {
-            let ingredient = ingredient.for_portions(portions, meal.data.servings);
-            let at_home = kitchen.has(&ingredient);
-            Line {
-                quantity: ingredient.quantity.map(|quantity| quantity.to_string()),
-                name: ingredient.name,
-                note: ingredient.note,
-                at_home,
-            }
-        })
+        .map(|ingredient| ingredient.for_portions(portions, meal.data.servings))
         .collect();
+    let line = |ingredient: &Ingredient| Line {
+        quantity: ingredient.quantity.map(|quantity| quantity.to_string()),
+        name: ingredient.name.clone(),
+        note: ingredient.note.clone(),
+        at_home: kitchen.has(ingredient, &ingredients),
+    };
+    let scaled = ingredients.iter().map(line).collect();
     Recipe {
         meal,
         portions,

@@ -181,6 +181,7 @@ test('what they have this time leaves the list and is not in the basket', () => 
   const now = page(item('máslo', { own: [wish('o', 'máslo 250 g')] }), ownItem('kefír', 'k'));
   const [butter, kefir] = now.items;
   const both = [entry('a', hadOf(butter, now), butter), entry('b', hadOf(kefir, now), kefir)];
+  assert.deepEqual(both[0].change.meals, butter.meals);
   let shown = ofPage(now, both);
   assert.deepEqual([shown.left, shown.bought, names(shown.home)], [0, 0, ['máslo']]);
   // It does not stay under the finger: nobody ticked it.

@@ -373,7 +373,8 @@ impl Quantity {
             (self.amount / step - 1e-6).ceil().max(1.0) * step
         };
         let amount = match self.unit {
-            _ if self.is_spoons() => self.amount,
+            // What ran out does not come back.
+            _ if self.is_spoons() || self.amount <= 0.0 => self.amount,
             Unit::Piece | Unit::Counted(_) => up_to(1.0),
             Unit::Gram | Unit::Millilitre if self.amount < 10.0 => self.amount,
             Unit::Gram | Unit::Millilitre => up_to(10.0),

@@ -3,8 +3,12 @@
 //! What was bought is known by its amounts, so a dinner that needs more than was
 //! bought for it lacks the difference. Of food that somebody only says is there
 //! nobody knows how much it is: that does for a number of dinners, whatever they
-//! need. So does the rest of a food once somebody cooked from it by a unit that
-//! cannot be compared with what was bought.
+//! need.
+//!
+//! Units that cannot be compared: a dinner that needs a food by nothing it was bought
+//! by gets the share of one dinner, and that is what is gone then. When a part of the
+//! need can be compared, the rest is lacking like any other: "1 cibule" on top of the
+//! "100 g" that are there. Only a spoon comes along with any amount.
 
 use crate::amounts::{Amounts, add, less};
 use crate::ingredient::{Quantity, Unit};
@@ -29,7 +33,7 @@ pub struct Supply {
 pub enum Taken {
     /// All it needs of the food, however much that is.
     Whatever,
-    /// These amounts, none when there is nothing for it.
+    /// This part of what it asked for, nothing when there is nothing for it.
     Amounts(Amounts),
 }
 
@@ -58,20 +62,16 @@ impl Supply {
         add(&mut self.amounts, &more.amounts);
     }
 
-    /// Gives a dinner what it asks for, or as much of it as there is. `is_first`
-    /// is false when the same dinner has taken some already.
-    pub fn take(&mut self, asked: &Amounts, is_first: bool) -> Taken {
+    /// Gives a dinner what it asks for, or as much of it as there is. That is a part
+    /// of its `whole` need when it has the rest from elsewhere. `is_first` is false
+    /// when the same dinner has taken some already.
+    pub fn take(&mut self, asked: &Amounts, whole: &Amounts, is_first: bool) -> Taken {
         if self.dinners > 0 {
             self.dinners -= 1;
             return Taken::Whatever;
         }
-        if !asked.keys().all(|unit| self.amounts.contains_key(unit)) {
-            if self.measured == 0 || self.is_used_up() {
-                return Taken::Amounts(Amounts::new());
-            }
-            // Nobody knows how much of it that was, only that it was a dinner.
-            *self = Self::for_dinners(self.measured - 1);
-            return Taken::Whatever;
+        if asked == whole && !self.has_unit_of(whole) {
+            return Taken::Amounts(self.take_one_share(asked, is_first));
         }
         let missing = less(asked, &self.amounts);
         let mut taken = less(asked, &missing);
@@ -88,7 +88,34 @@ impl Supply {
         if is_first && !taken.is_empty() {
             self.measured = self.measured.saturating_sub(1);
         }
+        if let Some(some) = asked.get(SOME)
+            && (!taken.is_empty() || !self.is_used_up())
+        {
+            // Who has some of it by an amount has a spoon of it, too, and as much of it
+            // as before.
+            taken.insert(SOME.to_owned(), *some);
+        }
         Taken::Amounts(taken)
+    }
+
+    /// Can any of that be compared with what was bought? A spoon needs no comparing.
+    fn has_unit_of(&self, asked: &Amounts) -> bool {
+        let mut sold = asked.keys().filter(|unit| *unit != SOME).peekable();
+        sold.peek().is_none() || sold.any(|unit| self.amounts.contains_key(unit))
+    }
+
+    /// Gives a dinner all it asks for by units that cannot be compared with any of the
+    /// amounts. Nobody knows how much of them that is, only that it is one dinner.
+    fn take_one_share(&mut self, asked: &Amounts, is_first: bool) -> Amounts {
+        if self.is_used_up() || (is_first && self.measured == 0) {
+            return Amounts::new();
+        }
+        if is_first {
+            let left = f64::from(self.measured - 1) / f64::from(self.measured);
+            self.amounts.values_mut().for_each(|amount| *amount *= left);
+            self.measured -= 1;
+        }
+        asked.clone()
     }
 }
 
@@ -116,10 +143,15 @@ mod tests {
         }
     }
 
+    /// What a dinner gets that has nothing of the food from elsewhere.
+    fn take(supply: &mut Supply, need: &Amounts) -> Taken {
+        supply.take(need, need, true)
+    }
+
     #[test]
     fn a_dinner_gets_no_more_than_was_bought() {
         let mut rice = bought(&[("g", 300.0)], 1);
-        let mut take = |asked: f64| rice.take(&amounts(&[("g", asked)]), true);
+        let mut take = |asked: f64| take(&mut rice, &amounts(&[("g", asked)]));
         assert_eq!(take(200.0), Taken::Amounts(amounts(&[("g", 200.0)])));
         assert_eq!(take(200.0), Taken::Amounts(amounts(&[("g", 100.0)])));
         assert_eq!(take(200.0), Taken::Amounts(amounts(&[])));
@@ -129,13 +161,17 @@ mod tests {
     #[test]
     fn what_rounding_left_over_is_no_dinner() {
         let mut flour = bought(&[("g", 190.0), ("ks", 2.0)], 1);
-        flour.take(&amounts(&[("g", 187.5), ("ks", 1.5)]), true);
+        flour.take(
+            &amounts(&[("g", 187.5), ("ks", 1.5)]),
+            &amounts(&[("g", 187.5), ("ks", 1.5)]),
+            true,
+        );
         assert!(flour.is_used_up());
         let asked = amounts(&[("g", 200.0)]);
-        assert_eq!(flour.take(&asked, true), Taken::Amounts(amounts(&[])));
+        assert_eq!(take(&mut flour, &asked), Taken::Amounts(amounts(&[])));
         // But half an onion does where half of one is needed.
         let half = amounts(&[("ks", 0.5)]);
-        assert_eq!(flour.take(&half, true), Taken::Amounts(half.clone()));
+        assert_eq!(take(&mut flour, &half), Taken::Amounts(half.clone()));
     }
 
     #[test]
@@ -144,7 +180,7 @@ mod tests {
         assert!(!yeast.is_used_up());
         let there = amounts(&[("g", 4.0)]);
         let asked = amounts(&[("g", 8.0)]);
-        assert_eq!(yeast.take(&asked, true), Taken::Amounts(there));
+        assert_eq!(take(&mut yeast, &asked), Taken::Amounts(there));
     }
 
     #[test]
@@ -152,27 +188,74 @@ mod tests {
         let mut rice = Supply::for_dinners(1);
         rice.add(&bought(&[("g", 300.0)], 1));
         let much = amounts(&[("g", 900.0)]);
-        assert_eq!(rice.take(&much, true), Taken::Whatever);
+        assert_eq!(take(&mut rice, &much), Taken::Whatever);
         let left = amounts(&[("g", 300.0)]);
-        assert_eq!(rice.take(&much, true), Taken::Amounts(left));
+        assert_eq!(take(&mut rice, &much), Taken::Amounts(left));
     }
 
     #[test]
-    fn what_cannot_be_compared_is_counted_by_dinners() {
-        for other in [&[("hrnek", 2.0)][..], &[(SOME, 1.0)]] {
+    fn what_cannot_be_compared_is_the_share_of_one_dinner() {
+        let mut rice = bought(&[("g", 500.0)], 2);
+        let cups = amounts(&[("hrnek", 2.0), (SOME, 1.0)]);
+        assert_eq!(take(&mut rice, &cups), Taken::Amounts(cups));
+        // The other one still has only its own, however much more it needs now.
+        let asked = amounts(&[("g", 600.0)]);
+        let half = amounts(&[("g", 250.0)]);
+        assert_eq!(take(&mut rice, &asked), Taken::Amounts(half));
+        let nothing = Taken::Amounts(amounts(&[]));
+        assert_eq!(
+            rice.take(
+                &amounts(&[("hrnek", 1.0)]),
+                &amounts(&[("hrnek", 1.0)]),
+                true
+            ),
+            nothing
+        );
+        assert!(rice.is_used_up());
+    }
+
+    #[test]
+    fn a_unit_next_to_one_that_is_known_is_lacking() {
+        let onions = |there: f64| bought(&[("g", there)], 1);
+        let asked = amounts(&[("g", 600.0), ("ks", 1.0), (SOME, 1.0)]);
+        let there = Taken::Amounts(amounts(&[("g", 100.0), (SOME, 1.0)]));
+        assert_eq!(take(&mut onions(100.0), &asked), there);
+        let there = Taken::Amounts(amounts(&[("g", 600.0), (SOME, 1.0)]));
+        assert_eq!(take(&mut onions(900.0), &asked), there);
+        // Also when the grams are in the basket.
+        let nothing = Taken::Amounts(amounts(&[]));
+        let piece = amounts(&[("ks", 1.0)]);
+        assert_eq!(onions(100.0).take(&piece, &asked, true), nothing);
+        // Of what ran out there is no spoon either.
+        assert_eq!(take(&mut onions(0.0), &asked), nothing);
+    }
+
+    #[test]
+    fn a_spoon_of_it_makes_nobody_forget_how_much_there_is() {
+        let spoon = amounts(&[(SOME, 1.0)]);
+        for first in [spoon.clone(), amounts(&[("g", 200.0), (SOME, 1.0)])] {
             let mut rice = bought(&[("g", 500.0)], 2);
-            assert_eq!(rice.take(&amounts(other), true), Taken::Whatever);
-            let asked = amounts(&[("g", 300.0)]);
-            assert_eq!(rice.take(&asked, true), Taken::Whatever, "{other:?}");
+            assert_eq!(take(&mut rice, &first), Taken::Amounts(first.clone()));
+            let left = 500.0 - first.get("g").unwrap_or(&0.0);
+            let asked = amounts(&[("g", 900.0)]);
+            let left = Taken::Amounts(amounts(&[("g", left)]));
+            assert_eq!(take(&mut rice, &asked), left, "{first:?}");
+            // Of what ran out there is no spoon.
             let nothing = Taken::Amounts(amounts(&[]));
-            assert_eq!(rice.take(&asked, true), nothing, "{other:?}");
+            assert_eq!(take(&mut rice, &spoon), nothing);
         }
+        // However many spoons are taken of it.
+        let mut butter = bought(&[("g", 250.0)], 1);
+        for _ in 0..5 {
+            assert_eq!(take(&mut butter, &spoon), Taken::Amounts(spoon.clone()));
+        }
+        let friday = amounts(&[("g", 250.0)]);
+        assert_eq!(take(&mut butter, &friday), Taken::Amounts(friday));
         // The cake and the spoon for the pan were bought for together.
         let mut butter = bought(&[("g", 200.0), (SOME, 1.0)], 2);
-        let spoon = amounts(&[(SOME, 1.0)]);
-        assert_eq!(butter.take(&spoon, true), Taken::Amounts(spoon));
+        assert_eq!(take(&mut butter, &spoon), Taken::Amounts(spoon));
         let cake = amounts(&[("g", 300.0)]);
         let there = Taken::Amounts(amounts(&[("g", 200.0)]));
-        assert_eq!(butter.take(&cake, true), there);
+        assert_eq!(take(&mut butter, &cake), there);
     }
 }

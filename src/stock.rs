@@ -13,7 +13,7 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::Serialize;
 
-use crate::amounts::{Amounts, add as add_amounts, less};
+use crate::amounts::{Amounts, add as add_amounts, covers, less};
 use crate::department::Department;
 use crate::error::AppError;
 use crate::food::{Food, best_name};
@@ -309,8 +309,8 @@ impl Stocked {
         Some(last.map_or(&bought_for.supply, |last| &last.left).clone())
     }
 
-    /// Gives a dinner what it asks for, or a part of it.
-    fn take(&mut self, date: Date, asked: &Amounts) -> Amounts {
+    /// Gives a dinner what it asks for of its whole need, or a part of it.
+    fn take(&mut self, date: Date, asked: &Amounts, whole: &Amounts) -> Amounts {
         let Some(bought_for) = &self.item.bought_for else {
             return asked.clone();
         };
@@ -320,7 +320,7 @@ impl Stocked {
             return asked.clone();
         }
         let mut left = last.map_or(&bought_for.supply, |last| &last.left).clone();
-        let (taken, is_whatever) = match left.take(asked, is_first) {
+        let (taken, is_whatever) = match left.take(asked, whole, is_first) {
             Taken::Whatever => (asked.clone(), true),
             Taken::Amounts(taken) => (taken, false),
         };
@@ -389,7 +389,11 @@ impl Basket {
         let mut asked = need.asked();
         asked.retain(|unit, amount| {
             if unit == SOME {
-                return self.left_dinners < self.waiting_dinners || !self.has_spoons(need);
+                let mut spoons = need.amounts.clone();
+                spoons.retain(|unit, _| !is_sold(unit));
+                return self.left_dinners < self.waiting_dinners
+                    || !self.has_spoons(need)
+                    || !(self.is_for_all || covers(&self.left, &spoons));
             }
             let more = more.get(unit).copied().unwrap_or_default();
             *amount = amount.min(more);
@@ -401,10 +405,18 @@ impl Basket {
     /// Gives the dinner this, or as much of it as there is. Returns what it gave
     /// and what is missing.
     fn take(&mut self, need: &Need, rest: &Amounts) -> (Option<Amounts>, Option<Amounts>) {
+        let mut by_amount = self.left.clone();
+        by_amount.retain(|unit, _| is_sold(unit));
+        let is_some_left = !Supply {
+            amounts: by_amount,
+            ..Supply::default()
+        }
+        .is_used_up();
         let mut missing = less(rest, &self.left);
         let taken = less(rest, &missing);
         self.left = less(&self.left, &taken);
-        if self.is_for_all && self.has_spoons(need) {
+        let has_any = is_some_left || taken.keys().any(|unit| is_sold(unit));
+        if has_any || (self.is_for_all && self.has_spoons(need)) {
             // Nobody buys more oil because of one more spoon of it.
             missing.retain(|unit, _| is_sold(unit));
         }
@@ -488,7 +500,11 @@ impl Stock {
             Some(basket) => basket.too_much(need),
             None => need.asked(),
         };
-        let given = self.take(&Food::from_key(&need.key), need.date, &asked);
+        let mut given = self.take(&Food::from_key(&need.key), need.date, &asked, &need.asked());
+        if need.is_vague() && given.keys().any(|unit| is_sold(unit)) {
+            // Who has some of it by an amount has a spoon of it, too.
+            given.insert(SOME.to_owned(), 1.0);
+        }
         let home = need.part(&given);
         let rest = Some(less(&need.amounts, &home));
         let rest = rest.filter(|_| !less(&need.asked(), &given).is_empty());
@@ -514,9 +530,9 @@ impl Stock {
         self.shares.insert((need.date, need.key.clone()), share);
     }
 
-    /// What the food at home gives to a dinner that asks for this. Of foods written
-    /// together all have to be there.
-    fn take(&mut self, food: &Food, date: Date, asked: &Amounts) -> Amounts {
+    /// What the food at home gives to a dinner that asks for this of its whole need.
+    /// Of foods written together all have to be there.
+    fn take(&mut self, food: &Food, date: Date, asked: &Amounts, whole: &Amounts) -> Amounts {
         let mut given = asked.clone();
         for part in food.parts() {
             let mut missing = asked.clone();
@@ -524,7 +540,7 @@ impl Stock {
                 if missing.is_empty() {
                     break;
                 }
-                let taken = self.foods[index].take(date, &missing);
+                let taken = self.foods[index].take(date, &missing, whole);
                 missing = less(&missing, &taken);
             }
             let there = less(asked, &missing);
@@ -657,7 +673,7 @@ impl Stock {
                     }
                     let taken = match stocked.left_on(date) {
                         None => Taken::Whatever,
-                        Some(mut left) => left.take(&missing, true),
+                        Some(mut left) => left.take(&missing, asked, true),
                     };
                     missing = match taken {
                         Taken::Whatever => Amounts::new(),

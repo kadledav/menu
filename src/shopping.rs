@@ -298,12 +298,22 @@ fn for_dinners(store: &Store, monday: Date, today: Date) -> Result<Vec<Item>, Ap
         let short = others.iter().filter(|wanted| wanted.share.lacks.is_some());
         if short.clone().next().is_some() {
             let tonight: Vec<&Wanted> = short
+                .clone()
                 .filter(|wanted| wanted.need.date == today)
                 .copied()
                 .collect();
+            let is_lacking = |unit: &String| {
+                let mut lacks = short.clone().flat_map(|wanted| &wanted.share.lacks);
+                lacks.any(|lacks| lacks.contains_key(unit))
+            };
             items.push(match (&tick, &have) {
                 (Some(tick), Some(have)) => Item {
-                    part: less(&all.need, have),
+                    // Without the spoons that come along with what is bought.
+                    part: {
+                        let mut part = less(&all.need, have);
+                        part.retain(|unit, _| is_sold(unit) || is_lacking(unit));
+                        part
+                    },
                     // Not divided any further.
                     tonight: part_for(&tonight, &Amounts::new()),
                     already: Some(Already {
@@ -497,6 +507,9 @@ pub struct Seen {
     pub need: Amounts,
     #[serde(default)]
     pub days: Vec<Date>,
+    /// Names of the meals of those days. An old page does not say them.
+    #[serde(default)]
+    pub meals: Option<Vec<String>>,
     pub already: Option<Already>,
     /// The day of the list on the phone. It was bought then or later.
     #[serde(default)]
@@ -549,11 +562,16 @@ pub fn tick(
 }
 
 /// Writes down that they have it for the dinners of a line. Of those that had a part
-/// of it already it is only the rest.
+/// of it already it is only the rest. A meal that came to one of the days since then
+/// is none of them.
 fn note_had(store: &Store, monday: Date, seen: &Seen, mark: &str) -> Result<(), AppError> {
     let mut wanted = wanted(store, &Stock::of(store)?, monday)?;
     let wanted = wanted.remove(&seen.key).unwrap_or_default().into_iter();
-    let shown = wanted.filter(|wanted| seen.days.contains(&wanted.need.date));
+    let is_shown = |need: &Need| {
+        let meals = seen.meals.as_ref();
+        seen.days.contains(&need.date) && meals.is_none_or(|meals| meals.contains(&need.meal))
+    };
+    let shown = wanted.filter(|wanted| is_shown(&wanted.need));
     let dinners = shown.map(|wanted| HadDinner {
         date: wanted.need.date,
         meal_id: wanted.need.meal_id,
@@ -647,13 +665,19 @@ fn count_in(store: &Store, monday: Date, today: Date, seen: &Seen) -> Result<boo
     if open.is_empty() || (have.is_empty() && !seen.need.is_empty()) {
         return Ok(false);
     }
+    // What of it is eaten already was bought by an amount, too: then a spoon that is
+    // left does not do for a dinner that needs more.
+    for unit in seen.need.keys().filter(|unit| is_sold(unit)) {
+        have.entry(unit.clone()).or_default();
+    }
+    // Only what was bought now is rounded up, not half an onion left of the last time.
+    have = buyable(&have);
     if let Some(before) = before.as_ref().filter(|_| is_kept) {
         add(&mut have, &before.amounts);
     }
 
     let items = for_dinners(store, monday, today)?;
     let is_it = |item: &Item| item.key == seen.key && !item.at_home && !item.had;
-    have = buyable(&have);
     let days = match items.into_iter().find(is_it) {
         Some(item) if item.bought => return Ok(true),
         Some(item) => {
@@ -1306,6 +1330,7 @@ mod tests {
             name: item.name.clone(),
             need: item.need.clone(),
             days: item.days.clone(),
+            meals: Some(item.meals.clone()),
             already: item.already.clone(),
             since: Some(today),
             stamp: store.last_change().expect("a number"),
