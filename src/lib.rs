@@ -11,6 +11,7 @@ mod error;
 mod food;
 pub mod http;
 mod ingredient;
+mod moving;
 mod offers;
 mod own;
 mod photo;

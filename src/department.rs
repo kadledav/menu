@@ -4,6 +4,7 @@
 //! Closed lists on purpose, as in `food`. What they do not know is among the
 //! others, and the household can put it elsewhere.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
@@ -438,6 +439,7 @@ const THINGS: &[(Department, &[&str])] = &[
             "granola",
             "granko",
             "hami",
+            "haribo",
             "instantní",
             "kafe",
             "kapsička",
@@ -573,6 +575,8 @@ const THINGS: &[(Department, &[&str])] = &[
             "monte",
             "mléčná rýže",
             "mléčný dezert",
+            "mléčný řez",
+            "kinder mléčný řez",
             "parenica",
             "pribináček",
             "taveňák",
@@ -680,6 +684,7 @@ const THINGS: &[(Department, &[&str])] = &[
             "žemle",
             "bábovka",
             "bagetka",
+            "ciabatta",
             "dalamánek",
             "dort",
             "dortík",
@@ -689,6 +694,8 @@ const THINGS: &[(Department, &[&str])] = &[
             "koblížek",
             "koláček",
             "lavaš",
+            "lívanec",
+            "lívance",
             "mazanec",
             "pagáč",
             "pletýnka",
@@ -705,6 +712,7 @@ const THINGS: &[(Department, &[&str])] = &[
         Meat,
         &[
             "biftek",
+            "ossobuco",
             "bůček",
             "candát",
             "filé",
@@ -1084,6 +1092,10 @@ fn rules(things: &[(Department, &[&str])]) -> Vec<Rule> {
     rules.collect()
 }
 
+/// An ice cream that only its accents tell from miso, and names are compared
+/// without them.
+const ICE_CREAM_LIKE_MISO: &str = "míša";
+
 impl Department {
     /// Its name in the database, the same as in the JSON.
     pub const fn code(self) -> &'static str {
@@ -1107,10 +1119,25 @@ impl Department {
         titled.map(|titled| titled.code)
     }
 
+    /// Where the household put the thing with this key, by `Store::placements`,
+    /// or else where it most likely is.
+    pub fn placed(placements: &HashMap<String, String>, key: &str, name: &str) -> Self {
+        let placed = placements.get(key).and_then(|code| Self::from_code(code));
+        placed.unwrap_or_else(|| Self::of(name))
+    }
+
+    /// Does food from there last for weeks in a cupboard?
+    pub const fn keeps(self) -> bool {
+        matches!(self, Pantry | Spices | Drinks)
+    }
+
     /// Where a food, or anything else that is bought, most likely is. A lemon
     /// for tea is where lemons are, but a paste for teeth and a tin for a cat
     /// are not among pastes and tins.
     pub fn of(name: &str) -> Self {
+        if name.to_lowercase().starts_with(ICE_CREAM_LIKE_MISO) {
+            return Frozen;
+        }
         if let Some((_, department)) = unpacked(name).and_then(|name| best(&RULES, name)) {
             return department;
         }
@@ -1178,7 +1205,15 @@ mod tests {
             ),
             (
                 Bakery,
-                &["rohlíky", "chleba", "toustový chléb", "houskový knedlík"],
+                &[
+                    "rohlíky",
+                    "chleba",
+                    "toustový chléb",
+                    "houskový knedlík",
+                    "ciabatta",
+                    "ciabatty",
+                    "lívance",
+                ],
             ),
             (
                 Meat,
@@ -1186,6 +1221,8 @@ mod tests {
                     "kuřecí prsa",
                     "mleté maso",
                     "hovězí na guláš",
+                    "ossobuco",
+                    "telecí ossobuco",
                     "treska filé",
                     "vepřová krkovice",
                     "uzený losos",
@@ -1210,6 +1247,8 @@ mod tests {
                     "máslo",
                     "čerstvý sýr",
                     "zakysaná smetana",
+                    "Kinder mléčný řez",
+                    "mléčné řezy",
                     "bílý jogurt",
                 ],
             ),
@@ -1230,6 +1269,10 @@ mod tests {
                     "olivový olej",
                     "rýžový papír",
                     "kari pasta",
+                    "miso",
+                    "miso pasta",
+                    "Haribo",
+                    "Kinder bueno",
                 ],
             ),
             (
@@ -1251,6 +1294,7 @@ mod tests {
                     "mražená zelenina",
                     "hranolky",
                     "mražené maliny",
+                    "Míša",
                 ],
             ),
             (

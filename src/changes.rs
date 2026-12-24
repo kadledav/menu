@@ -19,6 +19,7 @@ use crate::department::Department;
 use crate::error::AppError;
 use crate::own;
 use crate::shopping;
+use crate::stock;
 use crate::store::{PANTRY_NAME_CHARS, Store};
 use crate::text::whole_words;
 
@@ -49,7 +50,8 @@ enum Change {
     Remove {
         ids: Vec<String>,
     },
-    /// A line was bought: what the dinners need of it and what was added.
+    /// A line was bought, or `seen` says that they had it: what the dinners need
+    /// of it and what was added.
     Tick {
         week: Date,
         #[serde(flatten)]
@@ -57,10 +59,19 @@ enum Change {
         #[serde(default)]
         own: Vec<own::Seen>,
     },
+    /// They always have the food of this line. What was added to it by hand they
+    /// have too.
+    Always {
+        key: String,
+        name: String,
+        #[serde(default)]
+        own: Vec<own::Seen>,
+    },
     Untick {
         week: Date,
         key: String,
-        /// Of the ticks somebody saw and takes back.
+        /// Of the changes somebody saw and takes back: ticks, or that something
+        /// is always at home.
         marks: HashSet<String>,
     },
     /// From now on the food is in another department.
@@ -132,6 +143,12 @@ fn read(change: Value) -> Result<Sent, AppError> {
                 .for_each(keep_sound);
             is_short(&seen.key)
         }
+        Change::Always { key, own, .. } => {
+            own.iter_mut()
+                .filter_map(|wish| wish.amounts.as_mut())
+                .for_each(keep_sound);
+            !key.is_empty() && is_short(key)
+        }
         Change::Untick { key, .. } | Change::Place { key, .. } => is_short(key),
     };
     if !is_sound || !(1..=MAX_ID_BYTES).contains(&sent.id.len()) {
@@ -151,13 +168,21 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
         Change::Edit { ids, text } => own::edit(store, &ids, &text, today),
         Change::Remove { ids } => own::remove(store, &ids, today),
         Change::Tick { week, seen, own } => {
-            own::tick(store, &seen.key, &seen.name, &own, &id)?;
+            own::tick(store, &seen.key, &seen.name, &own, &id, seen.had)?;
             shopping::tick(store, monday_of(week), today, &seen, &id)
+        }
+        Change::Always { key, name, own } => {
+            own::tick(store, &key, &name, &own, &id, true)?;
+            stock::always(store, &id, &key, &name)
         }
         Change::Untick { week, key, marks } => {
             let is_own = own::untick(store, &marks)?;
             let is_needed = shopping::untick(store, monday_of(week), today, &key, &marks)?;
-            if is_own || is_needed {
+            let mut is_always = false;
+            for mark in &marks {
+                is_always |= stock::not_always(store, mark)?;
+            }
+            if is_own || is_needed || is_always {
                 return Ok(());
             }
             for mark in &marks {
@@ -257,6 +282,7 @@ mod tests {
                 },
                 meal_id,
                 revision: before.map_or(0, |day| day.revision),
+                portions: None,
             };
             self.store.set_day(&day).expect("planned");
         }
@@ -377,6 +403,200 @@ mod tests {
         // More of it is another line.
         home.add("h", "mléko");
         assert!(home.lines().0.contains(&"mléko".to_owned()));
+    }
+
+    /// The same when they have the line at home, this time only.
+    fn had(id: &str, shown: &Value) -> Value {
+        let mut change = tick(id, shown);
+        change["had"] = true.into();
+        change
+    }
+
+    fn always(id: &str, shown: &Value) -> Value {
+        json!({ "id": id, "kind": "always", "key": shown["key"], "name": shown["name"], "own": shown["own"] })
+    }
+
+    #[test]
+    fn what_they_have_this_time_is_not_bought_nor_put_away() {
+        let mut home = Home::new();
+        home.plan(1, Some("125 g máslo\n300 g rýže"));
+        home.add("a", "kefír");
+        home.add("b", "máslo 250 g");
+        let (butter, kefir) = (home.shown("máslo"), home.shown("kefír"));
+        assert_eq!(butter["quantity"], "400 g");
+        assert_eq!(butter["dinner_quantity"], "130 g");
+        home.send(had("c", &butter));
+        home.send(had("d", &kefir));
+        // Told of twice, as from a phone that did not get the answer.
+        home.send(had("d", &kefir));
+        let state = || {
+            let items = home.items().into_iter();
+            items
+                .map(|item| (item.name, item.bought, item.had, item.own.len()))
+                .collect::<Vec<_>>()
+        };
+        let line = |name: &str, had| (name.to_owned(), had, had, 0);
+        // What was only added by hand is of no interest any more.
+        assert_eq!(state(), [line("máslo", true), line("rýže", false)]);
+        assert!(home.at_home().is_empty());
+        let keys = ["masl".to_owned()].into();
+        assert!(matches!(
+            stock_bought(&home.store, home.monday, home.today, &keys),
+            Err(AppError::Conflict(_))
+        ));
+        // Taken back, all of it is there again.
+        home.send(untick("e", &butter, &["c"]));
+        home.send(untick("f", &kefir, &["d"]));
+        assert_eq!(
+            home.lines(),
+            lines(&["kefír", "máslo 400 g", "rýže 300 g"], &[])
+        );
+
+        // Another dinner of the week needs more than that.
+        home.send(had("g", &home.shown("rýže")));
+        home.plan(2, Some("200 g rýže"));
+        assert_eq!(home.shown("rýže")["quantity"], "200 g");
+        // One phone buys the rest: it is in the basket then, and put away.
+        home.send(tick("h", &home.shown("rýže")));
+        assert_eq!(home.shown("rýže")["marks"], json!(["h"]));
+        home.send(untick("i", &home.shown("rýže"), &["h"]));
+        assert_eq!(home.shown("rýže")["quantity"], "200 g");
+
+        // Nobody is reminded in the next week of what was never bought.
+        home.send(had("j", &home.shown("rýže")));
+        home.today = home.day(8);
+        let next = list(&home.store, home.day(7), home.today).expect("a list");
+        assert!(next.not_put_away.is_empty(), "{:?}", next.not_put_away);
+        // In the end all of it is forgotten.
+        home.today = home.day(91);
+        home.add("k", "mouka");
+        assert!(home.store.ticks().expect("ticks").is_empty());
+    }
+
+    #[test]
+    fn both_had_it_until_both_take_it_back() {
+        let home = Home::new();
+        home.plan(1, Some("300 g rýže"));
+        let shown = home.shown("rýže");
+        home.send(had("a", &shown));
+        // The other phone bought it meanwhile: it is in the basket.
+        home.send(tick("b", &shown));
+        assert_eq!(home.shown("rýže")["had"], false);
+        assert_eq!(home.shown("rýže")["marks"], json!(["b"]));
+        home.send(untick("c", &shown, &["b"]));
+        assert_eq!(home.shown("rýže")["had"], true);
+        home.send(untick("d", &shown, &["a"]));
+        assert_eq!(home.lines(), lines(&["rýže 300 g"], &[]));
+    }
+
+    #[test]
+    fn what_they_always_have_is_never_asked_for_until_it_is_taken_back() {
+        let mut home = Home::new();
+        home.plan(1, Some("20 g kmín\n300 g rýže"));
+        home.plan(9, Some("20 g kmín"));
+        home.add("a", "kmín");
+        let shown = home.shown("kmín");
+        home.send(always("b", &shown));
+        home.send(always("c", &shown));
+        assert_eq!(home.lines(), lines(&["rýže 300 g"], &[]));
+        assert_eq!(home.at_home(), ["kmín"]);
+        // Two phones said so. It holds until both take it back, in any order.
+        home.send(untick("d", &shown, &["b"]));
+        assert_eq!(home.at_home(), ["kmín"]);
+        home.send(untick("e", &shown, &["c"]));
+        assert!(home.at_home().is_empty());
+        assert_eq!(home.lines().0, ["kmín 20 g a víc", "rýže 300 g"]);
+
+        // Some of it was at home for a dinner: so it is again.
+        home.send(tick("f", &home.shown("kmín")));
+        home.put_away(&["kmin"]);
+        let before = home.store.pantry().expect("a pantry")[0].bought_for;
+        assert!(before.is_some());
+        home.monday = home.day(7);
+        let mut shown = home.shown("kmín");
+        home.send(always("g", &shown));
+        assert_eq!(home.lines(), lines(&[], &[]));
+        assert_eq!(home.store.pantry().expect("a pantry")[0].bought_for, None);
+        shown["week"] = json!(home.monday);
+        home.send(untick("h", &shown, &["g"]));
+        assert_eq!(home.store.pantry().expect("a pantry")[0].bought_for, before);
+
+        // Removed from Doma meanwhile, there is nothing to take back.
+        home.send(always("i", &shown));
+        let food = &home.store.pantry().expect("a pantry")[0];
+        home.store
+            .remove_from_pantry(food.id, food.revision)
+            .expect("removed");
+        home.send(untick("j", &shown, &["i"]));
+        assert!(home.at_home().is_empty());
+    }
+
+    #[test]
+    fn a_line_tells_what_of_it_is_for_tonight() {
+        let mut home = Home::new();
+        home.plan(0, Some("200 g rýže\n1/2 cibule\n1 mrkev"));
+        home.plan(1, Some("300 g rýže\n1/2 cibule\n1 kg brambory"));
+        home.add("a", "rýže 1 kg");
+        home.add("b", "kefír");
+        home.add("c", "brambory");
+        let tonight = |name: &str| home.shown(name)["tonight"].clone();
+        let of = |name: &str| {
+            let tonight = tonight(name);
+            let days = tonight["days"].as_array().expect("days").len();
+            (
+                tonight["quantity"].clone(),
+                tonight["rest"]["quantity"].clone(),
+                days,
+            )
+        };
+        assert_eq!(of("rýže"), (json!("1,2 kg"), json!("300 g"), 1));
+        // Nobody buys a half of an onion, so this one does for both.
+        assert_eq!(of("cibule"), (json!("1×"), Value::Null, 1));
+        assert_eq!(of("mrkev"), (json!("1×"), Value::Null, 1));
+        // What was added has no day and is wanted now.
+        assert_eq!(of("kefír"), (Value::Null, Value::Null, 0));
+        assert_eq!(of("brambory"), (Value::Null, json!("1 kg"), 0));
+
+        // Bought for tonight only: the rest stays for tomorrow.
+        let mut rice = home.shown("rýže");
+        for part in ["need", "days"] {
+            rice[part] = rice["tonight"][part].clone();
+        }
+        home.send(tick("d", &rice));
+        assert_eq!(home.shown("rýže")["quantity"], "300 g");
+        assert!(home.shown("rýže")["tonight"].is_null());
+        let mut potatoes = home.shown("brambory");
+        potatoes["need"] = json!({});
+        potatoes["days"] = json!([]);
+        home.send(tick("e", &potatoes));
+        assert_eq!(home.shown("brambory")["quantity"], "1 kg");
+        // Tomorrow tomorrow's dinner is tonight's.
+        home.today = home.day(1);
+        let rice = home.shown("rýže");
+        assert_eq!(rice["tonight"]["quantity"], "300 g");
+        assert!(rice["tonight"]["rest"].is_null());
+    }
+
+    #[test]
+    fn the_list_and_the_recipe_follow_the_number_of_guests() {
+        let home = Home::new();
+        home.plan(1, Some("400 g rýže"));
+        let cook_for = |portions| {
+            let day = home.store.plan().expect("a plan").remove(0);
+            let day = PlanDay { portions, ..day };
+            home.store.set_day(&day)
+        };
+        cook_for(Some(7)).expect("set");
+        assert_eq!(home.lines().0, ["rýže 700 g"]);
+        home.send(tick("a", &home.shown("rýže")));
+        // One more guest: only the rest is to be bought.
+        cook_for(Some(8)).expect("set");
+        assert_eq!(home.lines(), lines(&["rýže 100 g"], &["rýže 700 g"]));
+        cook_for(None).expect("set");
+        assert_eq!(home.lines(), lines(&[], &["rýže 400 g"]));
+        for wrong in [0, 51] {
+            assert!(matches!(cook_for(Some(wrong)), Err(AppError::Invalid(_))));
+        }
     }
 
     #[test]

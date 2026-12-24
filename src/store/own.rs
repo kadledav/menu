@@ -31,6 +31,8 @@ pub struct OwnPurchase {
     pub mark: String,
     /// How much of the thing the phone showed.
     pub amounts: Amounts,
+    /// It was not bought: somebody said that this time they have it.
+    pub had: bool,
 }
 
 impl Store {
@@ -39,12 +41,13 @@ impl Store {
         let mut purchases: HashMap<String, Vec<OwnPurchase>> = HashMap::new();
         let mut query = self
             .db
-            .prepare_cached("SELECT own_id, mark, amounts FROM own_purchase ORDER BY rowid")?;
+            .prepare_cached("SELECT own_id, mark, amounts, had FROM own_purchase ORDER BY rowid")?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             purchases.entry(row.get(0)?).or_default().push(OwnPurchase {
                 mark: row.get(1)?,
                 amounts: read_amounts(row, 2)?,
+                had: row.get(3)?,
             });
         }
         Ok(self
@@ -82,8 +85,9 @@ impl Store {
         self.db
             .execute("UPDATE own_item SET removed = NULL WHERE id = ?1", [id])?;
         self.db.execute(
-            "INSERT OR REPLACE INTO own_purchase (own_id, mark, amounts) VALUES (?1, ?2, ?3)",
-            params![id, purchase.mark, written(&purchase.amounts)?],
+            "INSERT OR REPLACE INTO own_purchase (own_id, mark, amounts, had)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![id, purchase.mark, written(&purchase.amounts)?, purchase.had],
         )?;
         Ok(())
     }
@@ -215,15 +219,28 @@ impl Store {
             .optional()?)
     }
 
-    /// Forgets the changes and the removed items from before `date`. No phone
-    /// is without a connection that long.
+    /// Forgets the changes and the removed items from before `date`, and so it
+    /// does with what somebody had at home then. No phone is without a connection
+    /// that long.
     pub fn forget_changes_before(&self, date: Date) -> Result<(), AppError> {
         for sql in [
             "DELETE FROM sent_change WHERE day < ?1",
             "DELETE FROM own_item WHERE removed < ?1",
             "DELETE FROM put_away WHERE day < ?1",
+            "DELETE FROM bought WHERE week < ?1 AND
+                 (SELECT min(had) FROM purchase p
+                  WHERE p.week = bought.week AND p.item_key = bought.item_key)",
         ] {
             self.db.execute(sql, [date.to_string()])?;
+        }
+        // Of these only the day of the change is known.
+        for sql in [
+            "DELETE FROM own_item WHERE
+                 (SELECT min(had AND NOT EXISTS (SELECT 1 FROM sent_change WHERE id = mark))
+                  FROM own_purchase WHERE own_id = own_item.id)",
+            "DELETE FROM always_home WHERE NOT EXISTS (SELECT 1 FROM sent_change WHERE id = mark)",
+        ] {
+            self.db.execute(sql, [])?;
         }
         Ok(())
     }

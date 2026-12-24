@@ -1,8 +1,10 @@
 import { ApiError, Unreachable } from '../api.js';
 import { calmOf } from '../calm.js';
-import { everyTap, h, icon, keptRows, notice } from '../dom.js';
+import { choices, folded, h, icon, keptRows, notice } from '../dom.js';
 import { addDays, dayMonth, plural, tied, todayHere } from '../format.js';
-import { asText, linesOf, newlyBought, sorted, tickOf } from '../lines.js';
+import {
+  alwaysOf, asText, daysOf, hadOf, isInBasket, leftForDinners, linesOf, newlyBought, onlyTonight, sorted, tickOf,
+} from '../lines.js';
 import { sliding } from '../refresh.js';
 import { shop } from '../shop.js';
 import { statusText } from '../status.js';
@@ -30,6 +32,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function shopping(_, asked) {
   let page = null;
   let lines = [];
+  /** The same as they are on the screen: all of them, or what is for tonight. */
+  let visible = [];
+  let isTonight = false;
   let shown = null;
   /** Lines ticked a moment ago, as they were. */
   let held = [];
@@ -56,7 +61,8 @@ export async function shopping(_, asked) {
     extra);
   const row = (line) => boxRow(line, h('button', {
     type: 'button', class: 'icon-button', 'aria-label': `Víc o\u00a0položce ${line.name}`,
-    onclick: (event) => !isMistake(`more ${line.id}`, event) && openLine(line, page.departments, change),
+    onclick: (event) => !isMistake(`more ${line.id}`, event)
+      && openLine(lines.find(({ id }) => id === line.id) ?? line, page.departments, { change, have }),
   }, icon('more')));
 
   const toggle = (line, event) => {
@@ -71,11 +77,18 @@ export async function shopping(_, asked) {
     const id = change(tickOf(line, page), line);
     if (id) undo.show(`V košíku: ${tied(line.name)}`, { line, marks: [id] });
   };
-  const untick = (line, marks) => {
-    undo.hide();
-    change({ kind: 'untick', week: page.monday, key: line.key, marks });
+  const have = (line, isAlways) => {
+    const id = change(isAlways ? alwaysOf(line) : hadOf(line, page), line);
+    if (!id) return;
+    const text = `${isAlways ? 'Máme vždycky' : 'Tentokrát máme'}: ${tied(line.name)}`;
+    undo.show(text, { line, marks: [id], before: { ...line, isAlways } });
   };
-  const undo = undoBar(({ line, marks }) => untick(line, marks));
+  /** `before` is the line as it was before they said that they have it. */
+  const untick = (line, marks, before) => {
+    undo.hide();
+    change({ kind: 'untick', week: page.monday, key: line.key, marks }, before);
+  };
+  const undo = undoBar(({ line, marks, before }) => untick(line, marks, before));
 
   /** Makes a change, shows it at once and lets the server know. */
   const change = (what, line) => {
@@ -118,26 +131,22 @@ export async function shopping(_, asked) {
     });
   };
 
-  const basketTitle = h('span', {});
-  const basketList = h('ul', { class: 'shopping', id: 'basket', hidden: true });
+  const basketList = h('ul', { class: 'shopping' });
   // Closed: after a big shop the button would be under fifty rows.
-  const basketSwitch = h('button', {
-    type: 'button', 'aria-expanded': 'false', 'aria-controls': 'basket', 'data-focus': 'basket',
-    onclick: everyTap(() => {
-      basketList.hidden = !basketList.hidden;
-      basketSwitch.setAttribute('aria-expanded', String(!basketList.hidden));
-    }),
-  }, basketTitle, icon('next'));
+  const basketTitle = folded('basket', basketList);
   const basketRows = keptRows(byId, (line) => boxRow(line));
   const putAway = h('button', { onclick: () => stock() });
   const putAwayNote = h('p', { class: 'meta' });
   const basket = h('section', { class: 'department basket' },
-    h('h2', {}, basketSwitch), putAway, putAwayNote, basketList);
+    basketTitle.element, putAway, putAwayNote, basketList);
 
   const homeTitle = h('summary', {});
   const homeList = h('ul', { class: 'ingredients' });
   const homeRows = keptRows(byId, (line) =>
-    h('li', {}, h('span', { class: 'quantity' }, line.quantity ?? ''), h('span', {}, tied(line.name))));
+    h('li', {}, h('span', { class: 'quantity' }, line.quantity ?? ''), h('span', { class: 'thing' }, tied(line.name)),
+      line.had && h('button', {
+        type: 'button', class: 'chip', 'aria-label': `${line.name}: přece koupit`, onclick: () => untick(line, line.marks),
+      }, 'Přece koupit')));
   const home = h('details', {}, homeTitle,
     h('p', { class: 'meta' }, 'Jen zkontroluj, jestli to bude stačit.'), homeList);
 
@@ -145,6 +154,31 @@ export async function shopping(_, asked) {
   const missingRows = keptRows((meal) => meal.id, (meal) =>
     h('li', {}, h('a', { href: `#/jidla/${meal.id}/upravit` }, tied(meal.name))));
   const missing = h('div', { class: 'missing' }, h('span', {}, 'U těchto jídel chybí suroviny: '), missingList);
+
+  // Only on a day when some of the list is for tonight and some is not.
+  const daysLeft = h('p', { class: 'meta' });
+  const daysChoice = choices({
+    name: 'days', legend: 'Co ukázat', value: shop.isOnlyTonight() ? 'tonight' : 'all',
+    options: [['all', 'Všechno'], ['tonight', 'Jen na dnešek']],
+    onpick: (value) => {
+      shop.showOnlyTonight(value === 'tonight');
+      refresh();
+    },
+  });
+  const daysSwitch = h('div', { class: 'days', hidden: true }, daysChoice, daysLeft);
+  /** Decides what is shown. The kept list may be from yesterday, or of another week. */
+  const drawDays = () => {
+    const today = todayHere();
+    const isNow = page.today === today && page.monday <= today && today < addDays(page.monday, 7);
+    const { tonight, later } = daysOf(lines);
+    const wasTonight = isTonight;
+    isTonight = isNow && later > 0 && shop.isOnlyTonight();
+    daysSwitch.hidden = !isTonight && !(isNow && tonight && later);
+    daysLeft.hidden = !isTonight;
+    daysLeft.textContent = `${plural(later, 'další věc je', 'další věci jsou', 'dalších věcí je')} na jindy.`;
+    for (const input of daysChoice.querySelectorAll('input')) input.checked = (input.value === 'tonight') === isTonight;
+    return isTonight !== wasTonight;
+  };
 
   const nothing = h('p', { class: 'nothing' });
   const share = h('button', { class: 'plain', onclick: () => send() }, 'Poslat seznam jako text');
@@ -174,10 +208,10 @@ export async function shopping(_, asked) {
   const content = h('section', { class: 'shop' },
     header,
     h('div', { class: 'bar' }, adding, status),
-    reminder, nothing, staples.element, departments, basket, missing, home, share, undo.element);
+    reminder, daysSwitch, nothing, staples.element, departments, basket, missing, home, share, undo.element);
 
   const stock = async () => {
-    const bought = lines.filter((line) => line.bought);
+    const bought = lines.filter(isInBasket);
     const isFood = bought.some((line) => line.for_dinners);
     undo.hide();
     try {
@@ -215,7 +249,7 @@ export async function shopping(_, asked) {
     const isFood = bought.some((line) => line.for_dinners);
     const isOwn = bought.some((line) => line.own.length);
     basket.hidden = !bought.length;
-    basketTitle.textContent = `V košíku (${bought.length})`;
+    basketTitle.say(`V košíku (${bought.length})`);
     basketRows(basketList, bought);
     putAway.textContent = isFood ? 'Koupené přesunout do Doma' : 'Uklidit z\u00a0košíku';
     putAway.className = left ? '' : 'primary';
@@ -228,7 +262,7 @@ export async function shopping(_, asked) {
   const drawNothing = ({ left, bought }) => {
     nothing.hidden = left > 0 || bought > 0;
     if (nothing.hidden) return;
-    nothing.replaceChildren(...(page.items.length
+    nothing.replaceChildren(...(isTonight ? ['Na dnešní večeři už nic nechybí.'] : page.items.length
       ? ['Všechno potřebné na večeře je doma.']
       : ['Seznam se skládá z\u00a0naplánovaných večeří a\u00a0z\u00a0toho, co sem připíšete. ',
         h('a', { href: `#/tyden/${page.monday}` }, 'Otevřít jídelníček')]));
@@ -242,10 +276,21 @@ export async function shopping(_, asked) {
     const now = `${page.monday} ${current}`;
     if (week !== now) header.replaceChildren(weekHeader('Nákup', 'nakup', page.monday, current));
     week = now;
+  };
+
+  let reminded = '';
+  /** One line about another week: what is to be bought sooner, or else what was not put away. */
+  const drawReminder = () => {
+    const sooner = shop.passedBy(page);
+    const left = sooner ? leftForDinners(linesOf(sooner, shop.entries(sooner))) : 0;
     const older = page.not_put_away.at(-1);
-    reminder.hidden = !older;
-    if (older && reminder.dataset.week !== older) {
-      reminder.dataset.week = older;
+    reminder.hidden = !left && !older;
+    const now = left ? `${sooner.monday} ${left}` : older ?? '';
+    if (now === reminded) return;
+    reminded = now;
+    if (left) {
+      reminder.replaceChildren(h('a', { href: `#/nakup/${sooner.monday}` }, `Na tento týden ještě zbývá koupit ${left}`));
+    } else if (older) {
       reminder.replaceChildren(`Nákup z\u00a0týdne od ${dayMonth(older)} ještě není uklizený. `,
         h('a', { href: `#/nakup/${older}` }, 'Uklidit'));
     }
@@ -267,16 +312,20 @@ export async function shopping(_, asked) {
   const refresh = () => {
     if (!page) return;
     // The lines of another week tell nothing.
-    if (drawn !== page.monday) [lines, held, drawn] = [[], [], page.monday];
-    const before = lines;
+    if (drawn !== page.monday) [visible, held, drawn] = [[], [], page.monday];
+    const before = visible;
     lines = linesOf(page, shop.entries(page));
-    const ticked = newlyBought(before, lines);
+    const isOther = drawDays();
+    visible = isTonight ? onlyTonight(lines) : lines;
+    if (isOther) held = [];
+    const ticked = isOther ? [] : newlyBought(before, visible);
     if (ticked.length) {
       held = [...held.filter((line) => !ticked.some((other) => other.id === line.id)), ...ticked];
     }
-    shown = sorted(page, lines, held);
+    shown = sorted(page, visible, held);
     const draw = () => {
       drawHeader();
+      drawReminder();
       drawNothing(shown);
       drawDepartments(shown.departments);
       drawBasket(shown);
@@ -295,7 +344,7 @@ export async function shopping(_, asked) {
     if (held.length) release.after(HELD_MS, letGo);
   };
   const drawStatus = () => {
-    const text = said || statusText(shown, shop.status());
+    const text = said || statusText(shown, shop.status(), isTonight);
     if (status.textContent !== text) status.textContent = text;
   };
   const letGo = () => {

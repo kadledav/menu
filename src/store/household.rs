@@ -3,7 +3,7 @@
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-use super::{Store, Who};
+use super::{PlanDay, Store, Who};
 use crate::error::AppError;
 
 const MOST_PEOPLE: u32 = 20;
@@ -33,6 +33,12 @@ impl Settings {
             Who::Family => f64::from(self.adults) + child * f64::from(self.children),
             Who::Nobody => 0.0,
         }
+    }
+
+    /// What the dinner of a day is cooked for.
+    pub fn portions_on(&self, day: &PlanDay) -> f64 {
+        day.portions
+            .map_or_else(|| self.portions(day.who), f64::from)
     }
 
     /// Portions a new recipe is most likely written for.

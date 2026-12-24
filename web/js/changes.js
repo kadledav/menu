@@ -78,7 +78,7 @@ export function queueIn(storage, newId) {
     const untold = entries.filter((entry) => !wasTried(entry));
     const find = (kind, id) => untold.find((entry) => entry.change.kind === kind && entry.id === id);
     if (change.kind === 'untick') {
-      const taken = change.marks.filter((mark) => find('tick', mark));
+      const taken = change.marks.filter((mark) => find('tick', mark) || find('always', mark));
       taken.forEach(forget);
       const marks = change.marks.filter((mark) => !taken.includes(mark));
       return marks.length ? { ...change, marks } : null;

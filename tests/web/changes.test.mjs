@@ -136,3 +136,10 @@ test('something unreadable does not hold up the rest', () => {
   one.drop();
   assert.deepEqual([...storage.kept.keys()], ['menu-walk']);
 });
+
+test('what they said they always have is taken back before it is told', () => {
+  const one = queue(storageOf());
+  const id = one.add({ kind: 'always', key: 'kmin', name: 'kmín', own: [] });
+  assert.equal(one.add({ kind: 'untick', key: 'kmin', marks: [id] }), null);
+  assert.deepEqual(one.all(), []);
+});

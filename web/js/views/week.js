@@ -2,11 +2,13 @@
 
 import { get, post, put } from '../api.js';
 import { choices, dotted, h, icon, notice, redraw, sheet } from '../dom.js';
-import { WHO, addDays, dayMonth, forWhom, minutes, shortDay, tied, weekday } from '../format.js';
+import { WHO, addDays, dayMonth, forWhom, minutes, portions, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
 import { shop } from '../shop.js';
 import { dropWalk, openWalk } from '../walk.js';
+import { openMove } from './move.js';
 import { mealSelect } from './offer.js';
+import { portionsField } from './portions.js';
 
 /** Heading with arrows to the neighbouring weeks. */
 export function weekHeader(title, address, monday, current) {
@@ -24,7 +26,7 @@ export function weekHeader(title, address, monday, current) {
 export const noMeals = () => h('p', {},
   'V seznamu zatím nejsou žádná jídla. ', h('a', { href: '#/jidla/seznam' }, 'Zapsat jídla'));
 
-export async function week({ today, monday: current, meal_count: count }, asked) {
+export async function week({ today, monday: current, meal_count: count, portions: usual }, asked) {
   const monday = asked ?? current;
   const list = h('ol', { class: 'week' });
   const save = (day, change) => put(`/day/${day.date}`, {
@@ -42,7 +44,8 @@ export async function week({ today, monday: current, meal_count: count }, asked)
       h('span', { class: 'day', 'aria-label': weekday(day.date) }, shortDay(day.date), h('small', {}, dayMonth(day.date))),
       day.meal ? thumb(day.meal) : h('span', { class: 'thumb none' }),
       h('div', { class: 'dish' }, name,
-        day.meal && h('small', {}, dotted(forWhom(day.who), minutes(day.meal.minutes)))),
+        (day.meal || day.portions) && h('small', {},
+          dotted(forWhom(day.who), day.portions && portions(day.portions), minutes(day.meal?.minutes)))),
       !past && h('button', { class: 'icon-button', 'data-focus': `edit-${day.date}`, 'aria-label': `Změnit ${weekday(day.date)}`, onclick: () => editDay(day) }, icon('edit')));
   };
 
@@ -53,8 +56,16 @@ export async function week({ today, monday: current, meal_count: count }, asked)
 
   const editDay = async (day) => {
     const { element: pick } = await mealSelect(day.meal?.id, h('option', { value: '' }, 'Zatím nic'));
+    let isMoving = false;
     await sheet(`${weekday(day.date)} ${dayMonth(day.date)}`, (close) => {
       let who = day.who;
+      const cooked = portionsField(usual[who] ?? usual.family, day.portions);
+      const pickWho = (value) => {
+        who = value;
+        cooked.element.hidden = who === 'nobody';
+        if (who !== 'nobody') cooked.reset(usual[who]);
+      };
+      cooked.element.hidden = who === 'nobody';
       // Meals already offered in this sheet, so that each tap brings a new one.
       let offered = [];
       const suggest = async () => {
@@ -81,17 +92,24 @@ export async function week({ today, monday: current, meal_count: count }, asked)
       const submit = async (event) => {
         event.preventDefault();
         const meal = pick.value && who !== 'nobody' ? Number(pick.value) : null;
-        await save(day, { who, meal_id: meal });
+        await save(day, { who, meal_id: meal, portions: who === 'nobody' ? null : cooked.chosen() });
+        close();
+      };
+      const move = () => {
+        isMoving = true;
         close();
       };
       return h('form', { onsubmit: submit },
-        choices({ name: 'who', legend: 'Kdo večeří?', options: WHO, value: who, onpick: (value) => { who = value; } }),
+        choices({ name: 'who', legend: 'Kdo večeří?', options: WHO, value: who, onpick: pickWho }),
+        cooked.element,
         h('label', { for: 'pick' }, 'Jídlo'),
         pick,
         h('div', { class: 'actions' },
           h('button', { class: 'primary' }, 'Uložit'),
-          h('button', { type: 'button', onclick: suggest }, 'Navrhnout jiné')));
+          h('button', { type: 'button', onclick: suggest }, 'Navrhnout jiné')),
+        day.meal && h('button', { type: 'button', class: 'plain', onclick: move }, 'Přesunout na jiný den'));
     });
+    if (isMoving) await openMove(day, today);
     await reload();
   };
 

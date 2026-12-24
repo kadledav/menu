@@ -100,6 +100,25 @@ impl Store {
         Ok(())
     }
 
+    /// From version 0.4. A dinner may be for another number of people, a tick may
+    /// say that the thing is at home, and phones may say what always is.
+    pub(super) fn migrate_from_5(&self) -> Result<(), AppError> {
+        self.db.execute_batch(
+            "ALTER TABLE plan ADD COLUMN portions INTEGER;
+             ALTER TABLE purchase ADD COLUMN had INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE own_purchase ADD COLUMN had INTEGER NOT NULL DEFAULT 0;
+             CREATE TABLE always_home (
+                 mark      TEXT PRIMARY KEY,
+                 food      INTEGER NOT NULL,
+                 was_there INTEGER NOT NULL,
+                 since     TEXT,
+                 dinners   INTEGER,
+                 until     TEXT
+             ) STRICT;",
+        )?;
+        Ok(())
+    }
+
     /// From version 0.2. There are tips, meals that are alike and refusals, and
     /// the portions follow from the people of the household.
     pub(super) fn migrate_from_2(&self) -> Result<(), AppError> {
@@ -218,6 +237,7 @@ mod tests {
     const OLD: &str = include_str!("../../tests/v0.1.0.sql");
     const OLD_2: &str = include_str!("../../tests/v0.2.0.sql");
     const OLD_3: &str = include_str!("../../tests/v0.3.0.sql");
+    const OLD_4: &str = include_str!("../../tests/v0.4.0.sql");
 
     fn old(dump: &str) -> Connection {
         let db = Connection::open_in_memory().expect("in-memory database");
@@ -421,6 +441,58 @@ mod tests {
     }
 
     #[test]
+    fn a_household_of_version_0_4_moves_with_everything() {
+        let store = Store::prepare(old(OLD_4)).expect("migrated");
+        assert_sound(&store);
+        assert_eq!(store.meals().expect("meals").len(), 4);
+        assert_eq!(store.plan().expect("a plan").len(), 4);
+        for day in store.plan().expect("a plan") {
+            assert_eq!(day.portions, None);
+        }
+        assert_eq!(store.refusals().expect("refusals").len(), 1);
+        assert_eq!(store.pantry().expect("a pantry").len(), 4);
+        assert_eq!(store.last_change().expect("a number"), 12);
+
+        let (monday, today) = (date("2026-12-28"), date("2026-12-24"));
+        let opened = store.opened_list(today).expect("a list");
+        assert_eq!(opened, Some(monday));
+        let lines = || {
+            let items = shopping::list(&store, monday, today).expect("a list").items;
+            let bought = items.into_iter().filter(|item| item.bought);
+            bought
+                .map(|item| (item.name, item.marks, item.had))
+                .collect::<Vec<_>>()
+        };
+        let line = |name: &str, marks: &[&str]| {
+            let marks = marks.iter().map(|mark| (*mark).to_owned()).collect();
+            (name.to_owned(), marks, false)
+        };
+        let paper = line("papírové utěrky", &["t4"]);
+        let pasta = line("těstoviny", &["t1"]);
+        assert_eq!(
+            lines(),
+            [paper.clone(), line("rýže", &["t2", "t3"]), pasta.clone()]
+        );
+        // Each phone takes back its own tick only, as before.
+        for (mark, left) in [("t3", 3), ("t2", 2)] {
+            let marks = [mark.to_owned()].into();
+            shopping::untick(&store, monday, today, "ryz", &marks).expect("unticked");
+            assert_eq!(lines().len(), left, "{mark}");
+        }
+        assert_eq!(lines(), [paper, pasta]);
+        let milk = shopping::list(&store, monday, today).expect("a list").items;
+        let milk = milk.into_iter().find(|item| item.name == "mléko");
+        assert_eq!(
+            milk.and_then(|item| item.quantity).as_deref(),
+            Some("2,5 l")
+        );
+        assert_eq!(
+            store.put_away("t5").expect("a name").as_deref(),
+            Some("sýr")
+        );
+    }
+
+    #[test]
     fn a_family_keeps_its_portions() {
         for two in 1..=20 {
             for family in two..=20 {
@@ -486,7 +558,7 @@ mod tests {
         // One fails in the last step, the other comes from a newer version.
         for (change, is_newer) in [
             ("UPDATE bought SET since = 'nikdy'", false),
-            ("PRAGMA user_version = 6", true),
+            ("PRAGMA user_version = 7", true),
         ] {
             let db = Connection::open(&file).expect("a file");
             db.execute_batch(OLD).expect("the old database");

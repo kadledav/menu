@@ -137,6 +137,24 @@ export function icon(name) {
   return build(create('svg'), { viewBox: '0 0 24 24', class: 'icon', 'aria-hidden': 'true' }, [path]);
 }
 
+/**
+ * A title that opens and closes `content`, closed at first. `say` changes the title;
+ * `name` tells it apart from others on the screen.
+ */
+export function folded(name, content) {
+  const title = h('span', {});
+  const button = h('button', {
+    type: 'button', 'aria-expanded': 'false', 'aria-controls': name, 'data-focus': name,
+    onclick: everyTap(() => {
+      content.hidden = !content.hidden;
+      button.setAttribute('aria-expanded', String(!content.hidden));
+    }),
+  }, title, icon('next'));
+  content.id = name;
+  content.hidden = true;
+  return { element: h('h2', { class: 'fold' }, button), say: (text) => { title.textContent = text; } };
+}
+
 /** Radio buttons drawn as one row of choices; `onpick` gets the value. */
 export function choices({ name, legend, options, value, onpick }) {
   return h('fieldset', { class: 'choices' },

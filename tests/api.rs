@@ -1334,14 +1334,14 @@ async fn a_stale_page_does_not_remove_food_bought_again() {
         (&marked["use_up"], &marked["until"]),
         (&json!(true), &newer["until"])
     );
-    // "It is still there" takes the date away and leaves the mark.
+    // "It is still there" is for the next dinner that needs it, and leaves the mark.
     let kept = client
         .change_food(marked, json!({ "still_there": true }))
         .await
         .body;
     assert_eq!(
         (&kept[0]["use_up"], &kept[0]["until"]),
-        (&json!(true), &Value::Null)
+        (&json!(true), &json!(monday))
     );
     assert_eq!(client.eat(&kept[0]).await, StatusCode::NO_CONTENT);
     let late = client
@@ -1559,7 +1559,8 @@ async fn staples_are_asked_about_once() {
     let staples = client.get(&list).await["staples"].clone();
     assert_eq!(staples, json!(["hladká mouka", "olej", "pepř", "sůl"]));
     let all = json!(["hladká mouka", "kmín", "olej", "pepř", "sůl"]);
-    assert_eq!(client.get("/api/staples").await, all);
+    let known = client.get("/api/staples").await;
+    assert_eq!(known, json!({ "always": [], "missing": all }));
 
     // Pepper was bought already; what is at home for good is not bought again.
     let pepper = client.item(&list, "pepř").await;
@@ -1579,7 +1580,28 @@ async fn staples_are_asked_about_once() {
     let pantry = client.pantry().await;
     assert!(pantry.iter().all(|food| food["until"] == Value::Null));
     let rest = json!(["hladká mouka", "kmín"]);
-    assert_eq!(client.get("/api/staples").await, rest);
+    let known = client.get("/api/staples").await;
+    assert_eq!(known["missing"], rest);
+    // One of them is not there always after all, and another one is.
+    assert_eq!(known["always"][1]["name"], "pepř");
+    let pepper =
+        json!({ "id": known["always"][1]["id"], "revision": known["always"][1]["revision"] });
+    let change = json!({ "names": ["kmín"], "removed": [pepper] });
+    let answer = client.call("POST", "/api/staples", change.clone()).await;
+    assert_eq!(answer.status, 204);
+    let known = client.get("/api/staples").await;
+    let names: Vec<&Value> = known["always"]
+        .as_array()
+        .expect("foods")
+        .iter()
+        .map(|food| &food["name"])
+        .collect();
+    assert_eq!(names, ["kmín", "olej", "sůl"]);
+    assert_eq!(known["missing"], json!(["hladká mouka", "pepř"]));
+    // Two phones at once say the same.
+    let answer = client.call("POST", "/api/staples", change).await;
+    assert_eq!(answer.status, 204);
+    assert_eq!(client.get("/api/staples").await, known);
 
     // Whoever has none of it is not asked again either.
     let other = Client::with_big_eaters().await;

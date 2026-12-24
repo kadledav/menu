@@ -25,6 +25,9 @@ export function addDays(iso, days) {
   return date.toISOString().slice(0, 10);
 }
 
+/** Monday of the week with the day. */
+export const mondayOf = (iso) => addDays(iso, -((parse(iso).getUTCDay() + 6) % 7));
+
 /** Today by the clock of this phone, for when the server cannot say. */
 export const todayHere = () => {
   const now = new Date();
@@ -49,10 +52,13 @@ export function fewNames(names, most = 2) {
   return `${names.slice(0, most).join(', ')} a\u00a0${plural(rest, 'další', 'další', 'dalších').replace(' ', '\u00a0')}`;
 }
 
-/** For how many dinners a food was bought and when is the last: "na středu 30. 12." */
+/** "na středu 30. 12." */
+export const onDay = (iso) => `na ${weekday(iso).replace(/a$/, 'u').replace(/e$/, 'i')} ${dayMonth(iso)}`;
+
+/** For how many dinners a food was bought and when is the last. */
 export const boughtFor = (dinners, last) => (dinners > 1
   ? `na ${plural(dinners, 'večeři', 'večeře', 'večeří')} do ${dayMonth(last)}`
-  : `na ${weekday(last).replace(/a$/, 'u').replace(/e$/, 'i')} ${dayMonth(last)}`);
+  : onDay(last));
 
 export function lastEaten(days) {
   if (days === 1) return 'naposledy včera';

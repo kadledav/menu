@@ -25,6 +25,7 @@ use crate::auth::{Auth, SESSION_SECONDS};
 use crate::config::Config;
 use crate::dates::monday_of;
 use crate::error::AppError;
+use crate::moving::{Move, move_dinner};
 use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest};
 use crate::recipe::{Recipe, recipe};
 use crate::shopping::forget_stocked;
@@ -43,7 +44,7 @@ const VERSION_HEADER: HeaderName = HeaderName::from_static("menu-version");
 /// Sent by the pages. To be raised here and in `web/js/api.js` with every change
 /// after which an older page would no longer work.
 const API_HEADER: HeaderName = HeaderName::from_static("menu-api");
-pub const API_VERSION: &str = "4";
+pub const API_VERSION: &str = "5";
 
 struct App {
     /// Queries take well under a millisecond, so handlers run them directly
@@ -138,6 +139,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/planning/save", post(planning::save))
         .route("/week/{monday}", get(week).post(fill_week))
         .route("/day/{date}", put(set_day))
+        .route("/move", post(change_place))
         .route("/pantry", get(pantry).post(add_to_pantry))
         .route("/pantry/{id}", put(change_food).delete(remove_from_pantry))
         .route("/staples", get(staples).post(set_staples))
@@ -334,13 +336,18 @@ async fn show_meal(
     let today = app.today();
     let store = app.store()?;
     let settings = store.settings()?;
-    let portions = dinner.who.map(|who| settings.portions(who));
+    let date = dinner.date.unwrap_or(today);
+    let plan = store.plan()?;
+    let portions = dinner.who.map(|who| {
+        let planned = planner::find(&plan, date).filter(|day| day.meal_id == Some(id));
+        planner::portions_kept(planned, who).map_or_else(|| settings.portions(who), f64::from)
+    });
     Ok(Json(recipe(
         store.meal(id)?,
         portions,
         store.names_alike(id)?,
         &Stock::of(&store)?,
-        dinner.date.map_or(today, |date| date.max(today)),
+        date.max(today),
     )))
 }
 
@@ -557,6 +564,14 @@ async fn set_day(
     Ok(Json(day))
 }
 
+/// Moves a dinner. Both days are loaded again by whoever asked.
+async fn change_place(State(app): Shared, Json(wish): Json<Move>) -> Result<StatusCode, AppError> {
+    let today = app.today();
+    app.store()?
+        .atomically(|store| move_dinner(store, &wish, today))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ── food at home ───────────────────────────────────────────────────────────
 
 async fn pantry(State(app): Shared) -> Answer<Vec<StockedFood>> {
@@ -599,10 +614,12 @@ async fn change_food(
 ) -> Answer<Vec<StockedFood>> {
     let today = app.today();
     let items = app.store()?.atomically(|store| {
-        store.change_pantry(id, change.revision, change.use_up, change.still_there)?;
-        if change.still_there {
-            forget_stocked(store)?;
-        }
+        let FoodChange {
+            revision,
+            use_up,
+            still_there,
+        } = change;
+        stock::change(store, id, revision, use_up, still_there, today)?;
         stock::foods(store, today)
     })?;
     Ok(Json(items))
@@ -624,14 +641,30 @@ async fn remove_from_pantry(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn staples(State(app): Shared) -> Answer<Vec<String>> {
-    Ok(Json(stock::missing_staples(&*app.store()?)?))
+/// What is always at home, and staples that could be.
+async fn staples(State(app): Shared) -> Answer<Value> {
+    let today = app.today();
+    let store = app.store()?;
+    Ok(Json(json!({
+        "always": stock::always_there(&store, today)?,
+        "missing": stock::missing_staples(&store)?,
+    })))
 }
 
 #[derive(Deserialize)]
 struct Staples {
     /// None when there is nothing they always have.
     names: Vec<String>,
+    /// What they do not have always any more.
+    #[serde(default)]
+    removed: Vec<Removed>,
+}
+
+#[derive(Deserialize)]
+struct Removed {
+    id: i64,
+    /// The revision the page showed.
+    revision: i64,
 }
 
 /// Writes down what is always at home, and that it was asked about.
@@ -641,6 +674,9 @@ async fn set_staples(
 ) -> Result<StatusCode, AppError> {
     let today = app.today();
     app.store()?.atomically(|store| {
+        for food in &staples.removed {
+            store.remove_from_pantry(food.id, food.revision)?;
+        }
         stock::add(store, staples.names.iter().map(String::as_str), today)?;
         forget_stocked(store)?;
         store.set_staples_known()

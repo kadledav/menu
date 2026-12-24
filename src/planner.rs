@@ -22,6 +22,8 @@ pub struct DayView {
     pub meal: Option<MealBrief>,
     /// To be sent back with a change of the day.
     pub revision: i64,
+    /// For how many it is cooked, when that is another number than usual.
+    pub portions: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +68,9 @@ pub struct DayChange {
     pub meal_id: Option<i64>,
     /// The revision of the day the change was made from.
     pub revision: i64,
+    /// None for as many as `who` makes.
+    #[serde(default)]
+    pub portions: Option<u32>,
 }
 
 /// The seven days from `monday`.
@@ -95,6 +100,7 @@ pub fn view(store: &Store, plan: &[PlanDay], date: Date) -> Result<DayView, AppE
             None => None,
         },
         revision: revision(day),
+        portions: day.and_then(|day| day.portions),
     })
 }
 
@@ -104,6 +110,12 @@ pub fn find(plan: &[PlanDay], date: Date) -> Option<&PlanDay> {
 
 pub fn revision(day: Option<&PlanDay>) -> i64 {
     day.map_or(0, |day| day.revision)
+}
+
+/// The number of portions that somebody set for the evening. It holds for any
+/// meal, as long as the same people eat.
+pub fn portions_kept(day: Option<&PlanDay>, who: Who) -> Option<u32> {
+    day.filter(|day| day.who == who)?.portions
 }
 
 /// Sets one day as a person chose it. To be run atomically.
@@ -130,6 +142,7 @@ pub fn change_day(
             who: change.who,
             meal_id,
             revision: change.revision,
+            portions: change.portions.filter(|_| change.who != Who::Nobody),
         },
     )?;
     view(store, &store.plan()?, date)
@@ -264,6 +277,7 @@ pub fn fill(
             who: day.who,
             meal_id,
             revision: day.revision,
+            portions: portions_kept(find(&old, day.date), day.who),
         };
         store.set_day(&day)?;
         if let Some(id) = meal_id.filter(|id| offers.is_tip(*id)) {
@@ -368,6 +382,7 @@ mod tests {
                 who: Who::Two,
                 meal_id: Some(id),
                 revision,
+                portions: None,
             };
             change_day(&store, monday + offset.days(), &change, monday)
         };
@@ -397,6 +412,7 @@ mod tests {
                 who,
                 meal_id: None,
                 revision: 0,
+                portions: None,
             };
             store.set_day(&day).expect("set");
         };

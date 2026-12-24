@@ -1,5 +1,6 @@
 //! Everything the app remembers, in one SQLite file. The only module with SQL.
 
+mod always;
 mod household;
 mod migration;
 mod own;
@@ -21,11 +22,12 @@ use crate::error::AppError;
 use crate::food::Food;
 use crate::text::fold;
 
+pub use self::always::Known;
 pub use self::household::{HabitDay, Settings};
 pub use self::own::{OwnItem, OwnPurchase};
 pub use self::refusals::Refusal;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 /// How long to wait for another process that has the database locked. Short,
 /// because the only thread waits with it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
@@ -33,6 +35,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
 pub const PANTRY_NAME_CHARS: usize = 80;
 /// Longest group, base or protein of a meal, in characters.
 const TRAIT_CHARS: usize = 60;
+/// The most portions of a recipe, and of one evening.
+const MOST_PORTIONS: u32 = 50;
 
 #[derive(Debug)]
 pub struct Store {
@@ -115,6 +119,8 @@ pub struct PlanDay {
     pub meal_id: Option<i64>,
     /// Grows with every change of the day; 0 when nothing is stored for it.
     pub revision: i64,
+    /// For how many it is cooked that evening, when `who` does not say it.
+    pub portions: Option<u32>,
 }
 
 /// A ticked item of the shopping list.
@@ -143,6 +149,8 @@ pub struct Purchase {
     pub mark: String,
     /// The line as the phone showed it; not known for older ticks.
     pub seen: Option<Value>,
+    /// It was not bought: somebody said that this time they have it.
+    pub had: bool,
 }
 
 /// The dinners a food at home was bought for, as they were planned then.
@@ -191,9 +199,7 @@ impl MealData {
         if name.is_empty() || name.chars().count() > 120 {
             return Err(AppError::invalid("Název jídla musí mít 1 až 120 znaků."));
         }
-        if !(1..=50).contains(&self.servings) {
-            return Err(AppError::invalid("Počet porcí musí být 1 až 50."));
-        }
+        check_portions(self.servings)?;
         if self
             .minutes
             .is_some_and(|minutes| !(1..=1440).contains(&minutes))
@@ -259,7 +265,10 @@ impl Store {
                 if version == 1 {
                     self.rename_keys()?;
                 }
-                self.migrate_from_4()?;
+                if version <= 4 {
+                    self.migrate_from_4()?;
+                }
+                self.migrate_from_5()?;
                 Ok(self
                     .db
                     .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?)
@@ -554,7 +563,9 @@ impl Store {
     pub fn plan(&self) -> Result<Vec<PlanDay>, AppError> {
         Ok(self
             .db
-            .prepare_cached("SELECT date, who, meal_id, revision FROM plan ORDER BY date")?
+            .prepare_cached(
+                "SELECT date, who, meal_id, revision, portions FROM plan ORDER BY date",
+            )?
             .query_map([], |row| {
                 let who: String = row.get(1)?;
                 Ok(PlanDay {
@@ -562,6 +573,7 @@ impl Store {
                     who: Who::from_column(&who),
                     meal_id: row.get(2)?,
                     revision: row.get(3)?,
+                    portions: row.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -570,11 +582,12 @@ impl Store {
     /// Fails when the stored day is no longer at `day.revision`, the one the
     /// change was made from.
     pub fn set_day(&self, day: &PlanDay) -> Result<(), AppError> {
+        day.portions.map_or(Ok(()), check_portions)?;
         let sql = if day.revision == 0 {
-            "INSERT INTO plan (date, who, meal_id, revision)
-             VALUES (?1, ?2, ?3, ?4 + 1) ON CONFLICT DO NOTHING"
+            "INSERT INTO plan (date, who, meal_id, revision, portions)
+             VALUES (?1, ?2, ?3, ?4 + 1, ?5) ON CONFLICT DO NOTHING"
         } else {
-            "UPDATE plan SET who = ?2, meal_id = ?3, revision = revision + 1
+            "UPDATE plan SET who = ?2, meal_id = ?3, revision = revision + 1, portions = ?5
              WHERE date = ?1 AND revision = ?4"
         };
         let changed = self.db.execute(
@@ -583,7 +596,8 @@ impl Store {
                 day.date.to_string(),
                 day.who.as_str(),
                 day.meal_id,
-                day.revision
+                day.revision,
+                day.portions
             ],
         )?;
         if changed == 0 {
@@ -605,20 +619,13 @@ impl Store {
             )?
             .query_map([], |row| {
                 let key: String = row.get(3)?;
-                let bought_for = match read_optional_date(row, 7)? {
-                    Some(until) => Some(BoughtFor {
-                        since: read_date(row, 5)?,
-                        dinners: row.get(6)?,
-                        until,
-                    }),
-                    None => None,
-                };
+
                 Ok(PantryItem {
                     id: row.get(0)?,
                     revision: row.get(1)?,
                     name: row.get(2)?,
                     food: Food::from_key(&key),
-                    bought_for,
+                    bought_for: read_bought_for(row, 5)?,
                     use_up: row.get(4)?,
                 })
             })?
@@ -636,6 +643,11 @@ impl Store {
                 "Název suroviny musí mít 1 až {PANTRY_NAME_CHARS} znaků."
             )));
         };
+        self.keep_in_pantry(name, &food, same)
+    }
+
+    /// The same for a food whose name was read already.
+    fn keep_in_pantry(&self, name: &str, food: &Food, same: bool) -> Result<(), AppError> {
         self.db.execute(
             "INSERT INTO pantry (name, name_key) VALUES (?1, ?2)
              ON CONFLICT (name_key) DO UPDATE
@@ -698,24 +710,31 @@ impl Store {
         Ok(())
     }
 
-    /// Changes whether a food is to be used up, or clears its date because it
-    /// is still there. Fails when it is no longer at `revision`, the one the
-    /// change was made from.
+    /// Changes whether a food is to be used up and how much of it is left, when
+    /// given. Fails when it is no longer at `revision`, the one the change was
+    /// made from.
     pub fn change_pantry(
         &self,
         id: i64,
         revision: i64,
         use_up: Option<bool>,
-        still_there: bool,
+        left: Option<BoughtFor>,
     ) -> Result<(), AppError> {
         let changed = self.db.execute(
             "UPDATE pantry SET use_up = ifnull(?3, use_up),
-                               since = CASE WHEN ?4 THEN NULL ELSE since END,
-                               dinners = CASE WHEN ?4 THEN NULL ELSE dinners END,
-                               until = CASE WHEN ?4 THEN NULL ELSE until END,
+                               since = ifnull(?4, since),
+                               dinners = ifnull(?5, dinners),
+                               until = ifnull(?6, until),
                                revision = revision + 1
              WHERE id = ?1 AND revision = ?2",
-            params![id, revision, use_up, still_there],
+            params![
+                id,
+                revision,
+                use_up,
+                left.map(|left| left.since.to_string()),
+                left.map(|left| left.dinners),
+                left.map(|left| left.until.to_string())
+            ],
         )?;
         if changed == 0 {
             return Err(pantry_changed());
@@ -807,7 +826,7 @@ impl Store {
     pub fn purchases(&self) -> Result<Vec<Purchase>, AppError> {
         Ok(self
             .db
-            .prepare_cached("SELECT week, item_key, mark, seen FROM purchase ORDER BY rowid")?
+            .prepare_cached("SELECT week, item_key, mark, seen, had FROM purchase ORDER BY rowid")?
             .query_map([], |row| {
                 let seen: Option<String> = row.get(3)?;
                 let seen = seen.map(|seen| serde_json::from_str(&seen));
@@ -818,6 +837,7 @@ impl Store {
                     seen: seen
                         .transpose()
                         .map_err(|error| unreadable(3, Box::new(error)))?,
+                    had: row.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -826,12 +846,14 @@ impl Store {
     /// Adds it to those of a tick that is there.
     pub fn add_purchase(&self, purchase: &Purchase) -> Result<(), AppError> {
         self.db.execute(
-            "INSERT OR REPLACE INTO purchase (week, item_key, mark, seen) VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO purchase (week, item_key, mark, seen, had)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 purchase.week.to_string(),
                 purchase.key,
                 purchase.mark,
-                purchase.seen.as_ref().map(Value::to_string)
+                purchase.seen.as_ref().map(Value::to_string),
+                purchase.had
             ],
         )?;
         Ok(())
@@ -920,6 +942,15 @@ fn read_traits(row: &Row<'_>, column: usize) -> rusqlite::Result<Traits> {
     })
 }
 
+fn check_portions(portions: u32) -> Result<(), AppError> {
+    if !(1..=MOST_PORTIONS).contains(&portions) {
+        return Err(AppError::invalid(format!(
+            "Počet porcí musí být 1 až {MOST_PORTIONS}."
+        )));
+    }
+    Ok(())
+}
+
 /// With single spaces and none around.
 fn spaced(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -944,6 +975,21 @@ fn read_optional_date(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<D
         ValueRef::Null => Ok(None),
         _ => read_date(row, column).map(Some),
     }
+}
+
+/// From three columns, the first of them at `column`; none when the last one is
+/// empty.
+fn read_bought_for(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<BoughtFor>> {
+    let until = read_optional_date(row, column + 2)?;
+    until
+        .map(|until| {
+            Ok(BoughtFor {
+                since: read_date(row, column)?,
+                dinners: row.get(column + 1)?,
+                until,
+            })
+        })
+        .transpose()
 }
 
 fn read_amounts(row: &Row<'_>, column: usize) -> rusqlite::Result<Amounts> {

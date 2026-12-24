@@ -11,7 +11,12 @@ const wishIds = (line) => line.own.flatMap((wish) => wish.ids);
 export const isSame = (one, other) => (Boolean(one.key) && one.key === other.key)
   || wishIds(one).some((id) => wishIds(other).includes(id));
 
-const place = (item) => (item.at_home ? 'home' : item.bought ? 'basket' : 'buy');
+const isToBuy = (line) => !line.bought && !line.at_home;
+/** Somebody has it in the basket. What they `had` at home is ticked too, but not there. */
+export const isInBasket = (line) => line.bought && !line.had;
+
+const idToBuy = (line) => `${line.key || wishIds(line)[0]}|buy`;
+const place = (item) => (item.at_home ? 'home' : isToBuy(item) ? 'buy' : item.had ? 'had' : 'basket');
 
 /**
  * "mléko 1,5 l, chleba" as two things: a comma inside a number divides nothing,
@@ -25,6 +30,8 @@ export const divided = (text) => text.split(/(?:[;\n]|,(?!\d)|(?<!\d),)(?![^(\n]
 const MOST_CHARS = 80;
 export const isTooLong = (thing) => [...thing].length > MOST_CHARS;
 
+const wishesOf = (line) => line.own.map(({ ids, amounts, text }) => ({ ids, amounts, text }));
+
 /** What the change of a line looks like when somebody ticks it. */
 export const tickOf = (line, page) => ({
   kind: 'tick',
@@ -35,8 +42,14 @@ export const tickOf = (line, page) => ({
   need: line.need,
   days: line.days,
   already: line.already,
-  own: line.own.map(({ ids, amounts, text }) => ({ ids, amounts, text })),
+  own: wishesOf(line),
 });
+
+/** They have it at home, this time only. */
+export const hadOf = (line, page) => ({ ...tickOf(line, page), had: true });
+
+/** They always have it at home. */
+export const alwaysOf = (line) => ({ kind: 'always', key: line.key, name: line.name, own: wishesOf(line) });
 
 /** "Mléko 2 l" without the amount, to be compared. */
 const nameIn = (text) => fold(text.replace(/\s+\d.*$/, ''));
@@ -49,7 +62,24 @@ const written = (ids, text, page) => ({
   own: [{ ids, text, amounts: null }],
 });
 
-const isEmpty = (line) => !line.at_home && !line.bought && !line.own.length && !line.for_dinners;
+const isEmpty = (line) => isToBuy(line) && !line.own.length && !line.for_dinners;
+
+/** Splits off the part of a line that was bought for tonight; the rest stays. */
+const partOf = (line, shown, id) => {
+  const part = {
+    ...line, id: `change|${id}`, need: shown.need, days: shown.days, meals: shown.meals, quantity: shown.quantity,
+    for_dinners: shown.for_dinners, own: line.own, tonight: null,
+  };
+  Object.assign(line, {
+    quantity: line.tonight.rest.quantity, own: [], tonight: null,
+    already: shown.for_dinners ? { marks: [id], amounts: shown.need, dinners: shown.days.length } : line.already,
+  });
+  return part;
+};
+
+/** All of a line that is to be bought again, when something of it is for today. */
+const wholeTonight = ({ need, days, meals, quantity }, page) => (days.includes(page.today)
+  ? { need, days, meals, quantity, rest: null } : null);
 
 const MAKE = {
   add(lines, { id, change }, page) {
@@ -84,18 +114,44 @@ const MAKE = {
     const isHere = change.week === page.monday;
     const same = lines.filter((other) => !other.at_home && isSame(other, bought)
       && (isHere || (!other.for_dinners && bought.own.length)));
-    const line = same.find((other) => !other.bought);
-    if (line) Object.assign(line, { id: `change|${id}`, bought: true, marks: [id] });
-    // Both phones have it. It stays in the basket until both take it back.
-    else if (same.length) same[0].marks = [...same[0].marks, id];
-    // It left the list meanwhile. Somebody has it in the basket all the same.
-    else if (isHere && shown) {
-      lines.push({ ...shown, id: `change|${id}`, bought: true, marks: [id] });
+    const ticked = { id: `change|${id}`, bought: true, had: Boolean(change.had), marks: [id] };
+    const line = same.find(isToBuy);
+    const basket = same.find(isInBasket);
+    if (change.had) {
+      if (!line) return lines;
+      // Of what is in the basket too there is enough now. What was only added by
+      // hand is of no interest any more.
+      if (basket || !line.for_dinners) return lines.filter((other) => other !== line);
+      Object.assign(line, ticked, { own: [] });
+    } else if (line) {
+      if (shown?.isPart && line.tonight?.rest) lines.push(Object.assign(partOf(line, shown, id), ticked));
+      else Object.assign(line, ticked);
     }
+    // Both phones have it. It stays in the basket until both take it back.
+    else if (basket) basket.marks = [...basket.marks, id];
+    else if (same.length) Object.assign(same[0], ticked);
+    // It left the list meanwhile. Somebody has it in the basket all the same.
+    else if (isHere && shown) lines.push({ ...shown, ...ticked });
+    return lines;
   },
 
-  untick(lines, { id, change }, page) {
-    for (const line of lines.filter((other) => other.bought && other.marks.some((mark) => change.marks.includes(mark)))) {
+  always(lines, { id, change }) {
+    const isIt = (line) => isToBuy(line) && isSame(line, change);
+    const [line] = lines.filter(isIt);
+    if (!line) return lines;
+    Object.assign(line, { id: `change|${id}`, at_home: true, marks: [id], own: [], quantity: null });
+    return lines;
+  },
+
+  /** `shown` is what a line was before they said that they have it at home. */
+  untick(lines, { id, change, shown }, page) {
+    const isTaken = (line) => (line.bought || line.at_home) && line.marks.some((mark) => change.marks.includes(mark));
+    const isShared = (line) => isTaken(line) && line.marks.some((mark) => !change.marks.includes(mark));
+    if (shown && !lines.some(isShared)) {
+      const rest = lines.filter((line) => !isTaken(line) && !(shown.isAlways && line.at_home && isSame(line, shown)));
+      return rest.some((line) => isToBuy(line) && isSame(line, shown)) ? rest : [...rest, { ...shown, id: idToBuy(shown) }];
+    }
+    for (const line of lines.filter(isTaken)) {
       if (change.week !== page.monday && line.for_dinners) continue;
       if (change.key && line.key !== change.key) continue;
       const others = line.marks.filter((mark) => !change.marks.includes(mark));
@@ -103,9 +159,18 @@ const MAKE = {
         line.marks = others;
         continue;
       }
-      const isAlone = !lines.some((other) => other !== line && !other.bought && !other.at_home && isSame(other, line));
-      Object.assign(line, { id: isAlone ? `${line.key || wishIds(line)[0]}|buy` : `change|${id}`, bought: false, marks: [] });
+      const rest = lines.find((other) => other !== line && isToBuy(other) && isSame(other, line));
+      if (line.for_dinners && rest?.already) {
+        // It was only a part of what the dinners need, and it is one again.
+        const { amounts, dinners } = rest.already;
+        Object.assign(line, { need: amounts, days: line.days.slice(0, dinners) });
+      }
+      Object.assign(line, {
+        id: rest ? `change|${id}` : idToBuy(line),
+        at_home: false, bought: false, had: false, marks: [], tonight: line.tonight ?? wholeTonight(line, page),
+      });
     }
+    return lines;
   },
 
   place(lines, { change }) {
@@ -123,13 +188,40 @@ export function linesOf(page, entries) {
 }
 
 /**
+ * The same lines for a shopping for tonight only. A line to buy shows the part for
+ * today; ticking it leaves the rest for another day. What was added by hand has no
+ * day and somebody wants it, so it is always there.
+ */
+export function onlyTonight(lines) {
+  return lines.flatMap((line) => {
+    const { tonight } = line;
+    const isTonight = tonight?.days.length > 0;
+    if (!isToBuy(line) || ((isTonight || line.own.length) && !(line.for_dinners && tonight?.rest))) return [line];
+    if (!isTonight && !line.own.length) return [];
+    const { need, days, meals, quantity } = tonight;
+    return [{ ...line, need, days, meals, quantity, for_dinners: isTonight, already: null, isPart: true }];
+  });
+}
+
+/** How many lines the dinners still need. What was added by hand is on every list. */
+export const leftForDinners = (lines) => lines.filter((line) => isToBuy(line) && line.for_dinners).length;
+
+/** How many lines have something to buy for tonight's dinner, and for other days. */
+export function daysOf(lines) {
+  const buy = lines.filter(isToBuy);
+  const tonight = buy.filter((line) => line.tonight?.days.length);
+  const later = buy.filter((line) => line.for_dinners && (line.tonight?.rest || !line.tonight?.days.length));
+  return { tonight: tonight.length, later: later.length };
+}
+
+/**
  * Sorts lines the way the page shows them. `held` are lines that were ticked a
  * moment ago, as they were before: they stay where they are until nobody's finger
  * is near.
  */
 export function sorted(page, lines, held = []) {
-  const buy = lines.filter((line) => !line.bought && !line.at_home);
-  let basket = lines.filter((line) => line.bought);
+  const buy = lines.filter(isToBuy);
+  let basket = lines.filter(isInBasket);
   const left = buy.length;
   const bought = basket.length;
   const rows = [...buy];
@@ -149,21 +241,21 @@ export function sorted(page, lines, held = []) {
       }))
       .filter((department) => department.lines.length),
     basket: basket.sort(byName),
-    home: lines.filter((line) => line.at_home).sort(byName),
+    home: lines.filter((line) => line.at_home || line.had).sort(byName),
     left,
     bought,
   };
 }
 
 /** Lines that somebody else, or this phone, has just ticked. */
-export const newlyBought = (before, now) => before.filter((line) => !line.bought && !line.at_home
-  && now.some((other) => other.bought && isSame(other, line))
-  && !now.some((other) => !other.bought && !other.at_home && isSame(other, line)));
+export const newlyBought = (before, now) => before.filter((line) => isToBuy(line)
+  && now.some((other) => isInBasket(other) && isSame(other, line))
+  && !now.some((other) => isToBuy(other) && isSame(other, line)));
 
 /** Names added before that fit what is being typed, without those on the list. */
 export function offers(page, lines, typed, most = 4) {
   const word = fold(divided(`${typed}\u2026`).at(-1)?.replace('\u2026', '') ?? '');
-  const listed = new Set(lines.filter((line) => !line.bought && !line.at_home).map((line) => fold(line.name)));
+  const listed = new Set(lines.filter(isToBuy).map((line) => fold(line.name)));
   return page.offered
     .map(({ name }) => name)
     .filter((name) => !listed.has(fold(name)) && fold(name) !== word)

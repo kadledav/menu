@@ -13,7 +13,8 @@ use crate::error::AppError;
 use crate::offers::{MealBrief, NewDishes, Offers, Suggestion, brief};
 use crate::picker::Wish;
 use crate::planner::{
-    DayView, check_week, find, is_workday, refuse_past, revision, settle_day, view, week,
+    DayView, check_week, find, is_workday, portions_kept, refuse_past, revision, settle_day, view,
+    week,
 };
 use crate::store::{HabitDay, PlanDay, Store, Who};
 
@@ -258,6 +259,7 @@ pub fn offer(
         who: day.who,
         meal_id: day.meal_id,
         revision: 0,
+        portions: None,
     }));
     let offers = Offers::new(store, plan, today, question.new_dishes)?;
 
@@ -370,6 +372,7 @@ pub fn save(store: &Store, agreed: &Agreed, today: Date) -> Result<Vec<Double>, 
                 who: day.who,
                 meal_id: day.meal_id.filter(|_| day.who != Who::Nobody),
                 revision: day.revision,
+                portions: portions_kept(find(&plan, day.date), day.who),
             },
         )?;
     }

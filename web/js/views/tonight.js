@@ -2,8 +2,9 @@
 
 import { get, post, put } from '../api.js';
 import { dotted, h, redraw } from '../dom.js';
-import { TIME_LIMITS, dayMonth, fewNames, forWhom, minutes, tied, weekday } from '../format.js';
+import { TIME_LIMITS, dayMonth, fewNames, forWhom, minutes, portions, tied, weekday } from '../format.js';
 import { photo } from '../photo.js';
+import { openMove } from './move.js';
 import { notForKids, offerPlate, refuse, takeBack, undoButton } from './offer.js';
 import { recipeBody } from './recipe.js';
 
@@ -16,7 +17,8 @@ const QUESTIONS = [
 const CHIPS = { time: { '': 'Na čase nezáleží' }, home: { use_up: 'Hlavně spotřebovat', yes: 'Z toho, co je doma', no: 'Klidně dokoupit' } };
 
 export async function tonight({ today, monday, meal_count: count }) {
-  let day = (await get(`/week/${monday}`)).find((item) => item.date === today);
+  const load = async () => (await get(`/week/${monday}`)).find((item) => item.date === today);
+  let day = await load();
   const body = h('div', { class: 'tonight' });
   const answers = {};
   let refused = [];
@@ -30,11 +32,19 @@ export async function tonight({ today, monday, meal_count: count }) {
       h('div', { class: recipe.photo ? 'plate served' : 'plate', tabindex: -1, 'data-autofocus': true },
         photo(recipe),
         h('h1', {}, tied(recipe.name)),
-        h('p', { class: 'meta' }, dotted(minutes(recipe.minutes), forWhom(who)))),
-      h('div', { class: 'actions' },
-        h('button', { onclick: restart }, 'Vybrat něco jiného'),
+        h('p', { class: 'meta' }, dotted(minutes(recipe.minutes), forWhom(who), day.portions && portions(day.portions)))),
+      h('div', { class: 'actions three' },
+        h('button', { onclick: restart }, 'Něco jiného'),
+        h('button', { onclick: move }, 'Přesunout'),
         h('a', { class: 'button', href: `#/jidla/${id}/upravit` }, 'Upravit')),
       recipeBody(recipe));
+  };
+
+  const move = async () => {
+    if (!await openMove(day, today)) return;
+    day = await load();
+    await showDay();
+    scrollTo(0, 0);
   };
 
   const showNobody = () => redraw(body,
@@ -42,7 +52,8 @@ export async function tonight({ today, monday, meal_count: count }) {
     h('button', { onclick: restart }, 'Přece jen něco vybrat'));
 
   const save = async (who, meal) => {
-    day = await put(`/day/${today}`, { who, meal_id: meal, revision: day.revision });
+    const kept = who === day.who ? day.portions : null;
+    day = await put(`/day/${today}`, { who, meal_id: meal, revision: day.revision, portions: kept });
   };
 
   const answer = async (key, value) => {
@@ -151,10 +162,13 @@ export async function tonight({ today, monday, meal_count: count }) {
     return step();
   };
 
-  if (day.meal) await showPlanned(day.meal.id, day.who);
-  else if (day.who === 'nobody') showNobody();
-  else if (count === 0) redraw(body, firstSteps());
-  else await step();
+  const showDay = async () => {
+    if (day.meal) await showPlanned(day.meal.id, day.who);
+    else if (day.who === 'nobody') showNobody();
+    else if (count === 0) redraw(body, firstSteps());
+    else await restart();
+  };
+  await showDay();
 
   return h('section', {}, h('p', { class: 'date' }, `${weekday(today)} ${dayMonth(today)}`), body);
 }

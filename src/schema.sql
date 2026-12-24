@@ -45,7 +45,10 @@ CREATE TABLE plan (
     date     TEXT PRIMARY KEY,
     who      TEXT NOT NULL,
     meal_id  INTEGER REFERENCES meal (id),
-    revision INTEGER NOT NULL
+    revision INTEGER NOT NULL,
+    -- For how many it is cooked that evening, when it is another number than
+    -- `who` makes.
+    portions INTEGER
 ) STRICT;
 
 -- Rows are deleted, and AUTOINCREMENT never gives their id to another food: a
@@ -66,6 +69,17 @@ CREATE TABLE pantry (
     -- Grows with every change, so that a stale page cannot remove food that
     -- was bought again meanwhile.
     revision INTEGER NOT NULL DEFAULT 1
+) STRICT;
+
+-- Changes sent by phones that said a food is always at home, and what was known
+-- of it before that, as in `pantry`: to be put back when somebody takes it back.
+CREATE TABLE always_home (
+    mark      TEXT PRIMARY KEY,
+    food      INTEGER NOT NULL,
+    was_there INTEGER NOT NULL,
+    since     TEXT,
+    dinners   INTEGER,
+    until     TEXT
 ) STRICT;
 
 -- What was ticked in the shopping list of a week.
@@ -94,6 +108,8 @@ CREATE TABLE purchase (
     mark     TEXT NOT NULL,
     -- The line as the phone showed it, JSON; not known for older ticks.
     seen     TEXT,
+    -- It was not bought: somebody said that this time they have it.
+    had      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (week, item_key, mark),
     FOREIGN KEY (week, item_key) REFERENCES bought (week, item_key) ON DELETE CASCADE
 ) STRICT;
@@ -125,6 +141,7 @@ CREATE TABLE own_purchase (
     mark    TEXT NOT NULL,
     -- How much of it the phone showed.
     amounts TEXT NOT NULL,
+    had     INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (own_id, mark)
 ) STRICT;
 

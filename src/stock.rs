@@ -13,11 +13,12 @@ use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::Serialize;
 
+use crate::department::Department;
 use crate::error::AppError;
 use crate::food::{Food, best_name};
 use crate::ingredient::{needed_foods, parse_lines};
-use crate::store::{BoughtFor, PantryItem, PlanDay, Store, Tick};
-use crate::text::fold;
+use crate::store::{BoughtFor, Known, PANTRY_NAME_CHARS, PantryItem, PlanDay, Store, Tick};
+use crate::text::{fold, whole_words};
 
 /// How long food that is most likely gone stays in the list.
 const SHOWN_AFTER_DAYS: i64 = 14;
@@ -37,21 +38,32 @@ pub struct StockedFood {
     pub until: Option<Date>,
     /// How many dinners from today on it is for.
     pub dinners: usize,
+    /// It waits for a dinner that is not planned yet, but not for ever.
+    pub waits: bool,
     /// That dinner is over, or the food waited for one too long.
     pub likely_gone: bool,
     pub use_up: bool,
 }
 
+/// What is most likely gone is there only when it could have kept: nobody looks
+/// for the fish of the last week.
 pub fn foods(store: &Store, today: Date) -> Result<Vec<StockedFood>, AppError> {
     let oldest = today.saturating_sub(SHOWN_AFTER_DAYS.days());
+    let placements = store.placements()?;
+    let keeps =
+        |item: &PantryItem| Department::placed(&placements, &item.food.key(), &item.name).keeps();
     let mut stocked = Stock::of(store)?.foods;
-    stocked.retain(|stocked| stocked.last_day() >= oldest);
+    stocked.retain(|stocked| {
+        let last_day = stocked.last_day();
+        last_day >= today || (last_day >= oldest && keeps(&stocked.item))
+    });
     stocked.sort_by_cached_key(|stocked| fold(&stocked.item.name));
     Ok(stocked
         .into_iter()
         .map(|stocked| StockedFood {
             until: stocked.last_use(),
             dinners: stocked.uses.iter().filter(|used| **used >= today).count(),
+            waits: stocked.item.bought_for.is_some() && stocked.last_use().is_none(),
             likely_gone: stocked.last_day() < today,
             id: stocked.item.id,
             revision: stocked.item.revision,
@@ -79,6 +91,51 @@ pub fn add<'a>(
         store.add_to_pantry(name, same.is_some_and(|left| left > 0))?;
     }
     Ok(())
+}
+
+/// Changes a food as the page showed it. When it is `still_there` though it was
+/// most likely gone, it does for one more dinner and waits for that as any other
+/// food does: nobody comes back to say that it is gone now.
+pub fn change(
+    store: &Store,
+    id: i64,
+    revision: i64,
+    use_up: Option<bool>,
+    still_there: bool,
+    today: Date,
+) -> Result<(), AppError> {
+    let left = still_there.then_some(BoughtFor {
+        since: today,
+        dinners: 1,
+        until: today,
+    });
+    store.change_pantry(id, revision, use_up, left)
+}
+
+/// Somebody said on the shopping list, by the change `mark`, that they always
+/// have the food with this key. Can be taken back by `not_always`.
+pub fn always(store: &Store, mark: &str, key: &str, name: &str) -> Result<(), AppError> {
+    let food = Food::from_key(key);
+    let same = store.pantry()?.into_iter().find(|item| item.food == food);
+    let before = same.map_or(Known::Nothing, |item| {
+        item.bought_for.map_or(Known::Always, Known::For)
+    });
+    // Without the note that somebody wrote to it for the shop.
+    let plain = name.split(" (").next().unwrap_or(name);
+    let name = whole_words(plain, PANTRY_NAME_CHARS);
+    store.set_always_home(mark, &name, &food, before)
+}
+
+/// Tells whether the change said something of the kind.
+pub fn not_always(store: &Store, mark: &str) -> Result<bool, AppError> {
+    store.unset_always_home(mark)
+}
+
+/// Food that is there until somebody removes it, by name.
+pub fn always_there(store: &Store, today: Date) -> Result<Vec<StockedFood>, AppError> {
+    let mut foods = foods(store, today)?;
+    foods.retain(|food| food.until.is_none() && !food.waits && !food.likely_gone);
+    Ok(foods)
 }
 
 /// Names of the staples the family's own meals need and that are not at home
@@ -440,6 +497,7 @@ mod tests {
                 who: Who::Family,
                 meal_id,
                 revision: revision.map_or(0, |planned| planned.revision),
+                portions: None,
             };
             self.store.set_day(&day).expect("planned");
         }
@@ -490,18 +548,95 @@ mod tests {
         assert!(stock.covers(&food("rýže"), day(1000)));
 
         let rice = ("rýže".to_owned(), None, false, false);
-        for (offset, gone) in [(0, false), (1, true), (14, true)] {
-            assert_eq!(
-                kitchen.shown(offset),
-                [row(Some(0), gone, false), rice.clone()]
-            );
-        }
-        assert_eq!(kitchen.shown(15), [rice]);
+        // Nobody asks whether the broccoli of last week is still there.
+        assert_eq!(kitchen.shown(0), [row(Some(0), false, false), rice.clone()]);
+        assert_eq!(kitchen.shown(1), [rice]);
         // Forgotten for good some time later.
         for (offset, foods) in [(28, 2), (29, 1)] {
             forget_gone(&kitchen.store, day(offset)).expect("forgotten");
             assert_eq!(kitchen.store.pantry().expect("a pantry").len(), foods);
         }
+    }
+
+    /// (name, dinners it is for, waits, likely gone) as shown on a day.
+    fn asked(store: &Store, today: i64) -> Vec<(String, usize, bool, bool)> {
+        foods(store, day(today))
+            .expect("foods")
+            .into_iter()
+            .map(|food| (food.name, food.dinners, food.waits, food.likely_gone))
+            .collect()
+    }
+
+    #[test]
+    fn only_what_keeps_is_asked_about_when_it_is_likely_gone() {
+        let store = Store::in_memory().expect("in-memory database");
+        for name in ["ryby", "těstoviny", "krabička z komory"] {
+            buy(&store, name, &food(name), 1, day(0), day(-2)).expect("bought");
+        }
+        // Where the household put it counts, too.
+        let key = food("krabička z komory").key();
+        store.place(&key, "pantry").expect("placed");
+        let names = |today| -> Vec<String> {
+            let gone = asked(&store, today).into_iter().filter(|food| food.3);
+            gone.map(|food| food.0).collect()
+        };
+        assert_eq!(names(14), [] as [&str; 0]);
+        assert_eq!(names(15), ["krabička z komory", "těstoviny"]);
+        assert_eq!(names(28), ["krabička z komory", "těstoviny"]);
+        assert_eq!(names(29), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn what_is_still_there_does_for_one_more_dinner_and_not_for_ever() {
+        let store = Store::in_memory().expect("in-memory database");
+        let pasta = |servings| MealData {
+            name: format!("Těstoviny {servings}"),
+            servings,
+            minutes: None,
+            kids_eat: true,
+            ingredients: "200 g těstoviny".to_owned(),
+            steps: String::new(),
+        };
+        let meal = store.add_meal(&pasta(4)).expect("added");
+        let plan = |offset| {
+            let day = PlanDay {
+                date: day(offset),
+                who: Who::Two,
+                meal_id: Some(meal),
+                revision: 0,
+                portions: None,
+            };
+            store.set_day(&day).expect("planned");
+        };
+        buy(&store, "těstoviny", &food("těstoviny"), 1, day(0), day(-2)).expect("bought");
+        plan(0);
+        let gone = foods(&store, day(3)).expect("foods").remove(0);
+        assert!(gone.likely_gone);
+        let confirm = |revision, today| change(&store, gone.id, revision, None, true, day(today));
+        confirm(gone.revision, 3).expect("changed");
+        // Nothing is planned: it waits, though not for ever.
+        assert_eq!(asked(&store, 3), [("těstoviny".to_owned(), 0, true, false)]);
+        let covers = |offset| {
+            let stock = Stock::of(&store).expect("a stock");
+            stock.covers(&food("těstoviny"), day(offset))
+        };
+        assert!(covers(3 + WAITS_DAYS));
+        assert!(!covers(4 + WAITS_DAYS));
+        // The next dinner uses it, the one after that does not.
+        plan(5);
+        plan(7);
+        assert_eq!(
+            asked(&store, 3),
+            [("těstoviny".to_owned(), 1, false, false)]
+        );
+        assert!(covers(5));
+        assert!(!covers(6));
+        assert!(asked(&store, 6)[0].3);
+        // Two phones asked at once: only one was shown what is true.
+        assert!(matches!(
+            confirm(gone.revision, 6),
+            Err(AppError::Conflict(_))
+        ));
     }
 
     #[test]
@@ -517,17 +652,10 @@ mod tests {
         kitchen.plan(6);
         assert_eq!(kitchen.shown(3), [row(Some(6), false, false)]);
         assert!(!kitchen.stock().covers(&food("brokolice"), day(7)));
-        assert_eq!(kitchen.shown(7), [row(Some(6), true, false)]);
         // Without another dinner it is given up in the end.
         kitchen.call_off(6);
-        for (offset, shown) in [
-            (14, Some(false)),
-            (15, Some(true)),
-            (28, Some(true)),
-            (29, None),
-        ] {
-            let gone = kitchen.shown(offset).first().map(|row| row.2);
-            assert_eq!(gone, shown, "{offset}");
+        for (offset, shown) in [(14, 1), (15, 0)] {
+            assert_eq!(kitchen.shown(offset).len(), shown, "{offset}");
         }
     }
 
@@ -589,7 +717,7 @@ mod tests {
         let id = kitchen.store.pantry().expect("a pantry")[0].id;
         kitchen
             .store
-            .change_pantry(id, 1, Some(true), false)
+            .change_pantry(id, 1, Some(true), None)
             .expect("marked");
         let stock = kitchen.stock();
         let meal = [food("sýr"), food("čerstvá brokolice")];

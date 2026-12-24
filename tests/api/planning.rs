@@ -606,3 +606,57 @@ async fn never_eaten_is_said_only_with_a_history() {
     let offer = client.ask(later(7)).await;
     assert_eq!(offer["suggestion"]["never_eaten"], false);
 }
+
+#[tokio::test]
+async fn a_dinner_is_moved_once_however_many_phones_do_it() {
+    let client = Client::with_big_eaters().await;
+    let monday = next_monday();
+    let soup = client.add_meal("Polévka", true, "1 pórek").await;
+    client.plan_day(monday, "family", soup).await;
+    let week = client.get(&format!("/api/week/{monday}")).await;
+    let shown =
+        |index: usize| json!({ "date": week[index]["date"], "revision": week[index]["revision"] });
+    let wish = |to: usize| json!({ "from": shown(0), "to": shown(to), "nobody_cooks": true });
+    let (first, second) = tokio::join!(
+        client.call("POST", "/api/move", wish(1)),
+        client.call("POST", "/api/move", wish(2)),
+    );
+    assert_eq!(
+        (first.status, second.status),
+        (StatusCode::NO_CONTENT, StatusCode::CONFLICT)
+    );
+    let week = client.get(&format!("/api/week/{monday}")).await;
+    assert_eq!(week[0]["who"], "nobody");
+    assert_eq!(week[1]["meal"]["id"], soup);
+    assert_eq!(week[2]["meal"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_evening_with_guests_has_its_own_number_of_portions() {
+    let client = Client::with_big_eaters().await;
+    let monday = next_monday();
+    let soup = client.add_meal("Polévka", true, "4 ks mrkev").await;
+    let set = async |change: Value| {
+        let address = format!("/api/day/{monday}");
+        client.call("PUT", &address, change).await
+    };
+    let guests = json!({ "who": "family", "meal_id": soup, "revision": 0, "portions": 7 });
+    let day = set(guests).await.body;
+    assert_eq!(day["portions"], 7);
+    let portions = async |who: &str, date: Date| {
+        let address = format!("/api/meals/{soup}?who={who}&date={date}");
+        client.get(&address).await["portions"].clone()
+    };
+    assert_eq!(portions("family", monday).await, 7.0);
+    // Not on another day, nor for other people.
+    assert_eq!(portions("family", monday + 1.days()).await, 4.0);
+    assert_eq!(portions("two", monday).await, 2.0);
+    let carrots = client
+        .item(&format!("/api/shopping/{monday}"), "mrkev")
+        .await;
+    assert_eq!(carrots["quantity"], "7×");
+    let nobody = json!({ "who": "nobody", "meal_id": null, "revision": 1, "portions": 7 });
+    assert_eq!(set(nobody).await.body["portions"], Value::Null);
+    let crowd = json!({ "who": "family", "meal_id": soup, "revision": 2, "portions": 51 });
+    assert_eq!(set(crowd).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}

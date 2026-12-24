@@ -2,7 +2,9 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { asText, completed, divided, isTooLong, linesOf, newlyBought, offers, sorted, tickOf } from '../../web/js/lines.js';
+import {
+  alwaysOf, asText, completed, daysOf, divided, hadOf, isTooLong, leftForDinners, linesOf, newlyBought, offers, onlyTonight, sorted, tickOf,
+} from '../../web/js/lines.js';
 
 const WEEK = '2026-12-28';
 const item = (name, more = {}) => ({
@@ -24,6 +26,13 @@ const entry = (id, change, shown = null) => ({ id, change: { week: WEEK, ...chan
 const names = (lines) => lines.map(({ name }) => name);
 /** Names to buy and names in the basket. */
 const split = (lines) => [names(lines.filter((line) => !line.bought)), names(lines.filter((line) => line.bought))];
+
+test('what the dinners of a week still need is counted with what waits in the phone', () => {
+  const now = page(item('rýže'), item('cukr'), item('sůl', { at_home: true }), item('máslo', { bought: true, marks: ['m'] }),
+    ownItem('granule', 'o1'));
+  assert.equal(leftForDinners(linesOf(now, [])), 2);
+  assert.equal(leftForDinners(linesOf(now, [entry('t', tickOf(now.items[0], now), now.items[0])])), 1);
+});
 
 test('a tick, and a tick taken back', () => {
   const now = page(item('rýže'), item('cukr'));
@@ -157,4 +166,113 @@ test('names are offered for what is being typed', () => {
 test('the list as a message', () => {
   const now = page(item('rýže', { quantity: '300 g' }), item('cibule', { department: 'produce' }), item('ocet', { bought: true }));
   assert.equal(asText(sorted(now, linesOf(now, []))), 'Zelenina\n- cibule\n\nTrvanlivé\n- rýže 300 g');
+});
+
+const TODAY = '2026-12-24';
+/** What of a line is for tonight, with the rest for other days if there is some. */
+const forTonight = (need, quantity, rest) => ({
+  need, days: [TODAY], meals: ['Rizoto'], quantity, rest: rest ? { quantity: rest } : null,
+});
+const ofPage = (now, entries = []) => sorted(now, linesOf(now, entries));
+const quantities = (lines) => lines.map(({ name, quantity }) => [name, quantity]);
+
+test('what they have this time leaves the list and is not in the basket', () => {
+  const now = page(item('máslo', { own: [wish('o', 'máslo 250 g')] }), ownItem('kefír', 'k'));
+  const [butter, kefir] = now.items;
+  const both = [entry('a', hadOf(butter, now), butter), entry('b', hadOf(kefir, now), kefir)];
+  let shown = ofPage(now, both);
+  assert.deepEqual([shown.left, shown.bought, names(shown.home)], [0, 0, ['máslo']]);
+  // It does not stay under the finger: nobody ticked it.
+  assert.deepEqual(newlyBought(linesOf(now, []), linesOf(now, both)), []);
+
+  // The server knows it, then somebody takes it back without a connection.
+  const later = page(item('máslo', { bought: true, had: true, marks: ['a'] }));
+  const back = [
+    entry('c', { kind: 'untick', key: 'máslo', marks: ['a'] }, { ...butter, isAlways: false }),
+    entry('d', { kind: 'untick', key: 'kefír', marks: ['b'] }, { ...kefir, isAlways: false }),
+  ];
+  shown = ofPage(later, back);
+  assert.deepEqual([shown.left, shown.home.length], [2, 0]);
+  assert.equal(linesOf(later, back)[0].own.length, 1);
+  // A page of the server that knows of it shows each once.
+  assert.equal(ofPage(now, back).left, 2);
+  // The other phone has it at home too.
+  const shared = page(item('máslo', { bought: true, had: true, marks: ['a', 'x'] }));
+  shown = ofPage(shared, back.slice(0, 1));
+  assert.deepEqual([shown.left, shown.home.length], [0, 1]);
+});
+
+test('at home here and bought by the other phone is in the basket', () => {
+  const now = page(item('rýže', { bought: true, had: true, marks: ['a'] }));
+  const shown = ofPage(now, [entry('b', tickOf(item('rýže'), now), item('rýže'))]);
+  assert.deepEqual([names(shown.basket), shown.home.length], [['rýže'], 0]);
+  // Of what is partly in the basket the rest is at home.
+  const rest = page(item('rýže', { bought: true, marks: ['a'] }), item('rýže', { already: { marks: ['a'], amounts: {}, dinners: 1 } }));
+  const after = ofPage(rest, [entry('c', hadOf(rest.items[1], rest), rest.items[1])]);
+  assert.deepEqual([after.left, after.bought], [0, 1]);
+});
+
+test('what they always have is at home, and back on the list when that is taken back', () => {
+  const now = page(item('kmín', { own: [wish('o', 'kmín')] }));
+  const [line] = now.items;
+  const said = entry('a', alwaysOf(line), line);
+  assert.deepEqual([ofPage(now, [said]).left, names(ofPage(now, [said]).home)], [0, ['kmín']]);
+  const back = entry('b', { kind: 'untick', key: 'kmín', marks: ['a'] }, { ...line, isAlways: true });
+  for (const [known, entries] of [[now, [said, back]], [page(item('kmín', { at_home: true })), [back]], [now, [back]]]) {
+    const shown = ofPage(known, entries);
+    assert.deepEqual([shown.left, shown.home.length], [1, 0]);
+    assert.equal(shown.departments[0].lines[0].own.length, 1);
+  }
+});
+
+test('only for tonight: the part of a line, and what was added by hand', () => {
+  const now = page(
+    item('rýže', { quantity: '500 g', tonight: forTonight({ g: 200 }, '200 g', '300 g') }),
+    item('mrkev', { quantity: '1×', tonight: forTonight({ g: 100 }, '1×') }),
+    item('brambory'),
+    item('mléko', { own: [wish('m', 'mléko 2 l')], tonight: { ...forTonight({}, '2 l', '500 ml'), days: [], meals: [] } }),
+    ownItem('kefír', 'k'),
+    item('ocet', { bought: true, marks: ['x'] }), item('sůl', { at_home: true }),
+  );
+  const lines = linesOf(now, []);
+  assert.deepEqual(daysOf(lines), { tonight: 2, later: 3 });
+  const tonight = onlyTonight(lines);
+  assert.deepEqual(quantities(tonight), [
+    ['rýže', '200 g'], ['mrkev', '1×'], ['mléko', '2 l'], ['kefír', null], ['ocet', null], ['sůl', null],
+  ]);
+
+  // Ticked, the rest stays for another day and is on top of what is bought.
+  const [rice, , milk] = tonight;
+  assert.deepEqual([tickOf(rice, now).need, tickOf(rice, now).days], [{ g: 200 }, [TODAY]]);
+  const ticks = [entry('a', tickOf(rice, now), rice), entry('b', tickOf(milk, now), milk)];
+  const after = linesOf(now, ticks);
+  const left = after.filter((line) => !line.bought && !line.at_home);
+  assert.deepEqual(quantities(left), [
+    ['rýže', '300 g'], ['mrkev', '1×'], ['brambory', null], ['mléko', '500 ml'], ['kefír', null],
+  ]);
+  assert.deepEqual(quantities(after.filter((line) => line.bought)), [['ocet', null], ['rýže', '200 g'], ['mléko', '2 l']]);
+  assert.deepEqual(left[0].already, { marks: ['a'], amounts: { g: 200 }, dinners: 1 });
+  assert.deepEqual([left[3].already, left[3].own], [null, []]);
+  // In the list for tonight both rows stay a moment where they were.
+  assert.deepEqual(names(newlyBought(tonight, onlyTonight(after))), ['rýže', 'mléko']);
+  assert.deepEqual(daysOf(after), { tonight: 1, later: 3 });
+  // Taken back it is for tonight again.
+  const back = entry('c', { kind: 'untick', key: 'rýže', marks: ['a'] });
+  const again = onlyTonight(linesOf(now, [ticks[0], back])).filter((line) => !line.bought);
+  assert.ok(names(again).includes('rýže'));
+});
+
+test('a list kept by an older version of the page has no days to choose from', () => {
+  assert.deepEqual(daysOf(linesOf(page(item('rýže'), ownItem('kefír', 'k')), [])), { tonight: 0, later: 1 });
+});
+
+test('a part taken back and bought again is no more than it was', () => {
+  const need = { g: 300 };
+  const days = ['2026-12-25', '2026-12-26', '2026-12-27'];
+  const now = page(
+    item('rýže', { quantity: '200 g', need, days, already: { marks: ['a'], amounts: { g: 100 }, dinners: 1 } }),
+    item('rýže', { quantity: '100 g', need, days, bought: true, marks: ['a'] }),
+  );
+  const [, part] = linesOf(now, [entry('b', { kind: 'untick', key: 'rýže', marks: ['a'] })]);
+  assert.deepEqual([part.quantity, part.need, part.days], ['100 g', { g: 100 }, ['2026-12-25']]);
 });

@@ -1,5 +1,5 @@
 import { Conflict, get, post, put, remove } from '../api.js';
-import { everyTap, h, icon, keptRows, notice } from '../dom.js';
+import { everyTap, folded, h, icon, keptRows, notice } from '../dom.js';
 import { boughtFor } from '../format.js';
 import { keepFresh } from '../refresh.js';
 import { askStaples } from './staples.js';
@@ -9,10 +9,11 @@ export async function pantry() {
   const goneList = h('ul', { class: 'stock' });
   const empty = h('p', {}, 'Zapiš, co je v lednici a ve spíži. Podle toho se dá vybírat večeře a kratší bude i nákup.');
   const hint = h('p', { class: 'meta' }, 'Klepnutím označíš, co je potřeba spotřebovat.');
-  const gone = h('div', {},
-    h('h2', {}, 'Asi už došlo'),
-    h('p', { class: 'meta' }, 'Bylo koupené na večeři, která už byla.'),
+  const goneFoods = h('div', {},
+    h('p', { class: 'meta' }, '„Ještě je“ platí na jednu další večeři, nejdéle 14\u00a0dní.'),
     goneList);
+  const goneTitle = folded('gone', goneFoods);
+  const gone = h('div', {}, goneTitle.element, goneFoods);
 
   // What the page shows.
   let shown = [];
@@ -55,7 +56,7 @@ export async function pantry() {
       onclick: everyTap(() => set(item, (now) => ({ use_up: !now.use_up }))),
     }, h('span', {}, item.name),
     item.use_up && h('small', { class: 'use-up' }, 'spotřebovat'),
-    item.until && h('small', {}, boughtFor(item.dinners, item.until))),
+    (item.until || item.waits) && h('small', {}, item.waits ? 'na další večeři' : boughtFor(item.dinners, item.until))),
     removal(item)));
   const drawGone = keptRows((item) => item.id, (item) => h('li', {},
     h('span', { class: 'food' }, item.name),
@@ -72,6 +73,7 @@ export async function pantry() {
     empty.hidden = items.length > 0;
     hint.hidden = !here.length;
     gone.hidden = !past.length;
+    goneTitle.say(`Asi už došlo (${past.length})`);
     drawStock(list, here);
     drawGone(goneList, past);
   };

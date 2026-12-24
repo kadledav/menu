@@ -376,6 +376,21 @@ impl Quantity {
         Self { amount, ..self }
     }
 
+    /// An amount that somebody can pick up in a shop, never less: litres by
+    /// halves, not "2,15 l". For what two different needs add up to.
+    pub fn handy(self) -> Self {
+        let step = match self.unit {
+            _ if self.is_spoons() => return self,
+            Unit::Piece | Unit::Counted(_) => 1.0,
+            Unit::Millilitre if self.amount > 1000.0 => 500.0,
+            Unit::Gram if self.amount > 1000.0 => 100.0,
+            Unit::Gram | Unit::Millilitre if self.amount > 100.0 => 50.0,
+            Unit::Gram | Unit::Millilitre => 10.0,
+        };
+        let amount = (self.amount / step - 1e-6).ceil() * step;
+        Self { amount, ..self }
+    }
+
     /// As somebody would write it, to be read again from that.
     pub fn typed(self) -> String {
         match self.unit {

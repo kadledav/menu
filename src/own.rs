@@ -169,16 +169,29 @@ fn waiting(store: &Store, ids: &[String]) -> Result<Vec<OwnItem>, AppError> {
     Ok(items)
 }
 
+/// Is it to be bought?
+pub fn is_waiting(item: &OwnItem) -> bool {
+    !item.is_removed && item.purchases.is_empty()
+}
+
+/// Is it in the basket? What somebody only had at home is not, and nobody asks
+/// for it any more.
+pub fn is_in_basket(item: &OwnItem) -> bool {
+    item.purchases.iter().any(|purchase| !purchase.had)
+}
+
 /// Somebody bought these wishes, on a line with this key and name, as their
-/// phone showed them. What was changed since keeps the difference on the list;
-/// what was removed since counts as bought. When another phone bought the same,
-/// both have it, and it stays bought until both take it back.
+/// phone showed them, or `had` them at home. What was changed since keeps the
+/// difference on the list; what was removed since counts as bought. When another
+/// phone bought the same, both have it, and it stays bought until both take it
+/// back.
 pub fn tick(
     store: &Store,
     key: &str,
     name: &str,
     seen: &[Seen],
     mark: &str,
+    had: bool,
 ) -> Result<(), AppError> {
     for wish in seen {
         let bought = match &wish.amounts {
@@ -195,12 +208,18 @@ pub fn tick(
                 Err(error) => return Err(error),
             },
         };
-        buy(store, &wish.ids, bought, mark)?;
+        buy(store, &wish.ids, bought, mark, had)?;
     }
     Ok(())
 }
 
-fn buy(store: &Store, ids: &[String], bought: Typed, mark: &str) -> Result<(), AppError> {
+fn buy(
+    store: &Store,
+    ids: &[String],
+    bought: Typed,
+    mark: &str,
+    had: bool,
+) -> Result<(), AppError> {
     let items = store.own_items()?;
     let mut seen: Vec<&OwnItem> = items.iter().filter(|item| ids.contains(&item.id)).collect();
     let Some(first) = seen.first() else {
@@ -216,17 +235,18 @@ fn buy(store: &Store, ids: &[String], bought: Typed, mark: &str) -> Result<(), A
     let purchase = OwnPurchase {
         mark: mark.to_owned(),
         amounts: bought.amounts,
+        had,
     };
     let (whole, more): (Vec<&OwnItem>, Vec<&OwnItem>) = seen
         .into_iter()
-        .partition(|item| is_bought(item) || covers(&purchase.amounts, &item.amounts));
+        .partition(|item| is_ticked(item) || covers(&purchase.amounts, &item.amounts));
     let mut left = purchase.amounts.clone();
     for item in &whole {
         store.buy_own(&item.id, &purchase)?;
         left = less(&left, &item.amounts);
     }
     // Another phone bought a part of it, which is on its own since.
-    let is_part = |item: &&OwnItem| is_bought(item) && item.key == bought.key;
+    let is_part = |item: &&OwnItem| is_ticked(item) && item.key == bought.key;
     for part in items.iter().filter(is_part) {
         let is_new = !ids.contains(&part.id) && !part.amounts.is_empty();
         if is_new && covers(&left, &part.amounts) {
@@ -254,7 +274,7 @@ fn buy(store: &Store, ids: &[String], bought: Typed, mark: &str) -> Result<(), A
     })
 }
 
-fn is_bought(item: &OwnItem) -> bool {
+fn is_ticked(item: &OwnItem) -> bool {
     !item.purchases.is_empty()
 }
 

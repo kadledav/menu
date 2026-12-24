@@ -196,6 +196,54 @@ test('the list opened from the plan is the one under the tab, also without a sig
   assert.deepEqual(kinds(server), ['open']);
 });
 
+test('a later list under the tab knows what this week still needs', async () => {
+  const server = serverOf();
+  // The other phone opened the next week from the plan; this one never saw this week.
+  const storage = storageOf();
+  const shop = phoneOn('2026-12-24', server, storage);
+  let told = 0;
+  shop.watch(undefined, { update: () => { told += 1; }, refused: () => {} });
+  await shop.sync();
+  assert.equal(shop.known().monday, WEEK);
+  assert.equal(shop.passedBy(shop.known()).monday, '2026-12-21');
+  assert.ok(told > 1, 'the screen hears of it');
+
+  // The same from what is kept, and with what waits.
+  server.problem = new Unreachable();
+  const again = phoneOn('2026-12-24', server, storage);
+  again.change({ ...tick('a'), week: '2026-12-21' });
+  assert.equal(again.passedBy(again.known()).monday, '2026-12-21');
+  assert.equal(again.entries(again.passedBy(again.known())).length, 1);
+  // Looking at this week changes nothing for the tab, and says nothing there.
+  again.watch('2026-12-21', silent);
+  assert.equal(again.known().monday, WEEK);
+  assert.equal(again.passedBy(again.known('2026-12-21')), null);
+  // On Monday that week is this one.
+  assert.equal(phoneOn(WEEK, server, storage).passedBy(again.known()), null);
+});
+
+test('a list opened from the plan is under the tab also when this phone never saw it', async () => {
+  const server = serverOf();
+  server.nearest = '2026-12-21';
+  const shop = phoneOn('2026-12-24', server);
+  await shop.sync();
+  shop.open(WEEK, '2026-12-24');
+  shop.watch(WEEK, silent);
+  await shop.sync();
+  assert.equal(shop.known().monday, WEEK);
+  assert.equal(shop.passedBy(shop.known()).monday, '2026-12-21');
+});
+
+test('another week that is only looked at says nothing about this one', async () => {
+  const server = serverOf();
+  server.nearest = '2026-12-21';
+  const shop = phoneOn('2026-12-24', server);
+  await shop.sync();
+  shop.watch(WEEK, silent);
+  await shop.sync();
+  assert.equal(shop.passedBy(shop.known(WEEK)), null);
+});
+
 test('the list of the new week stays when the signal is lost right after a tick', async () => {
   const server = serverOf();
   server.nearest = '2026-12-21';
@@ -296,4 +344,23 @@ test('what was refused while no list was open is told with the next one', async 
   const told = [];
   for (let time = 0; time < 2; time += 1) shop.watch(undefined, { ...silent, refused: (messages) => told.push(...messages) });
   assert.deepEqual(told, ['Nejde to.']);
+});
+
+test('only for tonight holds today and in this phone', async () => {
+  let today = '2026-12-24';
+  const storage = storageOf();
+  const open = () => shopWith({ storage, api: serverOf().api, newId: () => `id${++given}`, today: () => today });
+  const shop = open();
+  await shop.sync();
+  assert.equal(shop.isOnlyTonight(), false);
+  shop.showOnlyTonight(true);
+  // A new list does not change it, nor does the end of the app.
+  await shop.sync();
+  assert.equal(shop.isOnlyTonight(), true);
+  assert.equal(open().isOnlyTonight(), true);
+  today = '2026-12-25';
+  assert.equal(open().isOnlyTonight(), false);
+  today = '2026-12-24';
+  shop.forget();
+  assert.equal(shop.isOnlyTonight(), false);
 });

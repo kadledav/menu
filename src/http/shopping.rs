@@ -47,10 +47,7 @@ struct Offered {
 fn page(store: &Store, monday: Date, today: Date) -> Result<Page, AppError> {
     let placements = store.placements()?;
     let offered = |(key, name): (String, String)| Offered {
-        department: placements
-            .get(&key)
-            .and_then(|code| Department::from_code(code))
-            .unwrap_or_else(|| Department::of(&name)),
+        department: Department::placed(&placements, &key, &name),
         name,
     };
     Ok(Page {

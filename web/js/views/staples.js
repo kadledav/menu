@@ -4,12 +4,12 @@
 import { get, post } from '../api.js';
 import { everyTap, h, keptRows, sheet } from '../dom.js';
 
-/** Foods to choose from; all of them are chosen at first when `on`. */
-function foods(on) {
+/** Foods to choose from, by name; those that are `on` are chosen at first. */
+function foods() {
   const element = h('ul', { class: 'chips' });
   const rows = keptRows((food) => food.name, (food) => {
     const button = h('button', {
-      type: 'button', class: 'chip', 'data-focus': `staple-${food.name}`, 'aria-pressed': String(on),
+      type: 'button', class: 'chip', 'data-focus': `staple-${food.name}`, 'aria-pressed': String(food.on),
       onclick: everyTap(() => {
         const isOn = button.getAttribute('aria-pressed') !== 'true';
         button.setAttribute('aria-pressed', String(isOn));
@@ -19,7 +19,7 @@ function foods(on) {
   });
   return {
     element,
-    draw: (names) => rows(element, names.map((name) => ({ name }))),
+    draw: (names, on) => rows(element, names.map((name) => ({ name, on: on.includes(name) }))),
     chosen: () => [...element.querySelectorAll('[aria-pressed="true"]')].map((button) => button.textContent),
   };
 }
@@ -29,7 +29,7 @@ function foods(on) {
  * `answer` runs the saving given to it and draws the list again.
  */
 export function staplesCard(answer) {
-  const { element: list, draw, chosen } = foods(true);
+  const { element: list, draw, chosen } = foods();
   const save = (names) => answer(() => post('/staples', { names }));
   const element = h('div', { class: 'staples' },
     h('h2', {}, 'Máte tohle doma vždycky?'),
@@ -42,33 +42,37 @@ export function staplesCard(answer) {
     element,
     draw: (names) => {
       element.hidden = !names.length;
-      draw(names);
+      draw(names, names);
     },
   };
 }
 
-/** The same any time later. Says whether something was added. */
+/** The same any time later, also to take a food back. Says whether something changed. */
 export async function askStaples() {
-  const names = await get('/staples');
-  let isAdded = false;
+  const { always, missing } = await get('/staples');
+  const known = always.map(({ name }) => name);
+  let isChanged = false;
   await sheet('Co máme doma vždycky', (close) => {
-    if (!names.length) return h('p', {}, 'Sůl, olej, mouka a koření z vašich receptů už v seznamu jsou.');
-    const { element, draw, chosen } = foods(false);
-    draw(names);
+    if (!known.length && !missing.length) return h('p', {}, 'Zatím nic. Sůl, olej, mouku a\u00a0koření sem nabídnou vaše recepty.');
+    const { element, draw, chosen } = foods();
+    draw([...known, ...missing.filter((name) => !known.includes(name))], known);
     return h('div', {},
-      h('p', { class: 'meta' }, 'Klepni na to, co nikdy nedojde. V nákupu už to nebude.'),
+      h('p', { class: 'meta' }, 'Co je vybrané, se nekupuje. Klepnutím to změníš.'),
       element,
       h('div', { class: 'actions' }, h('button', {
         class: 'primary',
         onclick: async () => {
           const picked = chosen();
-          if (picked.length) {
-            await post('/staples', { names: picked });
-            isAdded = true;
+          const names = picked.filter((name) => !known.includes(name));
+          const removed = always.filter(({ name }) => !picked.includes(name))
+            .map(({ id, revision }) => ({ id, revision }));
+          if (names.length || removed.length) {
+            await post('/staples', { names, removed });
+            isChanged = true;
           }
           close();
         },
-      }, 'Přidat do Doma')));
+      }, 'Uložit')));
   });
-  return isAdded;
+  return isChanged;
 }

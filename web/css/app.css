@@ -124,6 +124,9 @@ button:active, .button:active { transform: translateY(1px); }
 .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.5rem 0 1rem; }
 .actions > * { flex: 1 1 9rem; padding-inline: 0.5rem; }
 
+/* Three short ones fit into one row. */
+.three > * { flex-basis: 6rem; padding-inline: 0.25rem; }
+
 input:not([type="checkbox"], [type="radio"]), select, textarea {
   width: 100%;
   min-height: 3rem;
@@ -395,10 +398,6 @@ h2 + button { margin-top: 0.75rem; }
 .bought .thing, .bought .quantity { color: var(--muted); font-weight: 400; text-decoration: line-through; }
 .basket { margin-top: 1.25rem; }
 .basket .shopping { border-color: var(--line); }
-.basket h2 { padding: 0; }
-.basket h2 button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 3.25rem; padding: 0.4rem 0.75rem 0.4rem 0.5rem; border: 0; border-radius: 0; background: none; color: inherit; font-size: 1.05rem; text-align: left; }
-.basket h2 .icon { transition: transform 0.15s; }
-.basket [aria-expanded=true] .icon { transform: rotate(90deg); }
 .basket > button { width: 100%; margin-top: 0.25rem; }
 .basket > .meta { margin: 0.5rem 0 0; }
 .basket > .shopping { margin-top: 0.75rem; }
@@ -434,6 +433,36 @@ h2 + button { margin-top: 0.75rem; }
   .bar .adding { flex: 1; }
   .status { max-width: 45%; margin-top: 0.75rem; }
 }
+
+/* All of the list, or only what is for tonight. */
+.days { margin: 0.25rem 0 0.75rem; }
+.days legend { position: absolute; clip-path: inset(50%); }
+.days .meta { margin-top: 0.35rem; }
+.ingredients .chip { flex: none; min-height: 2.5rem; margin: -0.35rem 0; }
+.ingredients .thing { font-size: inherit; }
+
+/* A title that opens what is under it. */
+h2.fold { margin-inline: -0.5rem; padding: 0; color: var(--rim); }
+.fold button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 3.25rem; padding: 0.4rem 0.75rem 0.4rem 0.5rem; border: 0; border-radius: 0; background: none; color: inherit; font-size: 1.05rem; text-align: left; }
+.fold .icon { transition: transform 0.15s; }
+.fold [aria-expanded=true] .icon { transform: rotate(90deg); }
+
+/* Days a dinner can go to. */
+.moves { background: var(--enamel); border: 3px solid var(--rim); border-radius: 1.25rem; overflow: hidden; }
+.moves li + li { border-top: 1px solid var(--line); }
+.moves button { justify-content: start; gap: 0.75rem; width: 100%; min-height: 3.25rem; padding: 0.35rem 0.85rem; border: 0; border-radius: 0; color: var(--ink); font: inherit; text-align: left; }
+.moves .day { width: 5.5rem; padding: 0; }
+.moves .day small { text-transform: none; }
+.moves .free { color: var(--muted); }
+.move-sheet { display: grid; gap: 1rem; margin-top: 0.75rem; }
+.move-sheet p { margin: 0; }
+.two-rows { display: grid; gap: 0.1rem; }
+.two-rows small { color: inherit; font-weight: 400; }
+
+.stepper { display: flex; align-items: center; gap: 0.5rem; }
+.stepper b { flex: 1; font-weight: 600; }
+.stepper output { min-width: 5rem; text-align: center; }
+.stepper button { border: 1px solid var(--muted); background: var(--enamel); font-size: 1.4rem; }
 
 .staples { margin-bottom: 1.25rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--enamel); }
 .staples h2 { margin-top: 0; }

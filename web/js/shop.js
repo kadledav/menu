@@ -5,7 +5,7 @@
 
 import { ApiError, LoginNeeded, Outdated, Unreachable, get, post } from './api.js';
 import { queueIn } from './changes.js';
-import { addDays, todayHere } from './format.js';
+import { addDays, mondayOf, todayHere } from './format.js';
 
 const PAGES = 'menu-shopping';
 /** Written for a moment, so that other tabs hear of a logout. */
@@ -28,6 +28,8 @@ const PROBLEMS = [[Unreachable, 'offline'], [LoginNeeded, 'login'], [Outdated, '
 const isList = (page) => typeof page?.monday === 'string' && typeof page.stamp === 'number'
   && ['items', 'offered', 'departments', 'not_put_away', 'without_ingredients'].every((part) => Array.isArray(page[part]));
 
+const NOTHING = { main: null, lists: [], landed: [], tonight: null };
+
 /** Random also on a page that is not from https, where randomUUID is missing. */
 const randomId = () => [...crypto.getRandomValues(new Uint8Array(12))]
   .map((byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -38,9 +40,12 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
   /**
    * The kept lists, the newest first, Monday of the one that opens under the tab,
    * and the last changes the server got with the number of the list they are in:
-   * a list from before them is shown together with them.
+   * a list from before them is shown together with them. `tonight` is the day for
+   * which only the shopping for tonight is shown.
    */
   let pages = readPages();
+  /** The week just opened from the plan, until its list is on the screen. */
+  let opened = null;
   /** Weeks whose lists are to be asked for again. */
   const due = new Set();
   /** What is on the screen: `{ week, slot, update, refused }`. */
@@ -59,9 +64,11 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
   function readPages() {
     try {
       const kept = JSON.parse(storage.getItem(PAGES));
-      if (kept?.shape === SHAPE && kept.lists.every(isList)) return { main: kept.main, lists: kept.lists, landed: kept.landed };
+      if (kept?.shape === SHAPE && kept.lists.every(isList)) {
+        return { main: kept.main, lists: kept.lists, landed: kept.landed, tonight: kept.tonight ?? null };
+      }
     } catch { /* nothing, or something broken */ }
-    return { main: null, lists: [], landed: [] };
+    return NOTHING;
   }
 
   function keepPages() {
@@ -77,6 +84,7 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
 
   const listOf = (week) => pages.lists.find((page) => page.monday === week) ?? null;
   const isOver = (week) => addDays(week, 7) <= today();
+  const thisWeek = () => mondayOf(today());
   /** Is it worth keeping: under the tab, or of this week or the next one? */
   const isKept = (week, main) => week === main || (!isOver(week) && week <= addDays(today(), 7));
 
@@ -106,8 +114,10 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
     const got = queue.all().filter(({ id }) => sent.includes(id)).map((entry) => ({ entry, stamp: page.stamp }));
     // When the server is back at an older state, what it got since is gone.
     const before = pages.landed.some(({ stamp }) => stamp > page.stamp) ? [] : pages.landed;
-    pages = { main, lists: [page, ...others], landed: [...before, ...got].slice(-MOST_LANDED) };
+    pages = { ...pages, main, lists: [page, ...others], landed: [...before, ...got].slice(-MOST_LANDED) };
     keepPages();
+    // What is left to buy this week is said above a later list.
+    if (thisWeek() < main && !listOf(thisWeek())) due.add(thisWeek());
     queue.settle(sent);
     if (view && view === asked.view && [asked.week, page.monday].includes(view.week)) {
       view.week = page.monday;
@@ -119,6 +129,7 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
   /** Asks for the other lists: they must not miss what the one on the screen knows. */
   async function renew() {
     const before = logouts;
+    const isAny = due.size > 0;
     while (due.size) {
       const [week] = due;
       const isMain = week === pages.main;
@@ -135,6 +146,7 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
       pages = { ...pages, main, lists: [page, ...pages.lists.filter(({ monday }) => monday !== page.monday)] };
       keepPages();
     }
+    if (isAny) tell();
   }
 
   /** Sends what waits and asks for the list, until there is nothing to send. */
@@ -213,7 +225,7 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
     queue.drop();
     untold = [];
     due.clear();
-    pages = { main: null, lists: [], landed: [] };
+    pages = NOTHING;
   };
 
   return {
@@ -236,6 +248,18 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
       return current || (main ?? pages.lists[0] ?? null);
     },
 
+    /** The list of this week, when this later one is under the tab in its place. */
+    passedBy: ({ monday }) => (thisWeek() < monday && pages.main === monday ? listOf(thisWeek()) : null),
+
+    /** Is only the shopping for tonight to be shown? Tomorrow it is not any more. */
+    isOnlyTonight: () => pages.tonight === today(),
+
+    showOnlyTonight(isOnly) {
+      if (isClosed) return;
+      pages = { ...pages, tonight: isOnly ? today() : null };
+      keepPages();
+    },
+
     /** The list of a week is opened from the plan: for today it is under the tab. */
     open(week, day) {
       if (isClosed) return;
@@ -243,12 +267,14 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
         pages = { ...pages, main: week };
         keepPages();
       }
+      opened = week;
       queue.add({ kind: 'open', week, day });
     },
 
     /** Shows the list of a week from now on; without one that under the tab. */
     watch(week, { update, refused }) {
-      const slot = !week || pages.main === week ? 'main' : 'other';
+      const slot = !week || [pages.main, opened].includes(week) ? 'main' : 'other';
+      opened = null;
       // The plan may have changed since they came.
       for (const { monday } of pages.lists) due.add(monday);
       view = { week: week ?? null, slot, update, refused };

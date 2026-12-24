@@ -19,7 +19,7 @@ export class Trouble extends ApiError {}
 const ERRORS = { 401: LoginNeeded, 409: Conflict, 426: Outdated };
 
 /** To be raised with the one in `http.rs`. */
-const API_VERSION = '4';
+const API_VERSION = '5';
 /** How long to wait for an answer. A photo takes its time on a slow line. */
 const TIMEOUT_MS = 12_000;
 const PHOTO_TIMEOUT_MS = 60_000;
