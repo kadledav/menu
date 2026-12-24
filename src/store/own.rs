@@ -238,6 +238,7 @@ impl Store {
                   FROM own_purchase WHERE own_id = own_item.id)",
             "DELETE FROM had WHERE NOT EXISTS (SELECT 1 FROM sent_change WHERE id = mark)",
             "DELETE FROM always_home WHERE NOT EXISTS (SELECT 1 FROM sent_change WHERE id = mark)",
+            "DELETE FROM home_before WHERE NOT EXISTS (SELECT 1 FROM sent_change WHERE id = mark)",
         ] {
             self.db.execute(sql, [])?;
         }

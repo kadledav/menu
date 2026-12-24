@@ -1,5 +1,7 @@
 //! Who lives here and how they plan their weeks.
 
+use std::collections::HashSet;
+
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
@@ -64,15 +66,20 @@ impl Store {
         })?)
     }
 
-    /// Did somebody say what they always have at home, or that they will not?
-    pub fn are_staples_known(&self) -> Result<bool, AppError> {
-        let sql = "SELECT staples_asked FROM settings";
-        Ok(self.db.query_row(sql, [], |row| row.get(0))?)
+    /// Keys of the staples that somebody was asked about, or said to have always.
+    pub fn asked_staples(&self) -> Result<HashSet<String>, AppError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT item_key FROM asked_staple")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
     }
 
-    pub fn set_staples_known(&self) -> Result<(), AppError> {
-        self.db
-            .execute("UPDATE settings SET staples_asked = 1", [])?;
+    pub fn note_staple_asked(&self, key: &str) -> Result<(), AppError> {
+        self.db.execute(
+            "INSERT INTO asked_staple (item_key) VALUES (?1) ON CONFLICT DO NOTHING",
+            [key],
+        )?;
         Ok(())
     }
 

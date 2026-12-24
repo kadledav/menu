@@ -6,8 +6,10 @@
 //! next one. What is ticked and not moved here yet is at home as well, but only
 //! for the dinners of its week. Which dinner takes what is worked out from the
 //! plan every time; `settle` writes down what is left when more is moved here.
+//! What somebody only says is there does for a while: see `said`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
+use std::slice;
 
 use jiff::ToSpan;
 use jiff::civil::Date;
@@ -16,12 +18,17 @@ use serde::Serialize;
 use crate::amounts::{Amounts, add as add_amounts, covers, less};
 use crate::department::Department;
 use crate::error::AppError;
-use crate::food::{Food, basic_name, shown_name};
-use crate::ingredient::parse_lines;
+use crate::food::{Food, basic_name};
 use crate::need::{Need, is_sold, needs_of};
-use crate::store::{BoughtFor, Known, PANTRY_NAME_CHARS, PantryItem, PlanDay, Store, Tick};
+use crate::store::{BoughtFor, Kept, Known, PANTRY_NAME_CHARS, PantryItem, PlanDay, Store, Tick};
 use crate::supply::{SOME, Supply, Taken, has_a_spoon};
 use crate::text::{fold, whole_words};
+
+mod kept;
+mod said;
+
+use kept::{Shelf, common};
+pub use said::{claim, keep_always, missing_staples, note_asked, run_out, say, still_there};
 
 /// How long food that is most likely gone stays in the list.
 const SHOWN_AFTER_DAYS: i64 = 14;
@@ -48,6 +55,10 @@ pub struct StockedFood {
     pub dinners: usize,
     /// It waits for a dinner that is not planned yet, but not for ever.
     pub waits: bool,
+    /// It is there until somebody removes it.
+    pub always: bool,
+    /// Somebody only said that it is there: for so many dinners from today on.
+    pub said_for: Option<u32>,
     /// That dinner is over, or the food waited for one too long.
     pub likely_gone: bool,
     pub use_up: bool,
@@ -55,7 +66,8 @@ pub struct StockedFood {
 }
 
 /// What is most likely gone is there only when it could have kept: nobody looks
-/// for the fish of the last week, unless nobody cooked it.
+/// for the fish of the last week, unless nobody cooked it, or somebody typed that it is
+/// there.
 pub fn foods(store: &Store, today: Date) -> Result<Vec<StockedFood>, AppError> {
     let oldest = today.saturating_sub(SHOWN_AFTER_DAYS.days());
     let placements = store.placements()?;
@@ -65,19 +77,22 @@ pub fn foods(store: &Store, today: Date) -> Result<Vec<StockedFood>, AppError> {
     stocked.retain(|stocked| {
         let last_day = stocked.shown_until();
         last_day >= today
-            || (last_day >= oldest && (keeps(&stocked.item) || stocked.is_wasted(today)))
+            || (last_day >= oldest
+                && (keeps(&stocked.item)
+                    || stocked.is_wasted(today)
+                    || stocked.is_said_no_more(today)))
     });
     stocked.sort_by_cached_key(|stocked| fold(&stocked.item.name));
     Ok(stocked
         .into_iter()
         .map(|stocked| StockedFood {
+            always: stocked.item.bought_for.is_none(),
+            said_for: stocked.said_for(today),
             until: stocked.last_use().map(|_| stocked.shown_until()),
-            dinners: stocked
-                .uses
-                .iter()
-                .filter(|used| used.date >= today)
-                .count(),
-            waits: stocked.item.bought_for.is_some() && stocked.last_use().is_none(),
+            dinners: stocked.days().range(today..).count(),
+            waits: stocked.item.bought_for.is_some()
+                && stocked.last_use().is_none()
+                && stocked.said_for(today).is_none(),
             likely_gone: stocked.shown_until() < today,
             id: stocked.item.id,
             revision: stocked.item.revision,
@@ -94,24 +109,10 @@ pub fn forget_gone(store: &Store, today: Date) -> Result<(), AppError> {
     store.forget_pantry_before(forgotten(WAITS_DAYS), forgotten(FROZEN_WAITS_DAYS))
 }
 
-/// Writes down foods that are there until somebody removes them.
-pub fn add<'a>(
-    store: &Store,
-    names: impl Iterator<Item = &'a str>,
-    today: Date,
-) -> Result<(), AppError> {
-    let stock = Stock::of(store)?;
-    for name in names {
-        let food = Food::named(name);
-        let same = food.and_then(|food| stock.same(&food)?.left_on(today));
-        store.add_to_pantry(name, same.is_some_and(|left| !left.is_used_up()))?;
-    }
-    Ok(())
-}
-
 /// Changes a food as the page showed it. When it is `still_there` though it was
-/// most likely gone, it does for one more dinner and waits for that as any other
-/// food does: nobody comes back to say that it is gone now.
+/// most likely gone, nobody comes back to say that it is gone now. So what somebody
+/// typed does for as long as if it was typed today, and a rest of what was bought for
+/// one more dinner. To be called when all that is here is settled.
 pub fn change(
     store: &Store,
     id: i64,
@@ -120,11 +121,18 @@ pub fn change(
     still_there: bool,
     today: Date,
 ) -> Result<(), AppError> {
-    let left = still_there.then(|| BoughtFor {
-        since: today,
-        supply: Supply::for_dinners(1),
-        until: today,
-    });
+    let mut left = None;
+    if still_there && let Some(item) = store.pantry()?.into_iter().find(|item| item.id == id) {
+        let placements = store.placements()?;
+        left = item.bought_for.map(|before| match before.supply.is_said() {
+            true => claim(&placements, &item.food, &item.name, today),
+            false => BoughtFor {
+                since: today,
+                supply: before.supply.for_one_more(),
+                until: today,
+            },
+        });
+    }
     store.change_pantry(id, revision, use_up, left.as_ref())
 }
 
@@ -139,6 +147,10 @@ pub fn always(store: &Store, mark: &str, key: &str, name: &str) -> Result<(), Ap
     // Without the note that somebody wrote to it for the shop.
     let plain = name.split(" (").next().unwrap_or(name);
     let name = whole_words(plain, PANTRY_NAME_CHARS);
+    if food.is_staple() {
+        // As good as the answer to the question about it.
+        store.note_staple_asked(&food.plain().key())?;
+    }
     store.set_always_home(mark, &name, &food, before)
 }
 
@@ -150,32 +162,8 @@ pub fn not_always(store: &Store, mark: &str) -> Result<bool, AppError> {
 /// Food that is there until somebody removes it, by name.
 pub fn always_there(store: &Store, today: Date) -> Result<Vec<StockedFood>, AppError> {
     let mut foods = foods(store, today)?;
-    foods.retain(|food| food.until.is_none() && !food.waits && !food.likely_gone);
+    foods.retain(|food| food.always);
     Ok(foods)
-}
-
-/// Names of the staples the family's own meals need and that are not at home
-/// for good, by name.
-pub fn missing_staples(store: &Store) -> Result<Vec<String>, AppError> {
-    let stock = Stock::of(store)?;
-    let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for meal in store.meals()? {
-        for ingredient in parse_lines(&meal.data.ingredients) {
-            let is_missing = |food: Food| {
-                food.is_staple() && stock.lasts_until(&food).is_none_or(|day| day < Date::MAX)
-            };
-            if ingredient.food().is_some_and(is_missing) {
-                let same = names.entry(ingredient.key()).or_default();
-                same.push(ingredient.name);
-            }
-        }
-    }
-    let best = names
-        .values()
-        .filter_map(|same| shown_name(same.iter().map(String::as_str)));
-    let mut found: Vec<String> = best.collect();
-    found.sort_by_cached_key(|name| fold(name));
-    Ok(found)
 }
 
 /// The day that food from the shop counts as bought for, see `BoughtFor::until`: `told` is
@@ -217,14 +205,30 @@ pub fn buy(
     until: Date,
     today: Date,
 ) -> Result<(), AppError> {
+    // Also when all of it is eaten: they had it always but for that once.
+    if said::is_always_again(store, food)? {
+        return Ok(());
+    }
     let placements = store.placements()?;
-    let left = store
-        .pantry()?
-        .into_iter()
-        .find(|item| item.food == *food && keeps_until(item, &placements) >= today)
+    let mut same = store.pantry()?.into_iter().find(|item| item.food == *food);
+    if let Some(item) = &mut same {
+        // What went bad does not come back with what is bought now.
+        let kept = std::mem::take(&mut item.kept);
+        let is_good = |kept: &Kept| keeps_from(kept.until, item, &placements) >= today;
+        item.kept = kept.into_iter().filter(is_good).collect();
+        if item.frozen {
+            let is_meat = Department::is_meat(&placements, &food.key(), name);
+            item.kept = kept::thawed(std::mem::take(&mut item.kept), today, is_meat);
+        }
+        store.settle_kept(item.id, &item.kept)?;
+    }
+    let is_any_kept = same.as_ref().is_some_and(|item| !item.kept.is_empty());
+    let left = same
+        .filter(|item| keeps_until(item, &placements) >= today)
         .and_then(|item| item.bought_for)
         .filter(|left| left.supply.is_any());
-    if left.is_some() && is_too_old(&placements, (&food.key(), name), until, today) {
+    if (left.is_some() || is_any_kept) && is_too_old(&placements, (&food.key(), name), until, today)
+    {
         return Ok(());
     }
     let is_meat = Department::is_meat(&placements, &food.key(), name);
@@ -249,13 +253,62 @@ pub fn buy(
             together.until = left.until.max(until);
         }
     }
-    store.stock(name, food, &together, is_more)
+    store.stock(name, food, &together, is_more || is_any_kept)
+}
+
+/// Writes down what of a basket, `tick`, is at home from now on: `supply` is the same as
+/// it does at home, for the rest see `buy`. Next to food that somebody only said is there
+/// it is kept apart: see `Kept`. To be called when all that is here is settled.
+pub fn put_away(
+    store: &Store,
+    tick: &Tick,
+    (name, food): (&str, &Food),
+    supply: &Supply,
+    until: Date,
+    today: Date,
+) -> Result<(), AppError> {
+    let placements = store.placements()?;
+    let pantry = store.pantry()?;
+    let is_claim = |item: &&PantryItem| {
+        let left = item.bought_for.as_ref();
+        left.is_some_and(|left| left.supply.dinners > 0)
+            && keeps_until(item, &placements) >= today
+            && food.parts().iter().any(|part| item.food.does_for(part))
+    };
+    if !pantry.iter().any(|item| is_claim(&item)) {
+        return buy(store, name, food, supply, until, today);
+    }
+    let is_gone = supply.is_used_up() || is_too_old(&placements, (&food.key(), name), until, today);
+    if said::is_always_again(store, food)? || is_gone {
+        return Ok(());
+    }
+    let is_meat = Department::is_meat(&placements, &food.key(), name);
+    let new = Kept {
+        week: tick.week,
+        amounts: tick.amounts.clone(),
+        dinners: tick.dinners.unwrap_or(supply.measured),
+        until: if is_meat { until } else { until.max(today) },
+    };
+    let same = pantry.into_iter().find(|item| item.food == *food);
+    let mut kept = match same {
+        Some(item) if item.frozen => kept::thawed(item.kept, today, is_meat),
+        same => same.map(|item| item.kept).unwrap_or_default(),
+    };
+    kept::add(&mut kept, new, is_meat);
+    let empty = BoughtFor {
+        since: today,
+        supply: supply.all_gone(),
+        until: today.saturating_sub(1.day()),
+    };
+    store.keep_apart(name, food, &kept, &empty)
 }
 
 /// The food at home and in the baskets, and what the planned dinners take of it.
 #[derive(Debug)]
 pub struct Stock {
     foods: Vec<Stocked>,
+    /// While the dinners take from them.
+    baskets: Vec<Basket>,
     /// By the day of the dinner and the key of the food.
     shares: HashMap<(Date, String), Share>,
     /// What was ticked before those dinners took any of it.
@@ -348,6 +401,8 @@ struct Stocked {
     /// The dinners that take of it, in order. Not followed for food without a
     /// date.
     uses: Vec<Use>,
+    /// What is kept apart, once all the dinners took theirs.
+    shelves: Vec<Shelf>,
 }
 
 #[derive(Debug, Clone)]
@@ -361,9 +416,12 @@ struct Use {
 
 /// The last day a food is worth anything, eaten or not.
 fn keeps_until(item: &PantryItem, placements: &HashMap<String, String>) -> Date {
-    let Some(bought_for) = &item.bought_for else {
-        return Date::MAX;
-    };
+    let bought_for = item.bought_for.as_ref();
+    bought_for.map_or(Date::MAX, |left| keeps_from(left.until, item, placements))
+}
+
+/// The same for the part of it that was bought for this day.
+fn keeps_from(until: Date, item: &PantryItem, placements: &HashMap<String, String>) -> Date {
     let waits = if item.frozen {
         FROZEN_WAITS_DAYS
     } else if Department::is_meat(placements, &item.food.key(), &item.name) && !item.use_up {
@@ -371,7 +429,7 @@ fn keeps_until(item: &PantryItem, placements: &HashMap<String, String>) -> Date 
     } else {
         WAITS_DAYS
     };
-    bought_for.until.saturating_add(waits.days())
+    until.saturating_add(waits.days())
 }
 
 impl Stocked {
@@ -381,17 +439,27 @@ impl Stocked {
             spoils_soon: Department::is_meat(placements, &item.food.key(), &item.name),
             item,
             uses: Vec::new(),
+            shelves: Vec::new(),
         }
     }
 
     /// Is it meat that no dinner came for? Somebody may still have it.
     fn is_wasted(&self, today: Date) -> bool {
-        self.spoils_soon && self.keeps_until < today && self.last_use().is_none()
+        self.spoils_soon && self.last_day() < today && self.last_use_of_supply().is_none()
     }
 
     /// The day the last of it is eaten, when that is planned. What rounding left may
     /// still be less to buy for a later dinner, but does for none.
     fn last_use(&self) -> Option<Date> {
+        let mut last = self.last_use_of_supply()?;
+        for shelf in &self.shelves {
+            last = last.max(shelf.last_use()?);
+        }
+        Some(last)
+    }
+
+    /// The same without what is kept apart.
+    fn last_use_of_supply(&self) -> Option<Date> {
         let bought_for = self.item.bought_for.as_ref()?;
         if bought_for.supply.is_used_up() {
             return Some(bought_for.until);
@@ -403,25 +471,45 @@ impl Stocked {
 
     /// The last day it does for a dinner.
     fn last_day(&self) -> Date {
-        self.last_use().unwrap_or(self.keeps_until)
+        let shelves = self.shelves.iter().map(Shelf::last_day);
+        shelves.fold(self.last_day_of_supply(), Date::max)
+    }
+
+    fn last_day_of_supply(&self) -> Date {
+        self.last_use_of_supply().unwrap_or(self.keeps_until)
+    }
+
+    /// The days of the dinners that take of it.
+    fn days(&self) -> BTreeSet<Date> {
+        let kept = self.shelves.iter().flat_map(Shelf::days);
+        self.uses.iter().map(|used| used.date).chain(kept).collect()
     }
 
     /// The last day a dinner may have any of it, also when that is just what rounding
     /// left. What a planned dinner still takes is not gone.
     fn shown_until(&self) -> Date {
-        let last = self.uses.last().map(|last| last.date);
-        last.max(Some(self.last_day())).unwrap_or(self.keeps_until)
+        let last = self.days().pop_last();
+        last.map_or(self.last_day(), |last| last.max(self.last_day()))
     }
 
-    /// How much of it is there for the dinners from this day on; `None` when it is
-    /// not counted.
+    /// How much of it is there for the dinners from this day on, without what is kept
+    /// apart; `None` when it is not counted.
     fn left_on(&self, date: Date) -> Option<Supply> {
         let bought_for = self.item.bought_for.as_ref()?;
         if self.keeps_until < date {
-            return Some(Supply::default());
+            return Some(bought_for.supply.all_gone());
         }
         let last = self.uses.iter().rev().find(|used| used.date < date);
         Some(last.map_or(&bought_for.supply, |last| &last.left).clone())
+    }
+
+    /// Does it do for the next dinner, whatever that needs?
+    fn does_for_any(&self) -> bool {
+        let Some(bought_for) = &self.item.bought_for else {
+            return true;
+        };
+        let last = self.uses.last().map(|last| &last.left);
+        last.unwrap_or(&bought_for.supply).dinners > 0
     }
 
     /// Gives a dinner what it asks for, or a part of it.
@@ -451,13 +539,23 @@ impl Stocked {
     }
 }
 
-/// What is ticked for a week while its dinners take from it.
+/// What was bought for a week while its dinners take from it: what is ticked together
+/// with what was put away and is kept apart.
+#[derive(Debug, Clone)]
 struct Basket {
     tick: Tick,
+    is_ticked: bool,
+    /// For how many more dinners the ticked part was bought, when another is at home.
+    ticked_dinners: u32,
+    /// The part of it that is at home, and under which food.
+    shelf: Option<(usize, Shelf)>,
     keeps_until: Date,
     /// What the dinners of the week that did not take anything yet need.
     waiting: Amounts,
     waiting_dinners: u32,
+    /// Is it for the dinners of the week, or for any? So it is with meat at home while
+    /// another piece for the same week is ticked or fresher: that one is not bad so soon.
+    is_for_week: bool,
     /// Does it have some for each of those dinners?
     is_for_all: bool,
     left: Amounts,
@@ -465,12 +563,16 @@ struct Basket {
 }
 
 impl Basket {
-    fn new(ticked: Ticked, needs: &[Need]) -> Self {
+    fn new(ticked: Ticked, shelf: Option<(usize, Shelf)>, needs: &[Need]) -> Self {
         let Ticked { tick, keeps_until } = ticked;
         let mut basket = Self {
+            is_ticked: true,
+            ticked_dinners: 0,
+            shelf,
             keeps_until,
             waiting: Amounts::new(),
             waiting_dinners: 0,
+            is_for_week: true,
             is_for_all: false,
             left: tick.amounts.clone(),
             left_dinners: tick.dinners.unwrap_or(u32::MAX),
@@ -487,7 +589,8 @@ impl Basket {
     }
 
     fn is_for(&self, need: &Need) -> bool {
-        self.tick.key == need.key
+        self.is_for_week
+            && self.tick.key == need.key
             && need.date >= self.tick.since
             && need.date >= self.tick.week
             && need.date < self.tick.week.saturating_add(7.days())
@@ -507,16 +610,16 @@ impl Basket {
     /// What the dinner has to ask for elsewhere. What is ticked does for no other
     /// week, so all of it goes to the dinners of its own; what is too much for it
     /// the first of them take from the kitchen, of meat the last ones.
-    fn too_much(&self, need: &Need) -> Amounts {
+    /// `asked` is what it does not have yet.
+    fn too_much(&self, need: &Need, mut asked: Amounts) -> Amounts {
         // Which piece of meat was eaten must not depend on what is planned later: only
         // one of them is still good.
         let waiting = if self.spoils_soon() {
-            &need.amounts
+            &asked
         } else {
             &self.waiting
         };
         let more = less(waiting, &self.left);
-        let mut asked = need.asked();
         asked.retain(|unit, amount| {
             if unit == SOME {
                 let mut spoons = need.amounts.clone();
@@ -557,21 +660,89 @@ impl Basket {
     /// Once all are served: whoever lacks only a spoon is one of the dinners it was
     /// bought for, when it took a part of the spoons or one of them did not take
     /// anything.
-    fn give_a_spoon(&mut self, share: &mut Share) {
+    fn give_a_spoon(&mut self, date: Date, share: &mut Share) {
         let is_spoon = |lacks: &Amounts| !lacks.keys().any(|unit| is_sold(unit));
-        let is_new = share.basket.is_none();
-        if (!is_new || self.left_dinners > 0) && share.lacks.as_ref().is_some_and(is_spoon) {
-            self.left_dinners = self.left_dinners.saturating_sub(is_new.into());
-            add_amounts(
-                share.basket.get_or_insert_default(),
-                &share.lacks.take().unwrap_or_default(),
-            );
+        let shelf = self.shelf.as_mut().map(|(_, shelf)| shelf);
+        let is_new = share.basket.is_none() && !shelf.as_ref().is_some_and(|it| it.took(date));
+        let is_unused = self.left_dinners > 0 || self.ticked_dinners > 0;
+        if (is_new && !is_unused) || !share.lacks.as_ref().is_some_and(is_spoon) {
+            return;
+        }
+        self.left_dinners = self.left_dinners.saturating_sub(is_new.into());
+        let spoon = share.lacks.take().unwrap_or_default();
+        match shelf {
+            Some(shelf) if !self.is_ticked || shelf.has_some() => {
+                shelf.take(date, &Amounts::new());
+                add_amounts(&mut share.home, &spoon);
+                share.rest.clone_from(&share.basket);
+            }
+            _ => {
+                self.ticked_dinners = self.ticked_dinners.saturating_sub(is_new.into());
+                add_amounts(share.basket.get_or_insert_default(), &spoon);
+            }
         }
     }
 
     fn pass(&mut self, need: &Need) {
         self.waiting = less(&self.waiting, &need.amounts);
         self.waiting_dinners -= 1;
+    }
+
+    /// Tells what of the food that the dinner took is from home, which is taken first,
+    /// and what is from what is ticked.
+    fn divide(&mut self, date: Date, taken: Amounts) -> (Option<Amounts>, Option<Amounts>) {
+        let Some((_, shelf)) = &mut self.shelf else {
+            return (None, Some(taken));
+        };
+        let home = common(&taken, shelf.amounts_left());
+        let rest = less(&taken, &home);
+        let is_home = !home.is_empty() || (rest.is_empty() && shelf.has_some());
+        if (self.is_ticked && !is_home) || !rest.is_empty() {
+            self.ticked_dinners = self.ticked_dinners.saturating_sub(1);
+        }
+        if self.is_ticked && !is_home {
+            return (None, Some(rest));
+        }
+        shelf.take(date, &home);
+        (Some(home), (!rest.is_empty()).then_some(rest))
+    }
+
+    /// Does what is at home do for a dinner that the food is not for? Until then.
+    fn shelf_for(&self, need: &[Food], foods: &[Stocked], date: Date) -> Option<&Shelf> {
+        let (food, shelf) = self.shelf.as_ref()?;
+        let there = &foods[*food].item.food;
+        let is_good = date >= self.tick.since && date <= shelf.keeps_until;
+        let is_it = need.iter().all(|part| there.does_for(part));
+        (is_good && is_it).then_some(shelf)
+    }
+
+    /// What of this the dinners of the week leave to others.
+    fn spare(&self, shelf: &Shelf, asked: &Amounts) -> Amounts {
+        let spare = less(&self.left, &self.waiting);
+        let mut spare = common(asked, &common(&spare, shelf.amounts_left()));
+        let is_enough =
+            has_a_spoon(shelf.amounts_left()) || self.left_dinners > self.waiting_dinners;
+        if asked.contains_key(SOME) && shelf.has_some() && is_enough {
+            spare.insert(SOME.to_owned(), asked[SOME]);
+        }
+        spare
+    }
+
+    fn give_away(&mut self, date: Date, spare: &Amounts) {
+        let mut sold = spare.clone();
+        sold.remove(SOME);
+        // A spoon of what was bought by an amount uses nothing up.
+        let is_by_amount = self.tick.amounts.keys().any(|unit| is_sold(unit));
+        if let Some((_, shelf)) = &mut self.shelf
+            && !spare.is_empty()
+            && !(sold.is_empty() && is_by_amount)
+        {
+            if !shelf.took(date) {
+                self.left_dinners = self.left_dinners.saturating_sub(1);
+            }
+            shelf.take(date, &sold);
+            self.left = less(&self.left, &sold);
+        }
     }
 }
 
@@ -588,6 +759,7 @@ impl Stock {
         let ticks = store.ticks()?.into_iter();
         let mut stock = Self {
             foods,
+            baskets: Vec::new(),
             shares: HashMap::new(),
             ticks: ticks.map(|tick| Ticked::new(tick, &placements)).collect(),
         };
@@ -623,18 +795,21 @@ impl Stock {
             })
             .filter(|need| !need.asked().is_empty())
             .collect();
-        let ticks = stock.ticks.iter().cloned();
-        let mut baskets: Vec<Basket> = ticks.map(|tick| Basket::new(tick, &needs)).collect();
+        stock.fill_baskets(&needs, &placements);
         for need in &needs {
-            let basket = baskets.iter_mut().find(|basket| basket.is_for(need));
-            stock.serve(need, basket);
+            stock.serve(need);
         }
         for need in &needs {
-            let basket = baskets.iter_mut().find(|basket| basket.is_for(need));
+            let basket = stock.baskets.iter_mut().find(|basket| basket.is_for(need));
             if let (Some(basket), Some(share)) =
                 (basket, stock.shares.get_mut(&(need.date, need.key.clone())))
             {
-                basket.give_a_spoon(share);
+                basket.give_a_spoon(need.date, share);
+            }
+        }
+        for basket in std::mem::take(&mut stock.baskets) {
+            if let Some((food, shelf)) = basket.shelf {
+                stock.foods[food].shelves.push(shelf);
             }
         }
         for need in all.iter().filter(|need| had_by(need).is_some()) {
@@ -643,21 +818,87 @@ impl Stock {
         Ok(stock)
     }
 
-    /// Finds the food for a dinner.
-    fn serve(&mut self, need: &Need, basket: Option<&mut Basket>) {
-        let food = Food::from_key(&need.key);
-        let is_older_at_home = |basket: &Basket| {
-            let mut fitting = self.fitting(&food, need.date).into_iter();
-            fitting.any(|index| self.foods[index].keeps_until <= basket.keeps_until)
-        };
-        let asked = match &basket {
-            // The meat that is bad first is eaten first.
-            Some(basket) if !basket.spoils_soon() || !is_older_at_home(basket) => {
-                basket.too_much(need)
+    /// What is ticked and what is kept apart, by the weeks it was bought for.
+    fn fill_baskets(&mut self, needs: &[Need], placements: &HashMap<String, String>) {
+        let mut ticks = self.ticks.clone();
+        for (index, Stocked { item, .. }) in self.foods.iter().enumerate() {
+            let Some(BoughtFor { since, .. }) = item.bought_for else {
+                continue;
+            };
+            for kept in &item.kept {
+                let key = item.food.key();
+                let is_it =
+                    |ticked: &Ticked| ticked.tick.week == kept.week && ticked.tick.key == key;
+                let same = ticks.iter().position(is_it);
+                let spoils_soon = self.foods[index].spoils_soon;
+                let mut others = item.kept.iter();
+                let is_fresher = |it: &Kept| it.week == kept.week && it.until > kept.until;
+                let is_for_week = !spoils_soon || (same.is_none() && !others.any(is_fresher));
+                let known = same.filter(|_| is_for_week).map(|at| ticks.swap_remove(at));
+                let is_ticked = known.is_some();
+                let mut both = known.unwrap_or_else(|| Ticked {
+                    tick: Tick {
+                        week: kept.week,
+                        key,
+                        name: item.name.clone(),
+                        amounts: Amounts::new(),
+                        since,
+                        last_dinner: Some(kept.until),
+                        dinners: Some(0),
+                    },
+                    keeps_until: Date::MIN,
+                });
+                let ticked_dinners = both.tick.dinners.unwrap_or_default();
+                add_amounts(&mut both.tick.amounts, &kept.amounts);
+                if let Some(dinners) = &mut both.tick.dinners {
+                    *dinners = dinners.saturating_add(kept.dinners);
+                }
+                let keeps_until = keeps_from(kept.until, item, placements);
+                both.keeps_until = match spoils_soon {
+                    true => keeps_until,
+                    false => Date::MAX,
+                };
+                let shelf = Some((index, Shelf::new(kept.clone(), keeps_until)));
+                let needs = if is_for_week { needs } else { &[] };
+                self.baskets.push(Basket {
+                    is_ticked,
+                    is_for_week,
+                    ticked_dinners,
+                    ..Basket::new(both, shelf, needs)
+                });
             }
-            _ => need.asked(),
+        }
+        let ticks = ticks.into_iter();
+        self.baskets
+            .extend(ticks.map(|tick| Basket::new(tick, None, needs)));
+    }
+
+    /// Finds the food for a dinner.
+    fn serve(&mut self, need: &Need) {
+        // Its own basket does not count as one that others leave something of.
+        let basket = self.baskets.iter().position(|basket| basket.is_for(need));
+        let mut basket = basket.map(|at| self.baskets.swap_remove(at));
+        let share = self.share_of(need, basket.as_mut());
+        self.baskets.extend(basket);
+        self.shares.insert((need.date, need.key.clone()), share);
+    }
+
+    fn share_of(&mut self, need: &Need, basket: Option<&mut Basket>) -> Share {
+        let food = Food::from_key(&need.key);
+        let asked = need.asked();
+        let mut given = match &basket {
+            // The meat that is bad first is eaten first.
+            Some(basket) if basket.spoils_soon() => {
+                self.take(&food, need.date, &asked, basket.keeps_until)
+            }
+            _ => Amounts::new(),
         };
-        let mut given = self.take(&food, need.date, &asked);
+        let asked = less(&asked, &given);
+        let asked = match &basket {
+            Some(basket) => basket.too_much(need, asked),
+            None => asked,
+        };
+        add_amounts(&mut given, &self.take(&food, need.date, &asked, Date::MAX));
         if need.is_vague() && given.keys().any(|unit| is_sold(unit)) {
             // Who has some of it by an amount has a spoon of it, too.
             given.insert(SOME.to_owned(), 1.0);
@@ -665,69 +906,96 @@ impl Stock {
         let home = need.part(&given);
         let rest = Some(less(&need.amounts, &home));
         let rest = rest.filter(|_| !less(&need.asked(), &given).is_empty());
-        let (basket, lacks) = match (basket, &rest) {
-            (Some(basket), Some(rest)) => {
-                let taken = basket.take(need, rest);
-                basket.pass(need);
-                taken
-            }
-            (Some(basket), None) => {
-                basket.pass(need);
-                (None, None)
-            }
-            (None, rest) => (None, rest.clone()),
-        };
-        let share = Share {
+        let mut share = Share {
             home,
+            lacks: rest.clone(),
             rest,
-            basket,
-            lacks,
+            basket: None,
             had: None,
         };
-        self.shares.insert((need.date, need.key.clone()), share);
+        let Some(basket) = basket else {
+            return share;
+        };
+        if let Some(rest) = &share.rest {
+            let (taken, lacks) = basket.take(need, rest);
+            let taken = taken.map(|taken| basket.divide(need.date, taken));
+            let (kept, ticked) = taken.unwrap_or_default();
+            if kept.is_some() || !basket.is_ticked {
+                let mut elsewhere = lacks.clone();
+                if let Some(ticked) = &ticked {
+                    add_amounts(elsewhere.get_or_insert_default(), ticked);
+                }
+                // Also the spoon that comes along with what is kept.
+                let kept = less(rest, elsewhere.as_ref().unwrap_or(&Amounts::new()));
+                add_amounts(&mut share.home, &kept);
+                share.rest = elsewhere;
+            }
+            share.basket = ticked;
+            share.lacks = lacks;
+        }
+        basket.pass(need);
+        share
     }
 
     /// What the food at home gives to a dinner that asks for this. What is there of
     /// foods written together as one does for them once; of the rest all have to be
-    /// there, and nothing is taken of one without the others.
-    fn take(&mut self, food: &Food, date: Date, asked: &Amounts) -> Amounts {
+    /// there, and nothing is taken of one without the others. Only what is bad by `limit`
+    /// is taken, or may be.
+    fn take(&mut self, food: &Food, date: Date, asked: &Amounts, limit: Date) -> Amounts {
         let parts = food.parts();
-        let mut whole = self.fitting(&parts[0], date);
-        whole.retain(|index| {
-            let there = &self.foods[*index].item.food;
-            parts.iter().all(|part| there.does_for(part))
-        });
-        let mut given = self.take_of(&whole, date, asked);
+        let mut given = self.take_of(&parts, date, asked, limit);
         let rest = less(asked, &given);
         if parts.len() > 1 && !rest.is_empty() {
-            let before = self.foods.clone();
+            let before = (self.foods.clone(), self.baskets.clone());
             let take_each = |stock: &mut Self, asked: Amounts| {
                 parts.iter().fold(asked, |asked, part| {
-                    stock.take_of(&stock.fitting(part, date), date, &asked)
+                    stock.take_of(slice::from_ref(part), date, &asked, limit)
                 })
             };
             let all_have = take_each(self, rest);
-            self.foods = before;
+            (self.foods, self.baskets) = before;
             add_amounts(&mut given, &take_each(self, all_have));
         }
         given
     }
 
-    fn take_of(&mut self, foods: &[usize], date: Date, asked: &Amounts) -> Amounts {
-        let mut missing = asked.clone();
-        for index in foods {
-            if missing.is_empty() {
-                break;
+    /// The same from foods that do for all these parts at once.
+    fn take_of(&mut self, parts: &[Food], date: Date, asked: &Amounts, limit: Date) -> Amounts {
+        // What the dinners that a purchase is kept for leave comes after the food that does
+        // for a dinner of any size. That way it changes nothing of what that does for,
+        // however much is put away. It is older than what is bought after it.
+        let (whatever, mut by_amounts): (Vec<usize>, Vec<usize>) = self
+            .fitting(parts, date)
+            .into_iter()
+            .partition(|index| self.foods[*index].does_for_any());
+        by_amounts.retain(|index| self.foods[*index].keeps_until <= limit);
+        let mut given = Amounts::new();
+        self.take_in_turn(&whatever, date, asked, &mut given);
+        for basket in &mut self.baskets {
+            let shelf = basket.shelf_for(parts, &self.foods, date);
+            if let Some(shelf) = shelf.filter(|shelf| shelf.keeps_until <= limit) {
+                let spare = basket.spare(shelf, &less(asked, &given));
+                basket.give_away(date, &spare);
+                add_amounts(&mut given, &spare);
             }
-            let taken = self.foods[*index].take(date, &missing);
-            missing = less(&missing, &taken);
         }
-        less(asked, &missing)
+        self.take_in_turn(&by_amounts, date, asked, &mut given);
+        given
     }
 
-    /// The foods that do for a dinner: the very same one first, then what does not
-    /// run out.
-    fn fitting(&self, food: &Food, date: Date) -> Vec<usize> {
+    fn take_in_turn(&mut self, foods: &[usize], date: Date, asked: &Amounts, given: &mut Amounts) {
+        for index in foods {
+            let missing = less(asked, given);
+            if missing.is_empty() {
+                return;
+            }
+            add_amounts(given, &self.foods[*index].take(date, &missing));
+        }
+    }
+
+    /// The foods that do for a dinner, for all these parts at once: the very same one
+    /// first, then what does not run out.
+    fn fitting(&self, parts: &[Food], date: Date) -> Vec<usize> {
         let is_there = |stocked: &Stocked| {
             let since = stocked.item.bought_for.as_ref().map(|left| left.since);
             since.is_none_or(|since| since <= date) && date <= stocked.keeps_until
@@ -735,12 +1003,13 @@ impl Stock {
         let mut fitting: Vec<usize> = (0..self.foods.len())
             .filter(|index| {
                 let stocked = &self.foods[*index];
-                is_there(stocked) && stocked.item.food.does_for(food)
+                let there = &stocked.item.food;
+                is_there(stocked) && parts.iter().all(|part| there.does_for(part))
             })
             .collect();
         fitting.sort_unstable_by_key(|index| {
             let item = &self.foods[*index].item;
-            (item.food != *food, item.bought_for.is_some(), item.id)
+            (item.food != parts[0], item.bought_for.is_some(), item.id)
         });
         fitting
     }
@@ -782,6 +1051,14 @@ impl Stock {
         }
     }
 
+    /// What of its share at home the dinner of this day has from what is kept apart, by
+    /// the week and the day that was bought for.
+    #[cfg(test)]
+    pub fn kept_for(&self, date: Date) -> Vec<((Date, Date), Amounts)> {
+        let shelves = self.foods.iter().flat_map(|stocked| &stocked.shelves);
+        shelves.map(|shelf| shelf.taken_by(date)).collect()
+    }
+
     /// Writes down what is left of the counted food today, so that the dinners
     /// before do not matter any more.
     pub fn settle(&self, store: &Store, today: Date) -> Result<(), AppError> {
@@ -791,16 +1068,28 @@ impl Stock {
                 && let Some(supply) = stocked.left_on(today)
             {
                 let until = if supply.is_used_up() {
-                    stocked.last_day()
+                    stocked.last_day_of_supply()
                 } else {
                     bought_for.until
                 };
-                let left = BoughtFor {
+                let mut left = BoughtFor {
                     since: today,
                     supply,
                     until,
                 };
+                let shelves = &stocked.shelves;
+                let kept = shelves.iter().filter_map(|shelf| shelf.settled(today));
+                let kept: Vec<Kept> = kept.collect();
+                if left.supply.is_used_up()
+                    && kept.is_empty()
+                    && let Some(last) = shelves.iter().max_by_key(|shelf| shelf.last_day())
+                {
+                    (left.supply, left.until) = last.gone(today);
+                }
                 store.settle_pantry(stocked.item.id, &left)?;
+                if !shelves.is_empty() {
+                    store.settle_kept(stocked.item.id, &kept)?;
+                }
             }
         }
         Ok(())
@@ -852,6 +1141,12 @@ impl Stock {
                     if date > stocked.last_day() || !stocked.item.food.does_for(part) {
                         continue;
                     }
+                    for shelf in stocked.shelves.iter().filter(|it| date <= it.keeps_until) {
+                        missing = less(&missing, shelf.amounts_left());
+                        if shelf.has_some() {
+                            missing.remove(SOME);
+                        }
+                    }
                     let taken = match stocked.left_on(date) {
                         None => Taken::Whatever,
                         Some(mut left) => left.take(&missing, true),
@@ -874,7 +1169,10 @@ impl Stock {
             let recent = bought_for.filter(|left| is_recent(left.until));
             let last = stocked.uses.last().map(|last| &last.left);
             let left = recent.map(|bought_for| last.unwrap_or(&bought_for.supply));
-            !stocked.item.frozen && left.is_some_and(|left| !left.is_little())
+            // What somebody only typed was not bought for any dinner.
+            let is_left = left.is_some_and(|left| !left.is_little() && !left.is_said());
+            let mut shelves = stocked.shelves.iter();
+            !stocked.item.frozen && (is_left || shelves.any(|shelf| shelf.is_left_over(is_recent)))
         });
         let mut left: Vec<Left> = at_home
             .map(|stocked| Left {
@@ -1020,7 +1318,7 @@ mod tests {
         }
 
         fn add(&self, name: &str, today: i64) {
-            add(&self.store, [name].into_iter(), day(today)).expect("added");
+            keep_always(&self.store, [name].into_iter(), day(today)).expect("added");
         }
 
         /// (name, until, likely gone, to be used up) as shown on a day.

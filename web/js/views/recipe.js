@@ -22,9 +22,10 @@ export async function recipe({ today }, id, who, date) {
     location.hash = '#/jidla/tipy';
   };
   return h('section', {},
-    meal.photo && h('div', { class: 'plate served' }, photo(meal)),
-    h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
-    h('p', { class: 'meta' }, dotted(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé')),
+    h('div', { class: meal.photo ? 'plate served' : 'plate' },
+      photo(meal),
+      h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
+      h('p', { class: 'meta' }, dotted(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé'))),
     cookLink(meal, who, date),
     h('div', { class: 'quiet' }, h('button', { class: 'button', onclick: () => openPlacing(meal, today) }, 'Naplánovat')),
     recipeBody(meal),

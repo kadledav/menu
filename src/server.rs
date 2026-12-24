@@ -8,6 +8,7 @@
 //! therefore cannot keep anybody out.
 
 use std::io;
+use std::net::IpAddr;
 use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, ready};
@@ -77,10 +78,11 @@ pub async fn serve(
             () = &mut stop => break,
         };
         match accepted {
-            Ok((stream, _)) => {
+            Ok((stream, address)) => {
                 connections.make_room(limits.connections);
                 let activity = Arc::new(Activity::new());
-                let served = graceful.watch(connection(stream, app.clone(), &activity));
+                let served =
+                    graceful.watch(connection(stream, address.ip(), app.clone(), &activity));
                 connections.add(within_limits(served, activity.clone(), limits), activity);
                 // Even in a flood every connection gets its turn.
                 yield_now().await;
@@ -129,6 +131,7 @@ impl Connections {
 
 fn connection(
     stream: TcpStream,
+    address: IpAddr,
     app: Router,
     activity: &Arc<Activity>,
 ) -> impl GracefulConnection<Error = hyper::Error> + Send + use<> {
@@ -141,6 +144,7 @@ fn connection(
     let service = service_fn(move |mut request: Request<Incoming>| {
         activity.head_complete();
         request.extensions_mut().insert(Pace(activity.clone()));
+        request.extensions_mut().insert(Peer(address));
         let answer = app.call(request);
         let activity = activity.clone();
         async move {
@@ -178,6 +182,10 @@ async fn within_limits(
     })
     .await;
 }
+
+/// Comes with every request: the other end of its connection, which may be a proxy.
+#[derive(Clone, Copy)]
+pub struct Peer(pub IpAddr);
 
 /// Comes with every request, for a handler that lets others wait for it.
 #[derive(Clone)]

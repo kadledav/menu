@@ -7,13 +7,12 @@ use jiff::civil::Date;
 use serde::Serialize;
 
 use crate::dates::{days_between, is_workday};
+use crate::dish::Dish;
 use crate::error::AppError;
-use crate::food::Food;
-use crate::ingredient::needed_foods;
-use crate::picker::{self, Candidate, Wish};
+use crate::picker::{self, Candidate, FromHome, Wish};
 use crate::refusal::Refusals;
 use crate::stock::Stock;
-use crate::store::{Meal, PlanDay, Store, Taste, Traits};
+use crate::store::{Meal, PlanDay, Settings, Store, Taste, Traits, Who};
 use crate::text::fold;
 
 /// Dinners further away make no difference to a pick.
@@ -52,9 +51,13 @@ pub struct Suggestion {
     pub days_since: Option<i32>,
     /// It was never eaten, and the plan goes back far enough to say so.
     pub never_eaten: bool,
-    /// How many of its `ingredients` are at home on that date.
+    /// How many of its `ingredients` are at home on that date, both without salt, oil
+    /// and other basics.
     pub at_home: usize,
     pub ingredients: usize,
+    /// Names of what is not at home. Basics are among them only once the household said
+    /// which ones it always has.
+    pub missing: Vec<String>,
     /// Names of the food to be used up that it needs.
     pub uses_up: Vec<String>,
     /// It is offered for a working day, though it takes long.
@@ -87,11 +90,12 @@ impl NewDishes {
 pub struct Offers<'a> {
     store: &'a Store,
     /// Tips among them only when they were asked for.
-    meals: Vec<(Meal, Vec<Food>)>,
+    dishes: Vec<Dish>,
     alike: HashMap<i64, Traits>,
     refused: Refusals,
     plan: Vec<PlanDay>,
     stock: Stock,
+    settings: Settings,
 }
 
 impl<'a> Offers<'a> {
@@ -106,16 +110,13 @@ impl<'a> Offers<'a> {
         if with_tips {
             meals.extend(store.tips()?);
         }
-        let with_foods = |meal: Meal| {
-            let foods = needed_foods(&meal.data.ingredients);
-            (meal, foods)
-        };
         Ok(Self {
             store,
-            meals: meals.into_iter().map(with_foods).collect(),
+            dishes: meals.into_iter().map(Dish::new).collect(),
             alike: comparable(store.traits()?),
             refused: Refusals::in_force(store, today)?,
             stock: Stock::planned(store, &plan)?,
+            settings: store.settings()?,
             plan,
         })
     }
@@ -128,7 +129,7 @@ impl<'a> Offers<'a> {
     }
 
     pub fn is_tip(&self, id: i64) -> bool {
-        self.find(id).is_some_and(|(meal, _)| meal.tip)
+        self.find(id).is_some_and(|dish| dish.meal.tip)
     }
 
     /// Picks from the family's own meals, or from all when given `new` ones.
@@ -141,37 +142,38 @@ impl<'a> Offers<'a> {
     ) -> Option<i64> {
         let chance = new.map_or(0.0, NewDishes::chance);
         if chance > 0.0 && random() < chance {
-            let tip = picker::pick(&self.candidates(date, true), wish, &mut random);
+            let tip = picker::pick(&self.candidates(date, wish, true), wish, &mut random);
             if tip.is_some() {
                 return tip;
             }
         }
-        let own = picker::pick(&self.candidates(date, false), wish, &mut random);
+        let own = picker::pick(&self.candidates(date, wish, false), wish, &mut random);
         // Better a new dish than none, when they are welcome.
         own.or_else(|| match chance > 0.0 {
-            true => picker::pick(&self.candidates(date, true), wish, random),
+            true => picker::pick(&self.candidates(date, wish, true), wish, random),
             false => None,
         })
     }
 
     /// How many own meals can be picked without a repeat.
     pub fn choice(&self, date: Date, wish: &Wish) -> usize {
-        picker::choice(&self.candidates(date, false), wish)
+        picker::choice(&self.candidates(date, wish, false), wish)
     }
 
     /// How many own meals fit at all.
     pub fn fitting(&self, date: Date, wish: &Wish) -> usize {
-        picker::fitting(&self.candidates(date, false), wish)
+        picker::fitting(&self.candidates(date, wish, false), wish)
     }
 
     /// The own meal that fits when no other does.
     pub fn only_fitting(&self, date: Date, wish: &Wish) -> Option<i64> {
-        picker::only_fitting(&self.candidates(date, false), wish)
+        picker::only_fitting(&self.candidates(date, wish, false), wish)
     }
 
-    /// A meal with the reasons for it.
-    pub fn suggestion(&self, id: i64, date: Date) -> Result<Suggestion, AppError> {
-        let (meal, foods) = self.find(id).ok_or(AppError::NotFound)?;
+    /// A meal with the reasons for it, for those who will eat it.
+    pub fn suggestion(&self, id: i64, date: Date, who: Who) -> Result<Suggestion, AppError> {
+        let dish = self.find(id).ok_or(AppError::NotFound)?;
+        let missing = dish.missing(&self.stock, date, self.settings.portions(who));
         let days_since = self
             .plan
             .iter()
@@ -179,13 +181,14 @@ impl<'a> Offers<'a> {
             .map(|day| days_between(day.date, date))
             .min();
         Ok(Suggestion {
-            meal: brief(meal),
+            meal: brief(&dish.meal),
             days_since,
             never_eaten: days_since.is_none() && self.has_history(date),
-            at_home: self.at_home(foods, date),
-            ingredients: foods.len(),
-            uses_up: self.stock.used_up_by(foods, date),
-            for_weekend: is_too_long(meal, date),
+            at_home: dish.deciding() - missing.deciding.len(),
+            ingredients: dish.deciding(),
+            uses_up: self.stock.used_up_by(dish.foods(), date),
+            for_weekend: is_too_long(&dish.meal, date),
+            missing: missing.names(&self.store.asked_staples()?),
         })
     }
 
@@ -195,13 +198,18 @@ impl<'a> Offers<'a> {
         first.is_some_and(|first| days_between(first, date) >= HISTORY_DAYS)
     }
 
-    fn find(&self, id: i64) -> Option<&(Meal, Vec<Food>)> {
-        self.meals.iter().find(|(meal, _)| meal.id == id)
+    fn find(&self, id: i64) -> Option<&Dish> {
+        self.dishes.iter().find(|dish| dish.meal.id == id)
     }
 
-    fn at_home(&self, foods: &[Food], date: Date) -> usize {
-        let is_there = |food: &&Food| self.stock.covers(food, date);
-        foods.iter().filter(is_there).count()
+    /// See `Candidate::at_home`. Nobody has to buy anything for a dish of basics alone.
+    fn share_at_home(&self, dish: &Dish, date: Date, who: Who) -> Option<f64> {
+        if dish.foods().is_empty() {
+            return None;
+        }
+        let missing = dish.missing(&self.stock, date, self.settings.portions(who));
+        let all = dish.deciding().max(1) as f64;
+        Some(1.0 - missing.deciding.len() as f64 / all)
     }
 
     /// When each meal was eaten the last time before the date.
@@ -217,15 +225,20 @@ impl<'a> Offers<'a> {
     }
 
     /// Without those that nobody wants any more.
-    fn candidates(&self, date: Date, tips: bool) -> Vec<Candidate> {
+    fn candidates(&self, date: Date, wish: &Wish, tips: bool) -> Vec<Candidate> {
+        let who = match wish.for_kids {
+            true => Who::Family,
+            false => Who::Two,
+        };
         let near = Nearby::of(date, &self.plan, &self.alike);
         let last = self.last_eaten(date);
         let dinners = self.plan.iter().filter(|day| day.meal_id.is_some());
         let first = dinners.map(|day| day.date).min().unwrap_or(date);
-        self.meals
+        self.dishes
             .iter()
-            .filter(|(meal, _)| meal.tip == tips && meal.taste != Some(Taste::Never))
-            .map(|(meal, foods)| {
+            .filter(|dish| dish.meal.tip == tips && dish.meal.taste != Some(Taste::Never))
+            .map(|dish| {
+                let meal = &dish.meal;
                 let alike = self.alike.get(&meal.id);
                 let group = alike.and_then(|alike| alike.group.as_deref());
                 let protein = alike.and_then(|alike| alike.protein.as_ref());
@@ -245,9 +258,11 @@ impl<'a> Offers<'a> {
                     refused: self.refused.of(meal.id, date),
                     liked: meal.taste == Some(Taste::Often),
                     too_long: is_too_long(meal, date),
-                    at_home: self.at_home(foods, date),
-                    ingredients: foods.len(),
-                    uses_up: self.stock.used_up_by(foods, date).len(),
+                    at_home: match wish.from_home {
+                        FromHome::Anything => None,
+                        FromHome::Rather | FromHome::Only => self.share_at_home(dish, date, who),
+                    },
+                    uses_up: self.stock.used_up_by(dish.foods(), date).len(),
                 }
             })
             .collect()

@@ -8,12 +8,13 @@ mod tonight;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
@@ -22,15 +23,17 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use self::added::{Added, AddedMeals};
-use crate::auth::{Auth, SESSION_SECONDS};
+use crate::auth::{Auth, Client, SESSION_SECONDS};
 use crate::config::Config;
 use crate::dates::monday_of;
 use crate::error::AppError;
 use crate::moving::{Move, move_dinner};
 use crate::need::needs_of;
+use crate::pasted;
 use crate::placing::{Place, place_meal};
 use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest};
 use crate::recipe::{Kitchen, Recipe, recipe};
+use crate::server::Peer;
 use crate::shopping::{forget_stocked, note_eaten};
 use crate::stock::{self, Stock, StockedFood};
 use crate::store::{Editor, MealData, Settings, Store, Traits, Who};
@@ -131,6 +134,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/settings", put(set_settings))
         .route("/meals", get(meals).post(add_meal))
         .route("/meals/names", post(add_names))
+        .route("/meals/read", post(read_recipe))
         .route("/meals/found", get(find_meals))
         .route("/tips", get(tips))
         .route(
@@ -147,6 +151,7 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/meals/{id}/ours", post(adopt))
         .route("/meals/{id}/taste", put(tonight::say))
         .route("/today", get(tonight::today))
+        .route("/today/swaps", get(tonight::swaps))
         .route("/suggest", post(suggest))
         .route(
             "/refusals/{meal_id}",
@@ -178,7 +183,10 @@ pub fn router(config: Config, store: Store) -> Router {
         .nest("/api", private.route("/login", login))
         .fallback(get(assets::serve))
         .layer(from_fn_with_state(app.clone(), check_request))
-        // Outside the host check: the container asks for it by address.
+        // Outside the host check: the container asks for it by address. It says only
+        // that the server answers, not that the disk is well: a restart would not mend
+        // that, and a proxy that leaves out unhealthy containers would take away the
+        // recipes too, which can still be read then.
         .route("/healthz", get(|| async { "ok" }))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(app)
@@ -207,6 +215,13 @@ async fn check_request(State(app): Shared, request: Request, next: Next) -> Resp
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    // Nobody else gets to read about the household from what a browser or a proxy keeps.
+    // The pages keep what they need offline themselves.
+    let caching = if request.uri().path().starts_with("/api/") {
+        "no-store"
+    } else {
+        "no-cache"
+    };
     let is_outdated = text(API_HEADER).is_some_and(|version| version != API_VERSION);
     let mut response = if is_outdated {
         reopen("Aplikace je na serveru v jiné verzi. Načtěte stránku znovu.")
@@ -230,7 +245,7 @@ async fn check_request(State(app): Shared, request: Request, next: Next) -> Resp
     }
     headers
         .entry(header::CACHE_CONTROL)
-        .or_insert(HeaderValue::from_static("no-cache"));
+        .or_insert(HeaderValue::from_static(caching));
     response
 }
 
@@ -284,8 +299,18 @@ struct Login {
     password: String,
 }
 
-async fn login(State(app): Shared, Json(form): Json<Login>) -> Result<Response, AppError> {
-    let token = app.auth.login(&*app.store()?, &form.password, now())?;
+async fn login(
+    State(app): Shared,
+    peer: Option<Extension<Peer>>,
+    headers: HeaderMap,
+    Json(form): Json<Login>,
+) -> Result<Response, AppError> {
+    let peer = peer.map(|Extension(Peer(address))| address);
+    // With a public host the cookie needs HTTPS, so there is a proxy.
+    let client = Client::new(peer, &headers, app.public_host.is_some());
+    let token = app
+        .auth
+        .login(&*app.store()?, client, &form.password, now())?;
     let cookie = app.cookie(&token, SESSION_SECONDS)?;
     Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
 }
@@ -313,6 +338,7 @@ async fn start(State(app): Shared) -> Answer<Value> {
     Ok(Json(json!({
         "today": today,
         "monday": monday_of(today),
+        "week": planner::week_ahead(&store.plan()?, today),
         "settings": settings,
         "portions": {
             "two": settings.portions(Who::Two),
@@ -338,12 +364,30 @@ async fn set_settings(
 
 // ── meals ──────────────────────────────────────────────────────────────────
 
-async fn meals(State(app): Shared) -> Answer<Value> {
-    Ok(Json(json!(app.store()?.meals()?)))
+#[derive(Deserialize)]
+struct Listing {
+    /// Without the recipes, which the pages do not need in a list. The import and pages
+    /// from before version 0.7 do not ask for it and get everything.
+    #[serde(default)]
+    brief: bool,
 }
 
-async fn tips(State(app): Shared) -> Answer<Value> {
-    Ok(Json(json!(app.store()?.tips()?)))
+async fn meals(State(app): Shared, Query(listing): Query<Listing>) -> Result<Response, AppError> {
+    let store = app.store()?;
+    Ok(if listing.brief {
+        Json(store.meals_in_brief()?).into_response()
+    } else {
+        Json(store.meals()?).into_response()
+    })
+}
+
+async fn tips(State(app): Shared, Query(listing): Query<Listing>) -> Result<Response, AppError> {
+    let store = app.store()?;
+    Ok(if listing.brief {
+        Json(store.tips_in_brief()?).into_response()
+    } else {
+        Json(store.tips()?).into_response()
+    })
 }
 
 #[derive(Deserialize)]
@@ -410,6 +454,23 @@ struct NewMeal {
     traits: Traits,
     #[serde(flatten)]
     data: MealData,
+}
+
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
+/// Only takes the text apart for the form, nothing is saved.
+async fn read_recipe(text: Result<Json<Text>, JsonRejection>) -> Response {
+    let read = match text {
+        Ok(Json(Text { text })) => pasted::read(&text),
+        // Too long for any request.
+        Err(refused) if refused.status() == StatusCode::PAYLOAD_TOO_LARGE => None,
+        Err(refused) => return refused.into_response(),
+    };
+    let too_long = || AppError::invalid("Text je příliš dlouhý. Vložte jen jeden recept.");
+    read.map(Json).ok_or_else(too_long).into_response()
 }
 
 /// Answers `again` when an earlier attempt of the form already added the meal.
@@ -629,14 +690,22 @@ async fn pantry(State(app): Shared) -> Answer<Vec<StockedFood>> {
 struct Food {
     /// One or more foods, separated by commas or lines.
     names: String,
+    /// They have it all the time. Otherwise it is there now.
+    #[serde(default)]
+    always: bool,
 }
 
 async fn add_to_pantry(State(app): Shared, Json(food): Json<Food>) -> Answer<Vec<StockedFood>> {
     let today = app.today();
     let items = app.store()?.atomically(|store| {
         stock::forget_gone(store, today)?;
+        note_eaten(store, today)?;
         let names = food.names.split([',', '\n']);
-        stock::add(store, names.filter(|name| !name.trim().is_empty()), today)?;
+        let names = names.filter(|name| !name.trim().is_empty());
+        match food.always {
+            true => stock::keep_always(store, names, today)?,
+            false => stock::say(store, names, today)?,
+        }
         forget_stocked(store)?;
         stock::foods(store, today)
     })?;
@@ -665,6 +734,7 @@ async fn change_food(
             use_up,
             still_there,
         } = change;
+        note_eaten(store, today)?;
         stock::change(store, id, revision, use_up, still_there, today)?;
         stock::foods(store, today)
     })?;
@@ -682,8 +752,11 @@ async fn remove_from_pantry(
     Path(id): Path<i64>,
     Query(shown): Query<Shown>,
 ) -> Result<StatusCode, AppError> {
-    app.store()?
-        .atomically(|store| store.remove_from_pantry(id, shown.revision))?;
+    let today = app.today();
+    app.store()?.atomically(|store| {
+        note_eaten(store, today)?;
+        store.remove_from_pantry(id, shown.revision)
+    })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -691,9 +764,11 @@ async fn remove_from_pantry(
 async fn staples(State(app): Shared) -> Answer<Value> {
     let today = app.today();
     let store = app.store()?;
+    let missing = stock::missing_staples(&store)?.into_iter();
+    let missing: Vec<String> = missing.map(|staple| staple.name).collect();
     Ok(Json(json!({
         "always": stock::always_there(&store, today)?,
-        "missing": stock::missing_staples(&store)?,
+        "missing": missing,
     })))
 }
 
@@ -704,6 +779,9 @@ struct Staples {
     /// What they do not have always any more.
     #[serde(default)]
     removed: Vec<Removed>,
+    /// Names of all that was asked about. None when that was every one missing: in the
+    /// list of what they always have, and on pages from before version 0.7.
+    asked: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -720,12 +798,14 @@ async fn set_staples(
 ) -> Result<StatusCode, AppError> {
     let today = app.today();
     app.store()?.atomically(|store| {
+        note_eaten(store, today)?;
         for food in &staples.removed {
             store.remove_from_pantry(food.id, food.revision)?;
         }
-        stock::add(store, staples.names.iter().map(String::as_str), today)?;
-        forget_stocked(store)?;
-        store.set_staples_known()
+        let asked = staples.asked.as_deref();
+        stock::note_asked(store, asked)?;
+        stock::keep_always(store, staples.names.iter().map(String::as_str), today)?;
+        forget_stocked(store)
     })?;
     Ok(StatusCode::NO_CONTENT)
 }

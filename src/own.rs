@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::amounts::{Amounts, at_least, covers, less};
 use crate::error::AppError;
 use crate::food::key_of;
-use crate::ingredient::{Quantity, Unit, parse_lines};
+use crate::ingredient::{Quantity, Unit, typed};
 use crate::store::{OwnItem, OwnPurchase, PANTRY_NAME_CHARS, Store};
 use crate::text::fold;
 
@@ -52,9 +52,7 @@ struct Typed {
 
 fn read(text: &str) -> Result<Typed, AppError> {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let item = parse_lines(&line)
-        .pop()
-        .filter(|item| !fold(&item.name).is_empty());
+    let item = typed(&line).filter(|item| !fold(&item.name).is_empty());
     let Some(item) = item else {
         return Err(AppError::invalid("Napište, co se má koupit."));
     };

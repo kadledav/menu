@@ -217,6 +217,13 @@ globalThis.visualViewport?.addEventListener('resize', () => {
   }
 });
 
+// Safari may stay scrolled past the end of a page that got shorter. The tab bar is drawn
+// in its place then, but taps on it go to the empty page under it.
+new ResizeObserver(() => {
+  const end = Math.max(0, document.documentElement.scrollHeight - innerHeight);
+  if (scrollY > end) scrollTo({ top: end, behavior: 'instant' });
+}).observe(document.body);
+
 tabs.append(...TABS.map(([address, label, image]) =>
   h('a', { href: `#/${address}`, 'data-tab': address }, icon(image), h('span', {}, label))));
 addEventListener('hashchange', () => show());

@@ -9,6 +9,8 @@ import { addDays, dayMonth, mondayOf, onDay, shortDay, tied, weekday } from '../
 /** Plans change by a few days, not by more. */
 const DAYS_AHEAD = 7;
 
+const NOT_PUT_BACK = 'Jídelníček mezitím změnil někdo jiný, proto se nic nevrátilo. Teď vidíte, co platí.';
+
 /** The days from today on, at least to the end of the week with `date`. */
 async function daysAround(date, today) {
   const sunday = addDays(mondayOf(date), 6);
@@ -90,7 +92,7 @@ async function putBack(day, meal, free) {
   const now = (date) => days.find((other) => other.date === date);
   const [here, there] = [now(day.date), free && now(free.date)];
   if ((here.meal && here.meal.id !== meal.id) || (there && there.meal?.id !== day.meal.id)) {
-    throw new Conflict('Jídelníček mezitím změnil někdo jiný, proto se nic nevrátilo. Teď vidíte, co platí.');
+    throw new Conflict(NOT_PUT_BACK);
   }
   const { who, portions } = day;
   const emptied = await put(`/day/${day.date}`, { who, portions, meal_id: free ? null : day.meal.id, revision: here.revision });
@@ -99,6 +101,37 @@ async function putBack(day, meal, free) {
   await post('/move', { from: shown(there), to: shown(emptied), nobody_cooks: false });
   if (there.who === free.who && there.portions === free.portions) return;
   await put(`/day/${free.date}`, { who: free.who, portions: free.portions, meal_id: null, revision: there.revision + 1 });
+}
+
+/**
+ * Tonight, the day `tonight`, gets the dinner of `other`, and that day the one of tonight,
+ * if there is any. Answers what happened and how to take it back.
+ */
+export async function swapTonight(tonight, other) {
+  await post('/move', { from: shown(other), to: shown(tonight), nobody_cooks: false });
+  return {
+    says: tonight.meal
+      ? `${tied(tonight.meal.name)}: přesunuto ${onDay(other.date)}`
+      : `${onDay(other.date).replace('na', 'Na')} teď není nic naplánované.`,
+    undo: () => swapBack(tonight, other),
+  };
+}
+
+async function swapBack(tonight, other) {
+  const now = async () => {
+    const days = await daysAround(other.date, tonight.date);
+    return [tonight, other].map(({ date }) => days.find((day) => day.date === date));
+  };
+  const [here, there] = await now();
+  if (here.meal?.id !== other.meal.id || there.meal?.id !== tonight.meal?.id) throw new Conflict(NOT_PUT_BACK);
+  await post('/move', { from: shown(here), to: shown(there), nobody_cooks: false });
+  // The people came with the dinner to an evening nobody had said anything about.
+  const after = await now();
+  for (const [index, { who, portions }] of [tonight, other].entries()) {
+    const day = after[index];
+    if (day.who === who && day.portions === portions) continue;
+    await put(`/day/${day.date}`, { who, portions, meal_id: day.meal?.id ?? null, revision: day.revision });
+  }
 }
 
 /** Moves the dinner of `day`. Says whether it was moved. */

@@ -1,12 +1,14 @@
 //! Databases of older versions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
+use jiff::civil::Date;
 use rusqlite::params;
 
 use super::{Store, Tick};
 use crate::error::AppError;
 use crate::food::{is_tap_water, key_of};
+use crate::stock::claim;
 
 impl Store {
     /// From version 0.1. Days are no longer locked, food at home has a date,
@@ -159,6 +161,60 @@ impl Store {
         Ok(())
     }
 
+    /// From version 0.6. Every staple is asked about once, and phones may say that a food
+    /// has to be bought though it is at home. Until now everything typed was there for
+    /// good, and nobody can tell it from what was put away before version 0.2. So only
+    /// staples and what somebody lately said to have always stay so; the rest is as if
+    /// it was typed today.
+    pub(super) fn migrate_from_7(&self) -> Result<(), AppError> {
+        self.db.execute_batch(
+            "ALTER TABLE pantry ADD COLUMN kept TEXT NOT NULL DEFAULT '[]';
+             CREATE TABLE home_before (
+                 mark     TEXT NOT NULL,
+                 item_key TEXT NOT NULL,
+                 name     TEXT,
+                 since    TEXT,
+                 until    TEXT,
+                 dinners  INTEGER,
+                 amounts  TEXT,
+                 measured INTEGER,
+                 use_up   INTEGER,
+                 frozen   INTEGER,
+                 kept     TEXT,
+                 left_at  INTEGER,
+                 PRIMARY KEY (mark, item_key)
+             ) STRICT;
+             CREATE TABLE asked_staple (
+                 item_key TEXT PRIMARY KEY
+             ) STRICT;",
+        )?;
+        // By UTC, so never a day that did not begin here yet.
+        let today: String = self
+            .db
+            .query_row("SELECT date('now')", [], |row| row.get(0))?;
+        let today: Date = today
+            .parse()
+            .map_err(|_| AppError::Internal(format!("{today} is no date")))?;
+        let said_always: HashSet<i64> = self
+            .db
+            .prepare("SELECT food FROM always_home")?
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let placements = self.placements()?;
+        for item in self.pantry()? {
+            if item.bought_for.is_some() {
+                continue;
+            }
+            if item.food.is_staple() {
+                self.note_staple_asked(&item.food.plain().key())?;
+            } else if !said_always.contains(&item.id) {
+                let said = claim(&placements, &item.food, &item.name, today);
+                self.settle_pantry(item.id, &said)?;
+            }
+        }
+        Ok(())
+    }
+
     /// From version 0.2. There are tips, meals that are alike and refusals, and
     /// the portions follow from the people of the household.
     pub(super) fn migrate_from_2(&self) -> Result<(), AppError> {
@@ -264,7 +320,6 @@ fn children_eating(portions: u32) -> (u32, u32) {
 mod tests {
     use std::collections::BTreeSet;
 
-    use jiff::civil::Date;
     use rusqlite::Connection;
 
     use super::*;
@@ -273,13 +328,14 @@ mod tests {
     use crate::own;
     use crate::photo::Size;
     use crate::shopping;
-    use crate::store::{PlanDay, Traits, Who};
+    use crate::store::{PantryItem, PlanDay, Traits, Who};
 
     const OLD: &str = include_str!("../../tests/v0.1.0.sql");
     const OLD_2: &str = include_str!("../../tests/v0.2.0.sql");
     const OLD_3: &str = include_str!("../../tests/v0.3.0.sql");
     const OLD_4: &str = include_str!("../../tests/v0.4.0.sql");
     const OLD_5: &str = include_str!("../../tests/v0.5.0.sql");
+    const OLD_6: &str = include_str!("../../tests/v0.6.0.sql");
 
     fn old(dump: &str) -> Connection {
         let db = Connection::open_in_memory().expect("in-memory database");
@@ -355,16 +411,17 @@ mod tests {
             ]
         );
 
-        // Food at home has no date; carrots written twice are there once.
+        // Carrots written twice are there once. Of what had no date only staples are there
+        // for good now, the rest is as if it was typed today.
         let mut foods = store.pantry().expect("a pantry");
         foods.sort_by_key(|food| food.id);
         let names: Vec<&str> = foods.iter().map(|food| food.name.as_str()).collect();
         assert_eq!(names, ["mrkve", "rýže", "hladká mouka"]);
         for food in &foods {
-            assert_eq!(
-                (food.bought_for.clone(), food.use_up, food.revision),
-                (None, false, 1)
-            );
+            let bought_for = food.bought_for.as_ref();
+            let is_said = bought_for.is_some_and(|left| left.supply.is_said());
+            assert_eq!(is_said, food.name != "hladká mouka");
+            assert_eq!((food.use_up, food.revision), (false, 1));
             assert_eq!(Food::named(&food.name).as_ref(), Some(&food.food));
         }
         // An id is never used again.
@@ -419,7 +476,6 @@ mod tests {
         assert_eq!(store.meals().expect("meals").len(), 4);
         assert_eq!(store.tips().expect("tips").len(), 1);
         assert_eq!(store.refusals().expect("refusals").len(), 1);
-        assert!(store.are_staples_known().expect("asked"));
         assert_eq!(store.pantry().expect("a pantry").len(), 4);
         assert!(store.own_items().expect("own items").is_empty());
 
@@ -613,6 +669,66 @@ mod tests {
     }
 
     #[test]
+    fn food_typed_in_version_0_6_is_not_believed_for_ever() {
+        let store = Store::prepare(old(OLD_6)).expect("migrated");
+        assert_sound(&store);
+        assert_eq!(store.meals().expect("meals").len(), 4);
+        assert_eq!(store.last_change().expect("a number"), 5);
+        // How many dinners each does for, and for how many days nobody doubts it.
+        let known = |food: &PantryItem| {
+            let left = food.bought_for.as_ref()?;
+            let days = left.until.duration_since(left.since).as_hours() / 24;
+            left.supply.is_said().then_some((left.supply.dinners, days))
+        };
+        let foods = store.pantry().expect("a pantry");
+        let mut said: Vec<_> = foods
+            .iter()
+            .filter_map(|food| Some((food.name.as_str(), known(food)?)))
+            .collect();
+        said.sort_unstable();
+        assert_eq!(
+            said,
+            [
+                ("losos", (1, 0)),
+                ("mražený hrášek", (4, 46)),
+                ("okurka", (4, 0)),
+                ("vejce", (4, 0)),
+                ("čočka", (4, 46)),
+            ]
+        );
+        // Staples stay, and so does what they said to have always.
+        let mut always: Vec<_> = foods
+            .iter()
+            .filter(|food| food.bought_for.is_none())
+            .map(|food| food.name.as_str())
+            .collect();
+        always.sort_unstable();
+        assert_eq!(always, ["hladká mouka", "olej", "sůl", "těstoviny"]);
+        let asked = store.asked_staples().expect("asked");
+        assert_eq!(
+            asked,
+            ["olej", "sul", "hladk mouk"].map(str::to_owned).into()
+        );
+
+        // On the first day the list asks for nothing it did not ask for before.
+        let (monday, today) = (date("2026-12-28"), date("2026-12-24"));
+        let to_buy = |store: &Store| -> Vec<String> {
+            let items = shopping::list(store, monday, today).expect("a list").items;
+            let to_buy = items
+                .into_iter()
+                .filter(|item| !item.at_home && !item.bought);
+            to_buy.map(|item| item.name).collect()
+        };
+        assert_eq!(
+            to_buy(&store),
+            ["cibule", "mleté maso", "ocet", "pepř", "sladká paprika"]
+        );
+        // The undo of a change made before the update works on.
+        assert!(store.unset_always_home("c4").expect("taken back"));
+        assert!(to_buy(&store).contains(&"těstoviny".to_owned()));
+    }
+
+    #[test]
     fn a_family_keeps_its_portions() {
         for two in 1..=20 {
             for family in two..=20 {
@@ -682,7 +798,7 @@ mod tests {
         // One fails in the last step, the other comes from a newer version.
         for (change, is_newer) in [
             ("UPDATE bought SET since = 'nikdy'", false),
-            ("PRAGMA user_version = 8", true),
+            ("PRAGMA user_version = 9", true),
         ] {
             let db = Connection::open(&file).expect("a file");
             db.execute_batch(OLD).expect("the old database");

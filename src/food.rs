@@ -3,11 +3,16 @@
 //! Small and careful on purpose: buying something twice is a lesser harm than
 //! a list that keeps quiet about what is missing.
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use crate::text::fold;
 
 mod forms;
+mod mentions;
 
 pub use forms::basic_name;
+pub use mentions::{How, Named, Place, is_verb, short_name};
 
 /// Words that do not change what is bought, as stems.
 const IGNORED: &[&str] = &[
@@ -92,6 +97,7 @@ const KINDS: &[(&str, &[&str])] = &[
     ("niv", &["syr"]),
     ("ocet", &["kvasn", "lihov"]),
     ("olej", &["repkov", "rostlinn", "slunecnicov"]),
+    ("olej olivov", &["extr", "panensk"]),
     ("paprik", &["bil", "cerven", "oranzov", "zelen", "zlut"]),
     ("parmazan", &["syr"]),
     ("piv", &["svetl"]),
@@ -107,7 +113,15 @@ const KINDS: &[(&str, &[&str])] = &[
     ("skrob", &["bramborov", "kukuricn"]),
     (
         "sul",
-        &["himalajsk", "jedl", "jemn", "jodidovan", "kamenn", "morsk"],
+        &[
+            "himalajsk",
+            "hrub",
+            "jedl",
+            "jemn",
+            "jodidovan",
+            "kamenn",
+            "morsk",
+        ],
     ),
     ("sunk", &["dusen", "krajen", "veprov"]),
     ("syr", &["eidam", "goud", "tvrd"]),
@@ -133,22 +147,72 @@ const KINDS: &[(&str, &[&str])] = &[
     ("vyvar", &["drubez", "hovez", "kurec", "masov", "zeleninov"]),
     ("zel", &["bil", "hlavkov"]),
 ];
+/// Fats and the like, which are the same whatever they are for: "olej na smažení" and
+/// "mouka na podsypání" are no other oil or flour. Not so rice for sushi.
+const FOR_ANY_USE: &[&str] = &["cukr", "masl", "mouk", "olej", "sadl", "sul"];
+/// What they are for, after "na".
+const USES: &[&str] = &[
+    "dochucen", "form", "fritovan", "obalen", "obalovan", "opecen", "osmazen", "panv", "pecen",
+    "pekac", "plech", "podsypan", "polit", "posypan", "potiran", "potren", "restovan", "smazen",
+    "val", "vymazan", "vysypan", "zahusten",
+];
+/// Words that go without saying next to all of these: whoever has marjoram in the
+/// cupboard has it dried.
+const GOES_WITHOUT_SAYING: &[(&str, &[&str])] = &[
+    ("mlet", &["paprik", "sladk"]),
+    ("mlet", &["paprik", "paliv"]),
+    ("mlet", &["paprik", "uzen"]),
+    ("mlet", &["chill"]),
+    ("mlet", &["hrebick"]),
+    ("mlet", &["kurkum"]),
+    ("mlet", &["skoric"]),
+    ("susen", &["bobkov", "list"]),
+    ("susen", &["chill"]),
+    ("susen", &["majorank"]),
+    ("susen", &["oregan"]),
+    ("susen", &["rozmaryn"]),
+    ("susen", &["saturejk"]),
+    ("susen", &["tymian"]),
+];
 /// What most kitchens have all the time and nobody thinks of when shopping:
-/// salt, oil, sugar, flour and dried spices. Closed as the kinds are. Herbs
-/// that are mostly fresh are not here, "sušená bazalka" is.
+/// salt, oil, sugar, flour, dried spices and what cakes and soups need a bit of.
+/// Closed as the kinds are, but for spices that are called so, see `is_spice_mix`.
+/// Herbs that are mostly fresh are not here, "sušená bazalka" is.
 const STAPLES: &[&str] = &[
     "sůl",
     "pepř",
+    "barevný pepř",
     "bílý pepř",
+    "kajenský pepř",
     "olej",
     "olivový olej",
     "cukr",
+    "hnědý cukr",
     "moučkový cukr",
+    "třtinový cukr",
+    "vanilkový cukr",
     "mouka",
     "hrubá mouka",
+    "strouhanka",
+    "škrob",
+    "solamyl",
+    "jedlá soda",
+    "kypřicí prášek",
+    "prášek do pečiva",
+    "bujón",
+    "masox",
+    "podravka",
+    "vegeta",
     "bobkový list",
+    "cibulový prášek",
+    "česnekový prášek",
+    "granulovaná cibule",
+    "granulovaný česnek",
+    "hřebíček",
     "chilli",
+    "chilli vločky",
     "garam masala",
+    "jalovec",
     "kari",
     "kmín",
     "kurkuma",
@@ -156,8 +220,8 @@ const STAPLES: &[&str] = &[
     "mletá paprika",
     "mletý zázvor",
     "mletý koriandr",
+    "muškátový květ",
     "muškátový oříšek",
-    "nové koření",
     "ocet",
     "balzamikový ocet",
     "jablečný ocet",
@@ -165,19 +229,32 @@ const STAPLES: &[&str] = &[
     "bílý vinný ocet",
     "červený vinný ocet",
     "oregano",
-    "provensálské koření",
+    "bylinky na pizzu",
+    "italské bylinky",
+    "provensálské bylinky",
+    "pálivá paprika",
     "rozmarýn",
     "římský kmín",
+    "saturejka",
     "skořice",
+    "sladká paprika",
     "sušená bazalka",
+    "sušená cibule",
+    "sušená petržel",
+    "sušená petrželka",
     "sušené bylinky",
     "sušený česnek",
     "sušený kopr",
-    "sušený rozmarýn",
-    "sušený tymián",
+    "sušený libeček",
     "tymián",
     "uzená paprika",
 ];
+static STAPLE_FOODS: LazyLock<Vec<Food>> = LazyLock::new(|| {
+    STAPLES
+        .iter()
+        .filter_map(|name| Food::named(name))
+        .collect()
+});
 
 /// Stands between two foods on one line: "sůl a pepř".
 const AND: &str = "a";
@@ -240,6 +317,8 @@ const TAP_WATER: &[&str] = &[
     "hork", "ledov", "prevaren", "studen", "tepl", "varic", "vlazn", "vrouc",
 ];
 
+const SPICE: &str = "koreni";
+
 /// A food by the words that decide what is bought. Equal for all the forms
 /// and orders the words are written in.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -276,7 +355,33 @@ impl Food {
     /// does and so do the harmless kinds of it: "hladká mouka" for "mouka".
     /// Two foods written together do for each of them.
     pub fn does_for(&self, needed: &Self) -> bool {
-        self == needed || self.parts().iter().any(|part| part.is_kind_of(needed))
+        if self == needed {
+            return true;
+        }
+        let (there, needed) = (self.plain(), needed.plain());
+        there.parts().iter().any(|part| part.is_kind_of(&needed))
+    }
+
+    /// The same food without words that nobody shops by: what oil is for, or that
+    /// marjoram is dried. Whoever has one always has the other. The key keeps them.
+    pub fn plain(&self) -> Cow<'_, Self> {
+        let has = |word: &str| self.words.iter().any(|other| other == word);
+        let is_for_a_use = has("na")
+            && FOR_ANY_USE.iter().any(|food| has(food))
+            && USES.iter().any(|used| has(used));
+        let goes = |word: &str| {
+            GOES_WITHOUT_SAYING
+                .iter()
+                .any(|(other, foods)| *other == word && foods.iter().all(|food| has(food)))
+        };
+        let is_needless =
+            |word: &str| (is_for_a_use && (word == "na" || USES.contains(&word))) || goes(word);
+        if !self.words.iter().any(|word| is_needless(word)) {
+            return Cow::Borrowed(self);
+        }
+        let mut words = self.words.clone();
+        words.retain(|word| !is_needless(word));
+        Cow::Owned(Self { words })
     }
 
     /// How many words this name has, when all of them are in the name of
@@ -308,10 +413,16 @@ impl Food {
 
     /// Is it among what most kitchens have all the time?
     pub fn is_staple(&self) -> bool {
-        self.parts().iter().all(|part| {
-            let mut staples = STAPLES.iter().filter_map(|name| Self::named(name));
-            staples.any(|staple| part.does_for(&staple))
+        self.plain().parts().iter().all(|part| {
+            part.is_spice_mix() || STAPLE_FOODS.iter().any(|staple| part.does_for(staple))
         })
+    }
+
+    /// "Gulášové koření", "koření na gyros": nobody could list them all. "Sýr s kořením"
+    /// is none, nor is "tofu v koření".
+    fn is_spice_mix(&self) -> bool {
+        let has = |word: &str| self.words.iter().any(|other| other == word);
+        has(SPICE) && ![AND, "s", "se", "v", "ve"].into_iter().any(has)
     }
 
     fn is_kind_of(&self, needed: &Self) -> bool {
@@ -332,6 +443,11 @@ impl Food {
 /// emoji.
 pub fn key_of(name: &str) -> String {
     Food::named(name).map_or_else(|| fold(name), |food| food.key())
+}
+
+/// Does it name a food that the app knows?
+pub fn is_known(name: &str) -> bool {
+    forms::noun_of(name).is_some()
 }
 
 /// A word somebody looks for among meals and ingredients.
@@ -393,6 +509,10 @@ fn root(word: &str) -> String {
         Some(noun) if noun.len() >= 3 => self::stem(noun),
         _ => stem,
     }
+}
+
+pub fn is_preposition(word: &str) -> bool {
+    PREPOSITIONS.contains(&fold(word).as_str())
 }
 
 /// Water from the tap, which nobody buys: "horká voda" or "voda na těstoviny",
@@ -557,6 +677,21 @@ mod tests {
             "bobkový list",
             "bílý vinný ocet",
             "rozmarýn sušený",
+            "sladká paprika",
+            "mleté sladké papriky",
+            "mletá uzená paprika",
+            "olej na smažení",
+            "olivový olej na pánev",
+            "mouky na podsypání",
+            "sušená majoránka",
+            "extra panenský olivový olej",
+            "vanilkový cukr",
+            "prášek do pečiva",
+            "hovězí bujón",
+            "gulášové koření",
+            "koření na gyros",
+            "nové koření",
+            "sůl a koření",
         ] {
             assert!(food(staple).is_staple(), "{staple}");
         }
@@ -572,12 +707,37 @@ mod tests {
             "rýže",
             "mléko",
             "sůl a máslo",
-            "vanilkový cukr",
             "kari pasta",
             "sezamový olej",
+            "máslo na vymazání",
+            "rýže na sushi",
+            "kuřecí maso a koření",
+            "sýr na smažení",
+            "kuřecí prsa s kořením",
+            "sýr s kořením",
+            "tofu marinované v koření",
         ] {
             assert!(!food(other).is_staple(), "{other}");
         }
+    }
+
+    #[test]
+    fn what_goes_without_saying_makes_no_other_food() {
+        for (one, other) in [
+            ("olej", "olej na smažení"),
+            ("mouka", "mouka na vál"),
+            ("máslo", "máslo na vymazání formy"),
+            ("majoránka", "sušená majoránka"),
+            ("sladká paprika", "mletá sladká paprika"),
+            ("skořice", "mletá skořice"),
+        ] {
+            assert!(food(one).does_for(&food(other)), "{one}, {other}");
+            assert!(food(other).does_for(&food(one)), "{other}, {one}");
+        }
+        // Rapeseed oil does for any frying, and olive oil still does not.
+        assert!(food("řepkový olej").does_for(&food("olej na smažení")));
+        assert!(!food("olivový olej").does_for(&food("olej na smažení")));
+        assert!(!food("sýr").does_for(&food("sýr na smažení")));
     }
 
     #[test]
@@ -654,7 +814,14 @@ mod tests {
             .chain(pairs.flat_map(|(word, food)| [*word, *food]))
             .chain(IRREGULAR.iter().map(|(word, _)| *word))
             .chain(ANIMALS.iter().flat_map(|(meat, animal)| [*meat, *animal]))
-            .chain([WATER, AND])
+            .chain(FOR_ANY_USE.iter().copied())
+            .chain(USES.iter().copied())
+            .chain(
+                GOES_WITHOUT_SAYING
+                    .iter()
+                    .flat_map(|(word, foods)| foods.iter().chain([word]).copied()),
+            )
+            .chain([WATER, AND, SPICE])
         {
             assert_eq!(stem(word), word);
         }

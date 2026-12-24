@@ -18,6 +18,7 @@ use crate::stock::{self, Stock};
 use crate::store::{Editor, MealData, PlanDay, Settings, Store, Who};
 use crate::today;
 
+mod said;
 mod years;
 
 /// A family of two adults and two children who eat as much as they do. Days are
@@ -182,14 +183,23 @@ impl Home {
         change
     }
 
-    fn send(&mut self, mut change: Value) -> String {
+    fn send(&mut self, change: Value) -> String {
+        let (id, refused) = self.try_to_send(change);
+        assert_eq!(refused, None);
+        id
+    }
+
+    /// Also tells why the change was refused.
+    fn try_to_send(&mut self, mut change: Value) -> (String, Option<String>) {
         self.sent += 1;
         let id = format!("change {}", self.sent);
         change["id"] = id.as_str().into();
         let refused =
             changes::make(&self.store, vec![change], Self::day(self.today)).expect("made");
-        assert!(refused.is_empty(), "{refused:?}");
-        id
+        (
+            id,
+            refused.into_iter().next().map(|refused| refused.message),
+        )
     }
 
     fn to_buy(&self, week: i32, name: &str) -> Item {
@@ -376,6 +386,32 @@ fn guests_belong_to_the_evening_whatever_is_planned_from_a_recipe() {
     }
 }
 
+#[test]
+fn meat_that_is_eaten_makes_none_fresher() {
+    let mut home = Home::new();
+    // Bought for Sunday and eaten on Tuesday.
+    home.plan(6, Who::Family, "400 g kuřecí prsa");
+    home.buy(0, "kuřecí prsa");
+    home.swap(6, 1);
+    // Another piece for Wednesday, but that dinner is moved again and again.
+    home.today = 2;
+    home.plan(2, Who::Family, "200 g kuřecí prsa");
+    home.buy(0, "kuřecí prsa");
+    home.swap(2, 5);
+    assert_eq!(home.lines(0), ["kuřecí prsa 200 g BASKET"]);
+    home.swap(5, 6);
+    assert_eq!(home.to_buy(0, "kuřecí prsa").need["g"], 200.0);
+    // As long as a part of the first one is there, both are for Sunday.
+    let mut home = Home::new();
+    home.plan(1, Who::Family, "400 g kuřecí prsa");
+    home.plan(6, Who::Family, "400 g kuřecí prsa");
+    home.buy(0, "kuřecí prsa");
+    home.today = 2;
+    home.plan(3, Who::Family, "200 g kuřecí prsa");
+    home.buy(0, "kuřecí prsa");
+    assert_eq!(home.lines(0), ["kuřecí prsa 600 g BASKET"]);
+}
+
 /// What makes a dinner need more.
 type Change = fn(&Home);
 
@@ -455,7 +491,7 @@ fn food_that_somebody_says_is_there_does_for_any_amount() {
         Who::Family,
         "200 g rýže\n100 g máslo\n300 g mouka\n50 g cukr",
     );
-    stock::add(&home.store, ["rýže"].into_iter(), Home::day(0)).expect("added");
+    stock::say(&home.store, ["rýže"].into_iter(), Home::day(0)).expect("added");
     let always = home.to_buy(0, "máslo");
     home.send(json!({ "kind": "always", "key": always.key, "name": always.name }));
     home.have(0, "mouka");

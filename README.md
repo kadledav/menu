@@ -11,6 +11,7 @@ Co k večeři? Malá aplikace pro jednu domácnost, která běží na vlastním 
 - Umí počítat s tím, kdo jí (dva nebo rodina), s časem na vaření, s tím, co je doma,
   a s tím, co je potřeba spotřebovat.
 - Pamatuje si, co chcete častěji a co už ne.
+- Recept zkopírovaný z webu rozdělí na název, porce, suroviny a postup.
 - Sestaví nákupní seznam a ukáže recept přepočtený na počet porcí.
 - Při vaření ukazuje jeden krok za druhým velkým písmem a displej nechá svítit.
 - Do nákupu jde připsat cokoli dalšího a seznam je seřazený podle oddělení v obchodě.
@@ -52,6 +53,31 @@ Vše se nastavuje proměnnými prostředí.
 | `MENU_LISTEN` | `0.0.0.0:8080` | Adresa a port serveru. |
 | `MENU_DB` | `/data/menu.sqlite` | Soubor s databází. |
 
+## Hádání hesla
+
+Kdo zkouší uhodnout heslo z několika adres, ostatním přihlášení nezavře: špatná hesla se počítají každému
+zařízení zvlášť.
+
+- Pět špatných hesel nic nestojí. Pak se čeká 5 sekund a po každém dalším dvakrát déle, nejvýš
+  5 minut. Správné heslo počítání skončí, jinak se na něj zapomene po hodině. Restart ho smaže.
+- Všechna zařízení dohromady mají 60 špatných hesel a každou minutu jedno navíc. Posledních
+  20 z nich je jen pro toho, kdo se zatím nespletl.
+- Jedno zařízení tak za den zkusí asi 300 hesel, všechna dohromady nejvýš 1500. Proto má smysl
+  heslo, které není v žádném slovníku.
+- Kdo se ještě nespletl, přihlásí se, i když heslo hádá najednou asi dvacet adres. Kdo se jednou
+  přepsal, toho zdrží už pět takových adres, a to až hodinu; restart to hned uvolní.
+  Kdo je přihlášený, toho se nic z toho netýká.
+
+Zařízení se pozná podle adresy, u IPv6 podle její sítě (/64). S `MENU_PUBLIC_HOST` platí poslední
+adresa v hlavičce `X-Forwarded-For`, kterou tam píše proxy (Traefik a Caddy samy, nginx
+s `$proxy_add_x_forwarded_for`). Bez `MENU_PUBLIC_HOST` vypadají za proxy všechny telefony jako
+jedno zařízení, proto ho tam nastavte. Port 8080 proto nezpřístupňujte mimo server: kdo se dostane
+k aplikaci mimo proxy, může se vydávat za mnoho zařízení. Limit pro všechny ale platí i pro něj.
+
+Když je před proxy ještě jedna, nebo když Docker adresy přepisuje (třeba u IPv6), vypadají všechna
+zařízení jako jedno a kdo hádá, zdrží i ostatní. Pozná se to v logu: každé špatné heslo tam má
+řádek `a wrong password` s adresou, a ta je pak u všech stejná.
+
 ## Data a záloha
 
 Všechno je v databázi SQLite v `/data`, ve výchozím nastavení tedy v adresáři
@@ -78,6 +104,14 @@ docker compose start
 `cp -a` zachová vlastníka i práva. Snapshot souborového systému (ZFS, btrfs) jde
 udělat i za běhu.
 
+Co server potvrdí, je zapsané na disku a přežije i výpadek proudu.
+
+`/healthz` a stav kontejneru říkají jen to, že server odpovídá. Plný nebo poškozený disk na nich
+vidět není, protože restart by ho neopravil a Traefik by nezdravý kontejner přestal ukazovat, takže
+by nešly otevřít ani recepty. Hlídejte proto místo na disku zvlášť. Když dojde, číst jde
+všechno dál, změny se odmítnou a nikdo nový se nepřihlásí; po uvolnění místa není třeba nic
+restartovat.
+
 ## Aktualizace
 
 Zálohujte data, v compose souboru změňte tag i digest a spusťte
@@ -86,21 +120,36 @@ Verze 0.2.0 databázi z 0.1 převede při prvním spuštění, zpátky na 0.1 se
 jen ze zálohy. Zámky dnů v jídelníčku zmizí, plánování naplánované dny samo nemění.
 Verze 0.3.0 databázi převede znovu, z 0.1 i z 0.2. Množství v receptech a nákupu
 zůstanou stejná.
-Verze 0.4.0, 0.5.0 a 0.6.0 ji převedou z kterékoli starší, co je zaškrtnuté v nákupu, zůstane.
+Verze 0.4.0 až 0.7.0 ji převedou z kterékoli starší, co je zaškrtnuté v nákupu, zůstane.
+Od verze 0.7.0 se jídlu zapsanému v Doma ručně nevěří napořád (viz [Co je doma](#co-je-doma)).
+Tomu, co tam máte z dřívějška, začne lhůta běžet dnem aktualizace.
 
 Aplikace je uložená v telefonu, proto se po aktualizaci serveru na chvíli ukáže stará
 verze a pak se sama načte nová. Co má někdo zrovna rozepsané, nechá dopsat.
 
 ## Dnešek a vaření
 
-Dnes ukáže naplánovanou večeři a co na ni ještě chybí koupit. Když žádná není, rovnou jednu
-nabídne pro ty, kdo ten den obvykle jedí. Podle čeho se vybírá, je nahoře a klepnutím se
-to změní. Klepnutím na „pro rodinu · 3 porce“ se změní, kdo jí a kolik se vaří.
+Dnes ukáže naplánovanou večeři a co na ni ještě chybí koupit. Když žádná není, nabídne nejdřív
+večeři z dalších dnů tohoto týdne, a když tam žádná není, rovnou nějaké jídlo pro ty, kdo ten
+den obvykle jedí. Podle čeho se vybírá, je nahoře a klepnutím se to změní; čas na vaření je
+ve všední den ten, který jste naposledy zadali při plánování. Klepnutím na „pro rodinu · 3 porce“
+se změní, kdo jí a kolik se vaří. Hosty přidá jedno klepnutí na „+1“ až „+4“.
 
+- „Něco jiného“ nejdřív nabídne prohodit dnešek s jednou ze dvou večeří z dalších dnů tohoto týdne,
+  přednostně s tou, na kterou je víc jídla doma. Když na dnešek nic naplánované není, zůstane
+  ten druhý den volný. „Vrátit“ dá obojí zpátky. Večeře, kterou by dostaly děti a nejedí ji,
+  se k prohození nenabídne.
+- „Z toho, co je doma“ nabízí od jídla, na které je doma nejvíc surovin. Sůl, olej a podobné se
+  nepočítají a jídla, na která by se muselo koupit víc než dvě třetiny surovin, se neukážou.
+  Když nic nezbývá, řekne to. Při plánování týdne se v tom případě nabídne i jiné jídlo.
 - „Vařit“ otevře recept po krocích. Dlouhý odstavec se rozdělí mezi větami. Rozdělané vaření zůstane
   v telefonu na stejném kroku, i když se zamkne nebo stránka načte znovu, a jde to dál i bez
   spojení. Když se ta večeře mezitím zruší nebo vymění, aplikace se k ní po otevření sama nevrací.
-  „Suroviny“ ukážou množství pro ten večer.
+  „Suroviny“ ukážou množství pro ten večer. Pod krokem je množství surovin, o kterých mluví
+  („mouka 40 g“); když se dávají na víckrát, je u nich „celkem“. Když krok sám říká, kolik
+  („lžíci mouky“, „polovinu másla“, „dvě vejce“), nebo když může jít o víc surovin („maso“
+  u kuřete a slaniny), neukáže se nic, a to u té suroviny v celém receptu. Ani u postupu
+  napsaného úplně bez háčků a čárek.
 - Displej nezhasne, pokud to telefon webovým stránkám dovolí (v aplikaci na ploše iPhonu až
   od iOS 18.4).
 - U kroku s časem („vařte 20 minut“, „2 a půl hodiny“, „tři čtvrtě hodiny“) jde spustit odpočet,
@@ -114,9 +163,9 @@ to změní. Klepnutím na „pro rodinu · 3 porce“ se změní, kdo jí a koli
   i v rozdělaném vaření.
 - Když je na dnešek večeře naplánovaná a vyberete „Něco jiného“ a „Dáme si to“, zeptá se, jestli tu
   původní přesunout, nebo vyřadit. „Vrátit“ dá všechno zpátky.
-- Den po večeři se Dnes zeptá, jaké to bylo: „Dáme si častěji“, „Občas“, „Už ne“. Odpovídat
-  nemusíte, další den otázka zmizí. „Už ne“ jídlo přestane nabízet, mezi recepty ale zůstane
-  a naplánovat se dá. Změnit se to dá na receptu v řádku „Jak často?“.
+- Den po večeři se Dnes zeptá, jaké to bylo, jakmile je jasné, co bude dnes: „Dáme si častěji“,
+  „Občas“, „Už ne“. Odpovídat nemusíte, další den otázka zmizí. „Už ne“ jídlo přestane nabízet,
+  mezi recepty ale zůstane a naplánovat se dá. Změnit se to dá na receptu v řádku „Jak často?“.
 - Když se večeře zruší a maso nebo jiné rychle se kazící jídlo už je koupené, Dnes se jednou
   zeptá, co s ním: na každé maso a rybu zvlášť, na všechno ostatní najednou. Zeptá se i tehdy,
   když se ho uvaří míň a zbude aspoň na porci. Na jídlo, se kterým počítá jiná naplánovaná
@@ -139,7 +188,8 @@ to změní. Klepnutím na „pro rodinu · 3 porce“ se změní, kdo jí a koli
 
 Tlačítko „Naplánovat týden“ se zeptá, které dny a kdo jí, a pak nabízí jedno jídlo
 po druhém. Do jídelníčku se nic nezapíše, dokud na konci neklepnete na „Uložit
-týden“. „Naplánovat rovnou“ vybere celý týden naráz a hned ho zapíše. Rozdělané plánování
+týden“. „Naplánovat rovnou“ vybere celý týden naráz a hned ho zapíše; ve všední dny vynechá jídla
+nad hodinu, pokud je z čeho vybírat jiného. Rozdělané plánování
 si pamatuje telefon do konce dalšího dne, přežije tedy i zavření stránky nebo výpadek spojení.
 
 - Co jste měli, vrátí se obvykle až asi za šest týdnů, když je z čeho vybírat (aspoň
@@ -159,6 +209,8 @@ si pamatuje telefon do konce dalšího dne, přežije tedy i zavření stránky 
   počítá s celou rodinou, a v domácnosti bez dětí se dvěma.
 - Tipy na nová jídla se nabídnou jen s volbou „Přidat i něco nového“, nejvýš dva při
   jednom plánování. Uložením týdne nebo tlačítkem „Přidat mezi naše“ se z tipu stane vaše jídlo.
+- Když už je naplánovaný příští týden, stránka Týden se otevře na něm: v neděli, a dřív jen tehdy,
+  když v tomto týdnu žádná večeře nezbývá.
 - Když stejný týden mezitím naplánuje někdo na druhém telefonu, nic se nepřepíše:
   u každého takového dne vyberete, co platí.
 - Kolik je v domácnosti dospělých a dětí a kolik sní dítě, se zadává v nastavení.
@@ -206,7 +258,8 @@ nic se nepřesune a ukáže se, co platí.
   a zaškrtnutí jde zrušit. Omyl hned po klepnutí vrátí tlačítko „Vrátit“.
 - „Uklidit nákup domů“ zapíše do Doma to, co je potřeba na večeře. Co jste přidali
   sami, jen zmizí ze seznamu, i když je to jídlo: aplikace neví, kdy ho sníte, a na další
-  večeře by ho pak neprávem nenapsala.
+  večeře by ho pak neprávem nenapsala. Když zůstal neuklizený nákup z minulého týdne,
+  Nákup na to upozorní a „Uklidit“ ho uklidí rovnou.
 
 ### Bez signálu
 
@@ -242,18 +295,26 @@ jen naposledy známou večeři. Rozdělané vaření jde dál.
   Kvůli lžíci nebo surovině bez množství se nekupuje, dokud jí je aspoň 10 g, 10 ml nebo
   kus, a nic se za ni neodečte.
   Co jste do Doma přesunuli ještě před verzí 0.5.0, se dál počítá na večeře, ne na množství.
-  Verze 0.1 přesunuté jídlo od ručně zapsaného nerozlišovala, takže po přechodu z ní je doma
-  napořád: hned po aktualizaci projděte Doma a odeberte, co už není.
+  Verze 0.1 přesunuté jídlo od ručně zapsaného nerozlišovala, platí proto totéž co pro ručně
+  zapsané.
 - Když se večeře prohodí nebo zruší, co se nesnědlo, počká na další večeři, nejdéle 14 dní
   po té původní nebo po přesunutí do Doma. Maso a ryby jen tři dny po té původní, pokud nejsou
   v mrazáku nebo označené ke spotřebování. Potom jsou v „Asi už došlo“ a nákup je napíše znovu.
   Když se k nim včas nebo k mraženým přikoupí další, počítá se všechno jako čerstvé.
 - Co se snědlo, zmizí. Jen trvanlivé, koření a nápoje se přesunou do sbalené části „Asi už
-  došlo“ a zmizí po 14 dnech. „Ještě je“ platí na jednu další večeři, ať je na ni potřeba kolik chce,
-  nejdéle 14 dní, „Máme vždycky“, dokud to neodeberete.
-- Co napíšete ručně, zůstane, dokud to neodeberete, a počítá se, že toho je dost.
-- Na sůl, olej, mouku, ocet, koření a podobné se Nákup jednou zeptá. Co máte doma vždycky,
-  přejde do Doma natrvalo. Později to jde doplnit i odebrat dole na stránce Doma.
+  došlo“ a zmizí po 14 dnech. „Ještě je“ u takového zbytku z nákupu platí na jednu další večeři,
+  ať je na ni potřeba kolik chce, nejdéle 14 dní, „Máme vždycky“, dokud to neodeberete.
+- Co napíšete ručně, se počítá na 4 večeře, nejdéle 14 dní; trvanlivé a mražené nejdéle
+  60 dní, maso a ryby na jednu večeři a tři dny. Doma ukazuje, na kolik večeří to ještě je.
+  Potom je to v „Asi už došlo“ a nákup to napíše znovu, s tlačítkem „Ještě je“: jedno klepnutí
+  a počítá se zase na 4 večeře od začátku. U masa a ryb se neptá. Lžíce se za večeři nepočítá.
+  Co k tomu přikoupíte, se počítá zvlášť, podle množství a nejdřív na večeře, na které se kupovalo.
+- Na sůl, olej, mouku, ocet, koření a podobné z vašich receptů se Nákup jednou zeptá, na
+  nejčastější nejdřív. Co máte doma vždycky, přejde do Doma natrvalo. Když přibude jídlo s další
+  takovou surovinou, zeptá se jen na ni. Později to jde doplnit i odebrat dole na stránce Doma.
+  Dokud se nezeptá, je taková surovina v nákupu, ale Dnes ji mezi chybějícími neukazuje.
+- Když něco došlo dřív, než si aplikace myslí, dejte v Nákupu dole v „Doma už je“ „Koupit“.
+  Surovina se vrátí na seznam. Co máte vždycky, je po uklizení nákupu zase vždycky.
 - Klepnutím označíte, co je potřeba spotřebovat. V seznamu je to pak první a jídla, kde se to
   využije, se nabízejí přednostně.
 - Různé tvary slova jsou jedna surovina (`mrkev`, `2 mrkve`). V Nákupu a v Doma jsou běžné suroviny
@@ -285,9 +346,20 @@ sůl
 
 - Jednotky: `g`, `dkg`/`deka`, `kg`, `ml`, `cl`, `dl`, `l`, `ks`, lžíce (`PL`), lžička (`ČL`),
   hrnek, stroužek, plechovka, konzerva, balení, svazek, plátek, kostka, špetka.
-- Čísla: `2`, `1,5`, `1/2`, `½`, `¼`, `¾`. Číslo bez jednotky znamená kusy, `špetka soli` je jedna.
-- Poznámka je to, co následuje za první čárkou nebo závorkou.
-- Řádek bez srozumitelného množství (např. `2-3 cibule`) zůstane, jak je napsán.
+  Taky hrst, kapka, snítka, větvička, lístek, kousek, sáček, kelímek, sklenice, hlávka, palička, šálek a `cm`.
+- Čísla: `2`, `1,5`, `1/2`, `½`, `¼`, `¾`, `⅓`, `⅔`, `půl`. Číslo bez jednotky znamená kusy, `špetka soli`
+  je jedna. Z rozmezí `2–3 stroužky` platí větší číslo a `cca` se vynechá.
+- Poznámka je to, co následuje za první čárkou nebo závorkou, a taky „podle chuti“, „na ozdobu“,
+  „není nutné“ a podobně.
+- Nadpis končí dvojtečkou (`Na omáčku:`). V receptu je vidět, do nákupu nepatří, stejně jako
+  „Ingredience (4 porce)“.
+- Řádek bez srozumitelného množství zůstane, jak je napsán.
+
+Recept z webu není potřeba přepisovat. V „Přidat jídlo“ ho vložte celý do pole „Vložit celý recept“:
+rozdělí se na název, dobu, porce, suroviny a postup, které před uložením projdete. Co už je
+v polích napsané, zůstane. Stejně se rozdělí, když ho celý vložíte do prázdných Surovin nebo Postupu.
+Když je v textu dvakrát „Suroviny“ a postup, vezme se první část a aplikace to řekne: druhý recept
+do jídla nepatří, krém na dort dopište. Recept může mít nejvýš 200 surovin.
 
 ## Hromadný import jídel
 
@@ -341,6 +413,24 @@ python3 tools/licenses.py --check   # bez --check soubor přegeneruje
 docker build -t menu .              # s Podmanem přidejte --format docker
 python3 tools/image-smoke.py menu
 ```
+
+`tests/random.rs` posílá serveru náhodné požadavky. Běžně jen pár sekund, pokaždé stejné; hledat déle
+jde takhle (při chybě vypíše číslo, se kterým se dá zopakovat jako `MENU_RANDOM_SEED`):
+
+```sh
+MENU_RANDOM_SECONDS=600 MENU_RANDOM_SEED=1000 cargo test --release --test random
+```
+
+Dlouhá simulace nakupuje a vaří celé roky za tisíce vymyšlených domácností a hlídá, že na žádnou
+večeři nechybí jídlo, které nákup nenapsal. V CI běží jen její krátká část, celá trvá desítky minut:
+
+```sh
+cargo test --release --lib -- --ignored
+```
+
+Známé bezpečnostní chyby v knihovnách hledá každý týden a při změně `Cargo.lock` workflow
+Advisories přes `cargo deny check advisories`. Výjimky s důvodem patří do `deny.toml`. Po 60 dnech
+bez commitu ho GitHub vypne a pošle o tom e-mail.
 
 Vydání: zvedněte `version` v `Cargo.toml`, spusťte `cargo check` (zapíše novou
 verzi do `Cargo.lock`), commitněte oba soubory, a až CI na `main` projde,

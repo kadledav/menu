@@ -1,19 +1,43 @@
-/* Kitchen enamel: white with a cobalt rim. Mobile first, no inline styles
-   (the Content-Security-Policy forbids them). */
+/* Kitchen enamel. The dinner lies on the only dish with a cobalt rim (.plate);
+   all the rest is on the plain table: no cards and no frames, lists with hairlines.
+   Cobalt marks what can be tapped, and filled it is the one thing to do next.
+   Two ranks of buttons: .primary, and all the others in a tint of it. The answers
+   used seldom, in .more, have the letters only.
+   Sizes come from the scales below. Mobile first, no inline styles (the
+   Content-Security-Policy forbids them). */
 
 :root {
   /* Of a photo, for a width of 1. */
   --photo-height: 0.75;
-  --ground: #eaf0f4;
+  --ground: #f2f5f8;
   --enamel: #ffffff;
+  /* Cobalt to be filled with, and as the colour of what is written. */
   --rim: #1f449c;
   --on-rim: #ffffff;
+  --action: #1f449c;
+  /* What can be tapped, but need not be. */
+  --tint: #e0e7f4;
+  /* The chosen one of a row of choices. */
+  --chosen: #ffffff;
+  /* Over the darkened screen. */
+  --sheet: #f2f5f8;
   --ink: #17213a;
   --muted: #55617a;
-  --line: #cdd7e1;
+  --line: #d8dfe8;
+  /* Around a field: has to be seen. */
+  --edge: #7f8a9f;
   --mustard: #e5a50a;
+  --note: #fbefcf;
   --dill: #2c6e41;
   --danger: #a8281c;
+  --danger-tint: #f7e2df;
+  /* Type: small print, notes, text, titles of parts, of screens, of the dish. */
+  --t-small: 0.8125rem;
+  --t-note: 0.9375rem;
+  --t-text: 1.0625rem;
+  --t-part: 1.25rem;
+  --t-screen: 1.75rem;
+  --t-dish: clamp(1.75rem, 8.4vw, 2.125rem);
   /* Beside the content: more where a phone on its side has its camera. */
   --side-left: max(1rem, env(safe-area-inset-left));
   --side-right: max(1rem, env(safe-area-inset-right));
@@ -29,16 +53,22 @@
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --ground: #0f1728;
-    --enamel: #1a2540;
-    --rim: #8fb0ff;
-    --on-rim: #0f1728;
-    --ink: #edf1f8;
-    --muted: #a5b1c9;
-    --line: #33415f;
+    --ground: #10141d;
+    --enamel: #1a202d;
+    --rim: #456bd0;
+    --action: #9cb8ff;
+    --tint: #263049;
+    --chosen: #465680;
+    --sheet: #171c27;
+    --ink: #eef1f7;
+    --muted: #a8b1c3;
+    --line: #2b3344;
+    --edge: #6f7a92;
     --mustard: #f2bf45;
+    --note: #3a3017;
     --dill: #86cf9b;
     --danger: #ff9d92;
+    --danger-tint: #41221f;
   }
 }
 
@@ -52,10 +82,12 @@ body {
   min-height: 100dvh;
   background: var(--ground);
   color: var(--ink);
+  font-size: var(--t-text);
   overflow-wrap: anywhere;
 }
 
 main {
+  position: relative;
   max-width: calc(36rem + var(--side-left) + var(--side-right));
   margin: 0 auto;
   padding: calc(1.25rem + env(safe-area-inset-top)) var(--side-right) calc(6.5rem + env(safe-area-inset-bottom)) var(--side-left);
@@ -66,15 +98,15 @@ body::before { content: ""; position: fixed; z-index: 1; inset: 0 0 auto; height
 main:focus, .plate:focus { outline: none; }
 
 h1, h2 { font-family: var(--round); line-height: 1.15; text-wrap: balance; margin: 0; }
-h1 { font-size: 1.9rem; font-weight: 700; }
-h2 { font-size: 1.2rem; font-weight: 700; margin-top: 1.75rem; }
+h1 { font-size: var(--t-screen); font-weight: 700; }
+h2 { font-size: var(--t-part); font-weight: 700; margin-top: 2rem; }
 p { margin: 0.5rem 0 1rem; }
-small { font-size: 0.85rem; color: var(--muted); }
-a { color: var(--rim); }
+small { font-size: var(--t-small); color: var(--muted); }
+a { color: var(--action); }
 /* A link in a line of text is larger for a finger than it looks. */
 p a:not(.button) { display: inline-block; margin: -0.75rem -0.5rem; padding: 0.75rem 0.5rem; }
 ul, ol { margin: 0; padding: 0; list-style: none; }
-.meta, .date { color: var(--muted); margin: 0.25rem 0 0; }
+.meta, .date { color: var(--muted); margin: 0.25rem 0 0; font-size: var(--t-note); }
 .date { margin-bottom: 1rem; }
 .date::first-letter { text-transform: uppercase; }
 .error { color: var(--danger); margin: 0; }
@@ -88,7 +120,7 @@ ul, ol { margin: 0; padding: 0; list-style: none; }
 .dotted.stacked > span { display: block; white-space: normal; }
 .dotted.stacked > span::before { content: none; }
 
-:focus-visible { outline: 3px solid var(--mustard); outline-offset: 2px; }
+:focus-visible { outline: 3px solid var(--action); outline-offset: 2px; }
 
 /* ── controls ─────────────────────────────────────────────────────────── */
 
@@ -98,31 +130,32 @@ button, .button {
   justify-content: center;
   min-height: 3rem;
   padding: 0.5rem 1.25rem;
-  border: 2px solid var(--rim);
+  /* Seen only where the system draws its own colours. */
+  border: 1px solid transparent;
   border-radius: 1.5rem;
-  background: transparent;
-  color: var(--rim);
-  font: 600 1rem/1.2 var(--round);
+  background: var(--tint);
+  color: var(--action);
+  font: 600 var(--t-text)/1.2 var(--round);
   text-align: center;
   text-decoration: none;
   cursor: pointer;
   touch-action: manipulation;
 }
-button:active, .button:active { transform: translateY(1px); }
+button:active, .button:active { opacity: 0.7; }
 .primary { background: var(--rim); color: var(--on-rim); }
-.danger { border-color: var(--danger); color: var(--danger); }
-.chip { min-height: 2.75rem; padding: 0.25rem 1rem; border: 1px solid var(--line); background: var(--enamel); color: var(--ink); font-size: 0.9rem; }
+.danger { background: var(--danger-tint); color: var(--danger); }
+.chip { min-height: 2.75rem; padding: 0.25rem 1rem; font-size: var(--t-note); }
 
 .icon { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.icon-button { flex: none; width: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; border-radius: 50%; }
+.icon-button { flex: none; display: grid; place-items: center; width: 2.75rem; min-height: 2.75rem; padding: 0; border-radius: 50%; background: none; }
 
-.chip[aria-pressed="true"] { border-color: var(--rim); background: var(--rim); color: var(--on-rim); }
-.quiet { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; }
-.quiet .button { flex: 1 1 9rem; min-height: 2.75rem; padding: 0.25rem 0.5rem; border-color: var(--line); font-size: 0.9rem; }
+.chip[aria-pressed="true"] { background: var(--rim); color: var(--on-rim); }
+.quiet { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.5rem 0 1rem; }
+.quiet .button { flex: 1 1 8rem; min-height: 2.75rem; padding: 0.25rem 0.5rem; font-size: var(--t-note); }
 .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 
-.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.5rem 0 1rem; }
-.actions > * { flex: 1 1 9rem; padding-inline: 0.5rem; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.5rem 0 1rem; }
+.actions > * { flex: 1 1 8rem; padding-inline: 0.5rem; }
 
 /* Three short ones fit into one row. */
 .three > * { flex-basis: 6rem; padding-inline: 0.25rem; }
@@ -131,7 +164,7 @@ input:not([type="checkbox"], [type="radio"]), select, textarea {
   width: 100%;
   min-height: 3rem;
   padding: 0.6rem 0.9rem;
-  border: 1px solid var(--muted);
+  border: 1px solid var(--edge);
   border-radius: 0.75rem;
   background: var(--enamel);
   color: var(--ink);
@@ -143,23 +176,23 @@ textarea { resize: vertical; }
 select {
   appearance: none;
   padding-right: 2.75rem;
-  background-image: linear-gradient(45deg, transparent 50%, var(--rim) 50%), linear-gradient(-45deg, transparent 50%, var(--rim) 50%);
+  background-image: linear-gradient(45deg, transparent 50%, var(--action) 50%), linear-gradient(-45deg, transparent 50%, var(--action) 50%);
   background-position: right 1.45rem center, right 1rem center;
   background-repeat: no-repeat;
   background-size: 0.5rem 0.5rem;
 }
-::placeholder { color: var(--muted); opacity: 0.8; }
+::placeholder { color: var(--muted); opacity: 1; }
 
 form { display: grid; gap: 1rem; margin-top: 1rem; }
 form p { margin: 0; }
 .fields { display: grid; gap: 1rem; }
 .field { display: grid; gap: 0.35rem; align-content: end; }
 .field .actions { margin: 0.25rem 0; }
-.field .photo { border: 1px solid var(--line); }
+.field .photo { border-radius: 1rem; }
 /* The button around it is what is seen; it still takes the focus. */
 .button:has(input) { position: relative; }
 .button input[type="file"] { position: absolute; width: 1px; min-height: 0; height: 1px; padding: 0; opacity: 0; }
-.button:has(input:focus-visible) { outline: 3px solid var(--mustard); outline-offset: 2px; }
+.button:has(input:focus-visible) { outline: 3px solid var(--action); outline-offset: 2px; }
 .conflict { display: grid; gap: 1rem; }
 .conflict:empty { display: none; }
 label { font-weight: 600; }
@@ -171,13 +204,13 @@ label { font-weight: 600; }
 .choices { border: 0; margin: 0; padding: 0; min-width: 0; }
 .choices legend { padding: 0; margin-bottom: 0.35rem; font-weight: 600; }
 .choices legend::first-letter, .sheet h2::first-letter { text-transform: uppercase; }
-.choices-row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid var(--muted); border-radius: 0.75rem; overflow: hidden; background: var(--enamel); }
+.choices-row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 0.2rem; border-radius: 0.9rem; background: var(--tint); }
 .choices-row label { position: relative; font-weight: 400; cursor: pointer; }
-.choices-row label + label { border-left: 1px solid var(--line); }
-.choices-row input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.choices-row span { display: grid; place-items: center; min-height: 2.75rem; height: 100%; padding: 0.25rem; font-size: 0.95rem; text-align: center; }
-.choices-row input:checked + span { background: var(--rim); color: var(--on-rim); font-weight: 600; }
-.choices-row input:focus-visible + span { outline: 3px solid var(--mustard); outline-offset: -3px; }
+.choices-row input { position: absolute; z-index: 1; inset: -0.2rem 0; width: 100%; height: calc(100% + 0.4rem); margin: 0; opacity: 0; cursor: pointer; }
+.choices-row input + span { display: grid; place-items: center; min-height: 2.5rem; height: 100%; padding: 0.25rem; border-radius: 0.7rem; color: var(--muted); font-size: var(--t-note); text-align: center; }
+.choices-row .two-lines { display: grid; }
+.choices-row input:checked + span { background: var(--chosen); box-shadow: 0 1px 3px rgb(8 14 30 / 20%); color: var(--ink); font-weight: 600; }
+.choices-row input:focus-visible + span { outline: 3px solid var(--action); outline-offset: 0; }
 
 /* ── tab bar ──────────────────────────────────────────────────────────── */
 
@@ -189,7 +222,7 @@ label { font-weight: 600; }
   justify-content: center;
   padding: 0.25rem max(0.25rem, env(safe-area-inset-right)) calc(0.25rem + env(safe-area-inset-bottom)) max(0.25rem, env(safe-area-inset-left));
   background: var(--enamel);
-  border-top: 3px solid var(--rim);
+  border-top: 1px solid var(--line);
 }
 #tabs a {
   flex: 0 1 7.5rem;
@@ -199,88 +232,107 @@ label { font-weight: 600; }
   padding: 0.4rem 0;
   border-radius: 0.75rem;
   color: var(--muted);
-  font-size: 0.8rem;
+  font-size: var(--t-small);
   text-decoration: none;
 }
-#tabs a[aria-current] { color: var(--rim); font-weight: 700; }
+#tabs a[aria-current] { color: var(--action); font-weight: 700; }
 #tabs a[aria-current] .icon { stroke-width: 2.4; }
 
 /* ── the enamel plate ─────────────────────────────────────────────────── */
 
+/* From one side of the screen to the other, with the rim at its lower edge. */
 .plate {
-  padding: 2.25rem 1.5rem;
-  border: 5px solid var(--rim);
-  border-radius: 2.25rem;
+  margin-inline: calc(-1 * var(--side-left)) calc(-1 * var(--side-right));
+  padding: 1.5rem var(--side-right) 1.25rem var(--side-left);
+  border-bottom: 4px solid var(--rim);
+  border-radius: 0 0 1.75rem 1.75rem;
   background: var(--enamel);
-  box-shadow: inset 0 0 0 8px var(--enamel), inset 0 0 0 9px var(--line);
-  text-align: center;
 }
-.plate h1 { font-size: clamp(1.8rem, 9vw, 2.6rem); }
-.plate .meta { margin-top: 0.75rem; }
+/* Where the screen is wider than the page its other corners show. */
+@media (min-width: 40rem) {
+  .plate { overflow: hidden; }
+  .offer { border-radius: 1.75rem; }
+}
+/* As the first thing it starts at the very top. */
+section > .plate:first-child:not(.served) { margin-top: calc(-1.25rem - env(safe-area-inset-top)); padding-top: calc(1.5rem + env(safe-area-inset-top)); }
+.plate h1 { font-size: var(--t-dish); line-height: 1.1; }
+.plate .meta { margin-top: 0.5rem; }
 .plate .meta + .meta { margin-top: 0; }
-form.plate { text-align: left; margin: 12vh auto 0; }
-form.plate h1 { text-align: center; }
+.login > .plate:first-child:not(.served) { padding-block: calc(18vh + env(safe-area-inset-top)) 1.75rem; }
 
 /* An offer fills the screen: the photo gives way to the rest, so the buttons
-   stay under the thumb from one offer to the next and nothing scrolls. */
+   stay under the thumb from one offer to the next and nothing scrolls. Only with
+   large letters it grows, so that nothing said about the dish is cut off. */
 section:has(.offer) {
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 5.75rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
-  min-height: 25.5rem;
-  max-height: 52rem;
+  --room: calc(100dvh - 5.75rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  min-height: max(25.5rem, min(52rem, var(--room)));
 }
-main:has(.offer) { padding-top: calc(0.5rem + env(safe-area-inset-top)); padding-bottom: 0; }
-.tonight:has(.offer), .deal { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-.offer { flex: 1; min-height: 0; display: flex; flex-direction: column; justify-content: center; overflow: hidden; }
-.offer .photo { flex: 1 1 0; height: 0; min-height: 5rem; max-height: calc(min(100vw, 38rem) - 3.75rem); aspect-ratio: auto; }
-.offer .meta { margin-top: 0.4rem; }
-.offer.served { justify-content: start; }
-.offer.served h1 { margin-top: 0.75rem; }
+main:has(.offer) { padding-top: calc(0.5rem + env(safe-area-inset-top)); padding-bottom: calc(4.75rem + env(safe-area-inset-bottom)); }
+.tonight:has(.offer), .deal { flex: 1 0 auto; display: flex; flex-direction: column; }
+.offer { flex: 1 0 auto; display: flex; flex-direction: column; overflow: hidden; }
+.offer .photo { flex: 1 1 0; height: 0; min-height: 5rem; max-height: min(120vw, 38rem); aspect-ratio: auto; }
+.offer .meta { margin-top: 0.3rem; }
+.offer:not(.served) { justify-content: end; }
+/* An empty plate where the photo would be. */
+.offer:not(.served)::before { content: ""; flex: 1 1 0; min-height: 0; max-height: 15rem; margin-bottom: 1rem; background: radial-gradient(circle closest-side, transparent 58%, var(--line) 59% 60%, transparent 61% 95%, var(--rim) 96% 99%, transparent); }
+.offer.served h1 { margin-top: 0.85rem; }
 .offer + .actions { margin: 0.75rem 0 0; }
-.offer + .actions > * { flex-basis: 8rem; }
+.offer .plain { align-self: start; margin-top: 0.6rem; }
 .date:has(+ .tonight .offer) { margin: 0.25rem 0 0.5rem; }
 .tonight:has(.offer) .given { margin-bottom: 0.75rem; }
 /* The answers used less often. */
-.more { display: flex; gap: 0.4rem; min-height: 2.75rem; margin-top: 0.5rem; }
-.more .chip { flex: 1 1 auto; padding: 0.25rem; font-size: 0.85rem; line-height: 1.15; overflow-wrap: normal; }
-.badge { display: table; margin: 0 auto 0.5rem; padding: 0.2rem 0.75rem; border-radius: 1rem; background: var(--mustard); color: #17213a; font: 700 0.85rem/1.4 var(--round); }
-@media (max-width: 359px) { .more .chip { font-size: 0.8rem; } }
-section > h1 > .badge { margin-left: 0; }
+.more { display: flex; gap: 0.5rem; min-height: 2.75rem; margin-top: 0.5rem; }
+.more .chip { flex: 1 1 auto; padding: 0.25rem; background: none; line-height: 1.15; overflow-wrap: normal; }
+.badge { display: table; margin: 0 0 0.5rem; padding: 0.15rem 0.65rem; border-radius: 0.5rem; background: var(--mustard); color: #17213a; font: 600 var(--t-note)/1.4 var(--round); }
+@media (max-width: 359px) { .more .chip { font-size: var(--t-small); } }
 
 /* Lying on its side: the photo beside the name, all the buttons in one row. */
 @media (max-height: 480px) and (min-width: 560px) {
-  section:has(.offer) { min-height: 16rem; }
-  section:has(.given) { min-height: 20rem; }
+  section:has(.offer) { min-height: max(16rem, var(--room)); }
+  section:has(.given) { min-height: max(20rem, var(--room)); }
   section:has(> .offer), .deal { display: grid; grid-template: 1fr auto / 4fr 5fr; gap: 0.5rem 1rem; }
   section:has(> .offer) { grid-template-rows: auto 1fr auto; }
   .walk-header { grid-column: 1 / -1; margin: 0; }
+  .offer:not(.served)::before { content: none; }
   .offer { grid-column: 1 / -1; }
-  .offer.served { display: grid; grid-template: 1fr auto auto 1fr / 2fr 3fr; }
-  .offer.served .photo { grid-area: 1 / 1 / -1; height: 100%; min-height: 0; }
+  .offer.served { display: grid; grid-template: 1fr auto auto auto auto 1fr / 2fr 3fr; }
+  .offer.served .photo { grid-area: 1 / 1 / -1; width: calc(100% + var(--side-left) - 1rem); height: 0; min-height: calc(100% + 1.25rem); margin-right: 0; }
   .offer.served h1 { grid-area: 1 / 2; align-self: end; margin-top: 0; font-size: 1.6rem; }
   .offer.served .meta { grid-area: 2 / 2; margin-bottom: 0; }
   .offer.served .meta + .meta { grid-area: 3 / 2; }
-  .offer.served .plain { grid-area: 4 / 2; align-self: start; }
+  .offer.served .meta + .meta + .meta { grid-area: 4 / 2; }
+  .offer.served .meta + .meta + .meta + .meta { grid-area: 5 / 2; }
+  .offer.served .plain { grid-area: 6 / 2; align-self: start; }
   .offer + .actions, .deal .more, section > .more { margin: 0; flex-wrap: nowrap; }
 }
 
 /* ── tonight ──────────────────────────────────────────────────────────── */
 
-/* The photo is low, so that the button to cook is on the first screen. */
-.planned .photo { --photo-height: 0.5; }
-.planned.served h1 { margin-top: 0.75rem; }
-.planned.served { padding-bottom: 0.75rem; }
-.eaters { width: 100%; min-height: 2.75rem; padding: 0.25rem 0.5rem; color: var(--muted); font: inherit; }
-.eaters .dotted > span:first-child { color: var(--rim); font-weight: 600; }
-.lacking { margin: 0; }
-.lacking a { display: inline-block; padding: 0.5rem; font-weight: 600; }
-.cook { width: 100%; min-height: 3.5rem; margin-top: 1rem; border-radius: 1.75rem; font-size: 1.2rem; }
+/* The photo starts at the top of the screen, and the date hangs on it like an enamel
+   sign on a house. No higher than leaves the button to cook on the first screen. */
+main:has(.served:not(.offer):first-child) { padding-top: env(safe-area-inset-top); }
+.date:has(+ .tonight > .planned.served:first-child) { position: absolute; z-index: 1; top: calc(0.75rem + env(safe-area-inset-top)); margin: 0; padding: 0.2rem 0.7rem; border-radius: 0.5rem; background: var(--rim); color: var(--on-rim); font: 600 var(--t-note)/1.4 var(--round); }
+/* Without a photo it hangs on the dish itself. */
+.date:has(+ .tonight > .plate:not(.served, .offer):first-child) { margin: calc(-1.25rem - env(safe-area-inset-top)) calc(-1 * var(--side-right)) 0 calc(-1 * var(--side-left)); padding: calc(1.25rem + env(safe-area-inset-top)) var(--side-right) 0 var(--side-left); background: var(--enamel); }
+.date + .tonight > .plate:not(.served, .offer):first-child { padding-top: 0.75rem; }
+.planned { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.75rem; }
+.planned > * { flex: 0 0 100%; }
+.planned > .photo { flex-basis: auto; max-height: 40dvh; }
+.planned > .eaters, .planned > .meta { flex: none; margin-top: 0.6rem; }
+.other-time ~ .planned > .photo { max-height: 30dvh; }
+.eaters { gap: 0.5rem; min-height: 2.75rem; padding: 0.25rem 0.9rem; font-size: var(--t-note); }
+.eaters .icon { flex: none; width: 1.15rem; height: 1.15rem; }
+.planned:has(.lacking) { padding-bottom: 0.5rem; }
+.lacking { margin: 0.25rem 0 0; font-size: var(--t-note); }
+p.lacking a { display: block; margin: 0; padding: 0.75rem 0; line-height: 1.4; }
+.cook { width: 100%; min-height: 3.5rem; margin-top: 1rem; border-radius: 1.75rem; font-size: 1.25rem; }
 
 /* One question, quiet enough to be passed over. */
-.question { margin: 1rem 0; }
-.question p { margin: 0 0 0.35rem; color: var(--muted); font-size: 0.95rem; }
-.question div { display: flex; gap: 0.4rem; }
+.question { margin: 1.25rem 0; }
+.question p { margin: 0 0 0.35rem; color: var(--muted); font-size: var(--t-note); }
+.question div { display: flex; gap: 0.5rem; }
 /* The three about food that was left fit into one row. */
 .question .chip { flex: 1 1 auto; padding: 0.25rem 0.3rem; }
 .question .small { flex: none; padding-inline: 1.25rem; }
@@ -297,27 +349,29 @@ main:has(.cooking) { padding-top: calc(0.5rem + env(safe-area-inset-top)); paddi
 .cooking header { display: flex; align-items: center; gap: 0.5rem; }
 .cooking header > div { flex: 1; min-width: 0; }
 .cooking header .icon-button { margin-left: -0.5rem; }
-.cooking h1 { margin: 0; overflow: hidden; font-size: 1.1rem; text-overflow: ellipsis; white-space: nowrap; }
-.progress { margin: 0; color: var(--muted); font-weight: 600; }
-.step { flex: 1; min-height: 0; display: grid; align-content: safe center; overflow-y: auto; padding: 0.75rem 0; font: 600 1.6rem/1.35 var(--round); }
-.step.middle { font-size: 1.9rem; }
-.step.short { font-size: 2.4rem; line-height: 1.25; }
+.cooking h1 { margin: 0; overflow: hidden; font-size: var(--t-text); text-overflow: ellipsis; white-space: nowrap; }
+.progress { margin: 0; color: var(--muted); font-size: var(--t-text); font-weight: 600; line-height: 1.3; }
+.step { flex: 1; min-height: 0; display: grid; align-content: start; overflow-y: auto; padding: 1.25rem 0 0.75rem; font: 600 1.75rem/1.3 var(--round); }
+.step.middle { font-size: 2.1rem; line-height: 1.25; }
+.step.short { font-size: 2.6rem; line-height: 1.2; }
 .step p { margin: 0; }
+.amounts { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1.25rem 0 0; padding: 0; list-style: none; font: 400 1.4rem/1.3 system-ui, -apple-system, sans-serif; }
+.amounts li { padding: 0.3rem 0.8rem; border-radius: 0.75rem; background: var(--enamel); }
 .step:focus-visible { outline: none; }
 .visually-hidden { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 .cook .countdown, .other-time .countdown { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .other-time { width: 100%; margin-bottom: 0.75rem; }
 .times { flex: none; }
-.times .meta { margin: 0.25rem 0 0; font-size: 0.85rem; }
-.timer { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.4rem; padding: 0 0.25rem 0 1rem; border: 2px solid var(--line); border-radius: 1.25rem; background: var(--enamel); }
-.timer b { font: 700 1.5rem/1.3 var(--round); font-variant-numeric: tabular-nums; }
-.timer.over { border-color: var(--mustard); background: var(--mustard); color: #17213a; }
+.times .meta { margin: 0.35rem 0 0; font-size: var(--t-small); }
+.timer { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.5rem; padding: 0.25rem 0.25rem 0.25rem 1rem; border-radius: 1rem; background: var(--enamel); }
+.timer b { font: 700 2rem/1.2 var(--round); font-variant-numeric: tabular-nums; }
+.timer.over { background: var(--mustard); color: #17213a; }
 .timer.over small, .timer.over .icon-button { color: inherit; }
 .offered-times { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; }
-.offered-times .chip { flex: 1 1 auto; min-height: 3.25rem; border: 2px solid var(--rim); color: var(--rim); font-size: 1.1rem; }
+.offered-times .chip { flex: 1 1 auto; min-height: 3.25rem; border-radius: 1.75rem; color: var(--action); font-size: 1.25rem; }
 .turns { flex: none; display: grid; grid-template-columns: 1fr 2fr; gap: 0.5rem; margin-top: 0.75rem; }
-.turn { min-height: clamp(5rem, 24vh, 12rem); border-radius: 1.5rem; font-size: 1.6rem; }
-.turn:not(.primary) { padding: 0; background: var(--enamel); font-size: 1.2rem; }
+.turn { min-height: clamp(5rem, 19vh, 10rem); border-radius: 1.5rem; font-size: 1.75rem; }
+.turn:not(.primary) { padding: 0; font-size: 1.25rem; }
 
 /* ── planning a week ──────────────────────────────────────────────────── */
 
@@ -325,109 +379,136 @@ main:has(.cooking) { padding-top: calc(0.5rem + env(safe-area-inset-top)); paddi
 .walk-header { display: flex; align-items: center; gap: 0.5rem; min-height: 3.25rem; margin-bottom: 0.5rem; }
 .walk-header > div { flex: 1; min-width: 0; }
 .walk-header .icon-button { margin-left: -0.5rem; }
-.walk-header p { margin: 0; line-height: 1.3; }
-.walk-day { font: 700 1.3rem/1.2 var(--round); }
+.walk-header p { margin: 0; line-height: 1.35; }
+.walk-day { font: 700 var(--t-part)/1.2 var(--round); }
 .walk-day::first-letter { text-transform: uppercase; }
 
-.setup { margin: 0; gap: 0.75rem; }
+/* With all seven days, what is under them has to fit over the buttons. */
+.setup { margin: 0; gap: 0.6rem; }
 .setup h1 { margin: 0; }
 .setup .two-lines small { color: inherit; opacity: 0.85; }
-.setup-days { border: 3px solid var(--rim); border-radius: 1.25rem; background: var(--enamel); overflow: hidden; }
-.setup-days li { display: flex; align-items: center; gap: 0.5rem; min-height: 3rem; padding: 0 0.6rem 0 0.9rem; border-top: 1px solid var(--line); }
+.setup-days li { display: flex; align-items: center; gap: 0.5rem; min-height: 3rem; border-top: 1px solid var(--line); }
 .setup-days li:first-child { border-top: 0; }
 .setup-days .check { flex: 1; min-width: 0; gap: 0.65rem; }
 .setup-day { display: grid; min-width: 0; line-height: 1.25; }
 .setup-day b { display: inline-block; min-width: 1.6rem; font-family: var(--round); text-transform: capitalize; }
 .setup-day > span { white-space: nowrap; }
 .setup-days .choices { flex: none; width: 9rem; }
+/* Lower than elsewhere, and still as high for a finger. */
+.setup-days .choices-row input + span { min-height: 2.25rem; }
+.setup-days .choices-row input { inset: -0.25rem 0; height: calc(100% + 0.5rem); }
 @media (max-width: 359px) { .setup-days .choices { width: 8rem; } }
 /* What stands around the choices says enough to those who see it. */
 .setup legend:not(details legend) { position: absolute; clip-path: inset(50%); }
-.setup-days .choices-row { border-color: var(--line); }
 details { border-radius: 0.75rem; }
-summary { min-height: 2.75rem; padding: 0.65rem 0; color: var(--rim); font-weight: 600; cursor: pointer; }
+summary { display: flex; align-items: center; justify-content: space-between; min-height: 2.75rem; padding: 0.65rem 0; color: var(--action); font-weight: 600; list-style: none; cursor: pointer; }
+summary::-webkit-details-marker { display: none; }
+/* The same arrow as on .fold. */
+summary::after { content: ""; flex: none; width: 0.6rem; height: 0.6rem; margin: 0 0.5rem; border: solid currentColor; border-width: 2px 2px 0 0; transform: rotate(45deg); transition: transform 0.15s; }
+details[open] > summary::after { transform: rotate(135deg); }
 details[open] { display: grid; gap: 0.75rem; }
 /* The button that goes on stays in view over a longer list. */
 .dock { position: sticky; z-index: 1; bottom: calc(4.2rem + env(safe-area-inset-bottom)); display: grid; margin-inline: -0.5rem; padding: 0.5rem; background: linear-gradient(transparent, var(--ground) 0.5rem); }
 /* Why the button waits. */
 .dock .meta { margin: 0 0 0.35rem; color: var(--ink); text-align: center; }
-.dock > :only-child { min-height: 3.25rem; font-size: 1.1rem; }
+.dock > :only-child { min-height: 3.25rem; }
 .actions.dock { display: flex; margin-block: 0.75rem 0; }
-.dock .primary:disabled { opacity: 1; background: var(--line); border-color: var(--line); color: var(--muted); }
-.plain { border-color: transparent; }
+.dock .primary:disabled { opacity: 1; background: var(--line); color: var(--muted); }
+/* With no day to plan there is nothing to press yet, only more to read. */
+.setup .dock:has(.primary:disabled) { position: static; }
 button:disabled { opacity: 0.45; cursor: default; }
 .again { text-align: center; }
 
 .overview { margin-top: 1rem; }
-.overview > li { flex-wrap: wrap; padding-right: 1rem; }
-.overview .icon { flex: none; color: var(--rim); }
-.dish-name { display: block; min-height: 0; padding: 0.2rem 0; border: 0; border-radius: 0.25rem; color: var(--ink); font: inherit; font-weight: 600; text-align: left; }
+.overview > li { flex-wrap: wrap; }
+.overview .icon { flex: none; width: 1.25rem; height: 1.25rem; margin-right: 0.25rem; color: var(--muted); }
+.dish-name { display: block; min-height: 0; padding: 0.1rem 0; border: 0; border-radius: 0.25rem; background: none; color: var(--ink); font: inherit; font-weight: 600; text-align: left; }
 .dish-name:disabled { opacity: 1; }
 /* The whole row changes the day. */
 .dish-name:not(:disabled)::after { content: ""; position: absolute; inset: 0; }
 .as-it-was .dish-name { color: var(--muted); font-weight: 400; }
-.clash { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0 0 0.5rem 0.85rem; }
+.clash { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0 0 0.5rem; }
 .clash p { flex-basis: 100%; margin: 0; }
 
-/* A photo lies inside the ring of the plate. */
-.photo { display: block; width: 100%; height: auto; aspect-ratio: 1 / var(--photo-height); object-fit: cover; border-radius: 1.3rem; background: var(--ground); }
-.served { align-content: start; padding: 9px; }
-.served h1 { margin: 1.1rem 0.75rem 0; font-size: clamp(1.6rem, 7.5vw, 2.2rem); }
-.served .meta { margin-inline: 0.75rem; }
-.served .meta:last-child { margin-bottom: 0.9rem; }
-.served + h1 { margin-top: 1.25rem; }
+.photo { display: block; width: 100%; height: auto; aspect-ratio: 1 / var(--photo-height); object-fit: cover; background: var(--line); }
+.served { padding-top: 0; }
+.served .photo { width: calc(100% + var(--side-left) + var(--side-right)); margin-inline: calc(-1 * var(--side-left)) calc(-1 * var(--side-right)); }
+.served h1 { margin-top: 0.9rem; }
 
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .offer { animation: serve 0.28s ease-out; }
-  @keyframes serve { from { transform: translateY(1rem) scale(0.98); opacity: 0; } }
+  @keyframes serve { from { transform: translateY(0.75rem); opacity: 0; } }
 }
 
 .given { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 1.25rem; }
-.given .chip { flex: 0 1 auto; padding-inline: 0.6rem; font-size: 0.85rem; }
-.answers { display: grid; gap: 0.75rem; margin-top: 1.5rem; }
-.answers button { min-height: 4.25rem; border-radius: 1.25rem; font-size: 1.2rem; }
-.answers button:not(.primary) { background: var(--enamel); }
+.given .chip { flex: 0 1 auto; padding-inline: 0.5rem; font-size: var(--t-small); }
+.answers { display: grid; gap: 0.5rem; margin-top: 1.5rem; }
+.answers button { min-height: 4.25rem; border-radius: 1rem; font-size: 1.25rem; }
+/* A dinner of this week in place of the one tonight. */
+.swaps > .meta { margin-top: 0.5rem; }
+.swaps .answers { margin-top: 1rem; }
+.swaps .answers button:not(.plain) { justify-content: start; padding: 0.75rem 1.1rem; text-align: left; }
+.swaps .answers small::first-letter { text-transform: uppercase; }
+.swaps .answers b { color: var(--ink); font-size: var(--t-part); }
+.swaps .answers small, .swaps .answers .dotted { color: var(--muted); font: 400 var(--t-note)/1.35 system-ui, -apple-system, sans-serif; }
+.swaps .answers .plain { min-height: 3rem; border-radius: 1.5rem; font-size: var(--t-text); }
+.swaps .answers small { display: block; }
+.back { margin: 0; }
 .tonight > button { width: 100%; margin-top: 1.5rem; }
-.tonight .plate + button { width: 100%; margin-top: 1rem; }
+.tonight .wide { width: 100%; margin-top: 0.75rem; }
+.tonight .plate + .wide { margin-top: 1rem; }
 h2 + button { margin-top: 0.75rem; }
 
 /* A small photo in a list, or an empty plate in its place. */
-.thumb { flex: none; display: grid; place-items: center; width: 3.5rem; height: 3.5rem; object-fit: cover; border-radius: 0.75rem; background: var(--ground); color: var(--muted); }
+.thumb { flex: none; display: grid; place-items: center; width: 3.5rem; height: 3.5rem; object-fit: cover; border-radius: 0.75rem; background: var(--tint); color: var(--muted); }
 .thumb .icon { width: 2rem; height: 2rem; stroke-width: 1.2; }
 
 /* ── lists ────────────────────────────────────────────────────────────── */
 
-.week-header { display: flex; align-items: center; gap: 0.25rem; margin-bottom: 1rem; }
-.week-header > div { flex: 1; }
+/* The title is where it is on the screens without buttons beside it. */
+.week-header { display: flex; align-items: center; gap: 0.25rem; margin: -0.375rem 0 0.75rem; }
+.week-header > div { flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; }
+.week-header .meta { margin: 0; }
+.week-header .back { flex-basis: 100%; font-size: var(--t-note); }
 
-.week, .meals, .shopping, .stock { background: var(--enamel); border: 3px solid var(--rim); border-radius: 1.25rem; overflow: hidden; }
 .meals:empty, .stock:empty { display: none; }
 .meals { margin-top: 1rem; }
 .week > li, .meals > li, .shopping > li, .stock > li { border-top: 1px solid var(--line); }
 .week > li:first-child, .meals > li:first-child, .shopping > li:first-child, .stock > li:first-child { border-top: 0; }
 
-.week > li { position: relative; isolation: isolate; display: flex; align-items: center; gap: 0.25rem; min-height: 4.25rem; padding: 0.5rem 0.75rem 0.5rem 0; }
-.day { flex: none; display: grid; width: 3.75rem; padding-left: 0.85rem; font: 700 1.05rem/1.3 var(--round); text-transform: capitalize; }
+.week > li { position: relative; isolation: isolate; display: flex; align-items: center; gap: 0.75rem; min-height: 4.5rem; padding: 0.5rem 0; }
+.day { flex: none; display: grid; width: 3rem; font: 700 var(--t-text)/1.3 var(--round); text-transform: capitalize; }
 .day small { font-weight: 400; }
-.week .thumb { width: 3rem; height: 3rem; }
+.week .thumb { width: 3.25rem; height: 3.25rem; }
 .week .none { background: none; }
 /* The names need the room more. */
 @media (max-width: 359px) {
   .week .thumb { display: none; }
-  .dish a { hyphens: auto; }
+  .dish a { color: var(--ink); font-weight: 600; text-decoration: none; padding: 0.1rem 0; line-height: 1.3; }
 }
-.dish { flex: 1; min-width: 0; display: grid; margin-left: 0.6rem; }
+.dish { flex: 1; min-width: 0; display: grid; }
 .dish a { color: var(--ink); font-weight: 600; text-decoration: none; padding: 0.2rem 0; }
 /* The whole row opens the meal, except for the button at its end. */
 .dish a::after { content: ""; position: absolute; inset: 0; }
-.week .icon-button { position: relative; z-index: 1; }
-.today { box-shadow: inset 6px 0 0 var(--mustard); }
+.week .icon-button { position: relative; z-index: 1; margin-right: -0.5rem; color: var(--muted); }
+.week .icon-button .icon { width: 1.25rem; height: 1.25rem; }
+.week > .today { margin-inline: -0.75rem; padding-inline: 0.75rem; border-radius: 1rem; background: var(--enamel); }
+.week > .today, .week > .today + li { border-top-color: transparent; }
+.today .day, .today .day small { color: var(--action); }
 .past, .past .dish a { color: var(--muted); }
+/* What was eaten this week steps back: tonight and the days to come are looked for. */
+.week:has(> li:not(.past)) > .past { min-height: 2.75rem; padding: 0.25rem 0; }
+.week:has(> li:not(.past)) > .past .day { display: flex; align-items: baseline; gap: 0.35rem; width: 7rem; }
+.week:has(> li:not(.past)) > .past .thumb, .week:has(> li:not(.past)) > .past .dish small { display: none; }
+.past .day, .past .dish a { font-weight: 400; }
 
-.meals a { display: flex; align-items: center; gap: 0.85rem; padding: 0.5rem 1rem 0.5rem 0.6rem; color: var(--ink); font-weight: 600; text-decoration: none; }
+.meals a { display: flex; align-items: center; gap: 0.85rem; padding: 0.5rem 0; color: var(--ink); font-weight: 600; line-height: 1.35; text-decoration: none; }
 .meals a > span:last-child { display: grid; }
 .meals small { font-weight: 400; }
-.meals .empty { padding: 1rem; }
+.meals .empty { padding: 1rem 0; }
 
 /* ── shopping ─────────────────────────────────────────────────────────── */
 
@@ -442,40 +523,40 @@ h2 + button { margin-top: 0.75rem; }
 /* Read in bright light. */
 .adding ::placeholder { opacity: 1; }
 .adding .primary { flex: none; padding-inline: 1rem; }
-.status { margin: 0.25rem 0 0; overflow: hidden; color: var(--ink); font-size: 0.95rem; font-weight: 600; line-height: 1.5rem; text-overflow: ellipsis; white-space: nowrap; }
-.offered { position: absolute; inset: calc(100% + 0.25rem) 0 auto; padding: 0.6rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--ground); box-shadow: 0 0.5rem 1.5rem rgb(8 14 30 / 25%); }
-.reminder { margin: 0.5rem 0; padding: 0.35rem 0.85rem; border-left: 6px solid var(--mustard); background: var(--enamel); }
+/* The way to add waits quietly until there is something to add. */
+:is(.adding, .inline):has(input:placeholder-shown) .primary { background: var(--tint); color: var(--action); }
+.status { margin: 0.25rem 0 0; overflow: hidden; color: var(--ink); font-size: var(--t-note); font-weight: 600; line-height: 1.5rem; text-overflow: ellipsis; white-space: nowrap; }
+.offered { position: absolute; inset: calc(100% + 0.25rem) 0 auto; padding: 0.6rem; border-radius: 1rem; background: var(--enamel); box-shadow: 0 0.5rem 1.5rem rgb(8 14 30 / 25%); }
+.reminder { margin: 0.5rem 0 1rem; padding: 0.6rem 0.9rem; border-radius: 0.75rem; background: var(--note); font-size: var(--t-note); }
+.reminder:has(.chip) { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; padding-block: 0.35rem; }
+.reminder .chip { flex: none; }
 .nothing { margin-top: 1rem; }
 
-.department h2 { position: sticky; z-index: 3; top: calc(var(--stick) + var(--bar)); margin: 0 -0.5rem; padding: 0.6rem 0.5rem 0.3rem; background: var(--ground); font-size: 1.05rem; color: var(--rim); }
-/* Nothing sticks inside of what cuts its content off. */
-.shopping { overflow: visible; }
-.shopping > li { display: flex; align-items: stretch; background: var(--enamel); }
-.shopping > li:has(.check:active) { background: var(--ground); }
-.shopping > li:first-child { border-radius: 1rem 1rem 0 0; }
-.shopping > li:last-child { border-radius: 0 0 1rem 1rem; }
-.shopping > li:only-child { border-radius: 1rem; }
-.shopping .check { flex: 1; min-width: 0; min-height: 3.25rem; padding: 0.4rem 0 0.4rem 0.9rem; line-height: 1.25; touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
-.shopping .check:last-child { padding-right: 1rem; }
-.thing { flex: 1; min-width: 0; font-size: 1.05rem; }
-.shopping .quantity { flex: none; max-width: 45%; font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
-.shopping .icon-button { align-self: center; width: 3rem; min-height: 3rem; color: var(--muted); }
-.shopping .icon-button .icon { stroke-width: 3; }
+.department h2 { position: sticky; z-index: 3; top: calc(var(--stick) + var(--bar)); margin: 0 -0.5rem; padding: 0.9rem 0.5rem 0.2rem; background: var(--ground); color: var(--muted); font-size: var(--t-note); }
+.shopping > li { display: flex; align-items: stretch; background: var(--ground); }
+.shopping > li:has(.check:active) { background: var(--tint); }
+.shopping .check { flex: 1; min-width: 0; min-height: 3.25rem; padding: 0.4rem 0; line-height: 1.25; touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
+.shopping .check:last-child { padding-right: 0; }
+.shopping .check input { width: 1.65rem; height: 1.65rem; }
+.thing { flex: 1; min-width: 0; font-size: 1.125rem; }
+.shopping .quantity { flex: none; max-width: 45%; font-size: var(--t-text); font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.shopping .icon-button { align-self: center; width: 2.75rem; min-height: 3rem; margin-right: -0.6rem; color: var(--muted); }
+.shopping .icon-button .icon { stroke-width: 2.6; }
+.shopping .chip { flex: none; align-self: center; margin-left: 0.75rem; padding-inline: 0.65rem; }
 .bought .thing, .bought .quantity { color: var(--muted); font-weight: 400; text-decoration: line-through; }
 .basket { margin-top: 1.25rem; }
-.basket .shopping { border-color: var(--line); }
 .basket > button { width: 100%; margin-top: 0.25rem; }
 .basket > .meta { margin: 0.5rem 0 0; }
 .basket > .shopping { margin-top: 0.75rem; }
-.shop > .plain { width: 100%; }
+.shop > .plain { width: 100%; margin-top: 1rem; }
 
 /* The way back from a wrong tap. */
-.undo { position: fixed; z-index: 5; inset: auto var(--side-right) calc(4.75rem + env(safe-area-inset-bottom)) var(--side-left); display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; max-width: 36rem; margin: 0 auto; padding: 0.25rem 0.25rem 0.25rem 1.1rem; border-radius: 1.75rem; background: var(--ink); color: var(--ground); }
+.undo { position: fixed; z-index: 5; inset: auto var(--side-right) calc(4.75rem + env(safe-area-inset-bottom)) var(--side-left); display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; max-width: 36rem; margin: 0 auto; padding: 0.35rem 0.35rem 0.35rem 1.1rem; border-radius: 1.75rem; background: var(--ink); color: var(--ground); }
 .undo span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.undo button { flex: none; border: 0; background: var(--ground); color: var(--rim); }
+.undo button { flex: none; border: 0; background: var(--ground); color: var(--action); }
 
 .line-sheet { display: grid; gap: 1rem; margin-top: 0.5rem; }
-.line-sheet h3 { margin: 0 0 -0.6rem; font: 700 1rem/1.3 var(--round); }
+.line-sheet h3 { margin: 0 0 -0.6rem; font: 700 var(--t-text)/1.3 var(--round); }
 .line-sheet .meta { margin: 0; }
 .wish { grid-template-columns: 1fr auto auto; gap: 0.5rem; margin: 0; }
 .wish button { padding-inline: 0.85rem; }
@@ -499,16 +580,15 @@ h2 + button { margin-top: 0.75rem; }
 .ingredients .thing { font-size: inherit; }
 
 /* A title that opens what is under it. */
-h2.fold { margin-inline: -0.5rem; padding: 0; color: var(--rim); }
-.fold button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 3.25rem; padding: 0.4rem 0.75rem 0.4rem 0.5rem; border: 0; border-radius: 0; background: none; color: inherit; font-size: 1.05rem; text-align: left; }
+h2.fold { margin-inline: -0.5rem; padding: 0; }
+.fold button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 3.25rem; padding: 0.4rem 0.75rem 0.4rem 0.5rem; border: 0; border-radius: 0; background: none; color: var(--action); font-size: var(--t-text); text-align: left; }
 .fold .icon { transition: transform 0.15s; }
 .fold [aria-expanded=true] .icon { transform: rotate(90deg); }
 
 /* Days a dinner can go to. */
-.moves { background: var(--enamel); border: 3px solid var(--rim); border-radius: 1.25rem; overflow: hidden; }
 .moves li + li { border-top: 1px solid var(--line); }
-.moves button { justify-content: start; gap: 0.75rem; width: 100%; min-height: 3.25rem; padding: 0.35rem 0.85rem; border: 0; border-radius: 0; color: var(--ink); font: inherit; text-align: left; }
-.moves .day { width: 5.5rem; padding: 0; }
+.moves button { justify-content: start; gap: 0.75rem; width: 100%; min-height: 3.25rem; padding: 0.35rem 0; border: 0; border-radius: 0; background: none; color: var(--ink); font: inherit; line-height: 1.3; text-align: left; }
+.moves .day { display: flex; align-items: baseline; gap: 0.35rem; width: 6rem; }
 .moves .day small { text-transform: none; }
 .moves .free { color: var(--muted); }
 .move-sheet { display: grid; gap: 1rem; margin-top: 0.75rem; }
@@ -516,24 +596,35 @@ h2.fold { margin-inline: -0.5rem; padding: 0; color: var(--rim); }
 .two-rows { display: grid; gap: 0.1rem; }
 .two-rows small { color: inherit; font-weight: 400; }
 
+.cooked { display: grid; gap: 0.75rem; }
+.guests { display: flex; align-items: center; gap: 0.5rem; }
+.guests b { flex: 1; font-weight: 600; }
+.guests .chip { flex: none; min-width: 3rem; padding-inline: 0.5rem; font-variant-numeric: tabular-nums; }
 .stepper { display: flex; align-items: center; gap: 0.5rem; }
 .stepper b { flex: 1; font-weight: 600; }
 .stepper output { min-width: 5rem; text-align: center; }
-.stepper button { border: 1px solid var(--muted); background: var(--enamel); font-size: 1.4rem; }
+.stepper button { background: var(--tint); font-size: 1.5rem; }
 
-.staples { margin-bottom: 1.25rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--enamel); }
+.staples { margin-bottom: 1.25rem; padding: 1rem; border-radius: 1rem; background: var(--enamel); }
+.staples[inert] { opacity: 0.5; }
 .staples h2 { margin-top: 0; }
 .meta + .chips { margin-top: 0.75rem; }
 .staples .actions { margin-block: 1rem 0; }
 
-.stock > li { display: flex; align-items: center; justify-content: space-between; padding: 0.25rem 0.5rem 0.25rem 1rem; }
+.stock > li { display: flex; align-items: center; justify-content: space-between; }
+.stock .icon-button { margin-right: -0.6rem; color: var(--muted); }
+.stock .icon-button .icon { width: 1.25rem; height: 1.25rem; }
 /* The name of a food is a button over the whole row, without looking like one. */
-.food { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: start; gap: 0 0.6rem; min-height: 2.75rem; padding: 0.5rem 0; border: 0; border-radius: 0.5rem; color: var(--ink); font: inherit; text-align: left; }
+.food { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: start; gap: 0 0.6rem; min-height: 2.75rem; padding: 0.5rem 0; border: 0; border-radius: 0.5rem; background: none; color: var(--ink); font: inherit; text-align: left; }
 span.food { min-height: 0; color: var(--muted); }
 .food small { white-space: nowrap; }
-.food .use-up { padding: 0 0.5rem; border-radius: 0.75rem; background: var(--mustard); color: #17213a; font-weight: 600; }
+.food .use-up { padding: 0.05rem 0.55rem; border-radius: 0.5rem; background: var(--mustard); color: #17213a; font-weight: 600; }
 .meta + .stock { margin-top: 0.75rem; }
 .stock .chip { flex: none; margin-right: 0.35rem; padding-inline: 0.65rem; }
+/* Large letters send the answers under the name. */
+.stock > li:has(.still) { flex-wrap: wrap; padding-block: 0.25rem; }
+.stock > li:has(.still) > .food { flex-basis: 6rem; }
+.still { display: flex; align-items: center; margin-left: auto; }
 .inline { grid-template-columns: 1fr auto; gap: 0.35rem 0.75rem; margin-bottom: 1.25rem; }
 .inline label { grid-column: 1 / -1; }
 
@@ -544,11 +635,14 @@ span.food { min-height: 0; color: var(--muted); }
 .names li:not(:last-child)::after { content: ", "; }
 
 .ingredients li { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.5rem 0; border-bottom: 1px solid var(--line); }
-.ingredients .quantity { flex: none; min-width: 6.5rem; white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
-.at-home { margin-left: auto; color: var(--dill); font-size: 0.85rem; font-weight: 600; }
+.ingredients .title { padding-top: 1rem; font-weight: 600; }
+.ingredients .quantity { flex: none; min-width: 5.5rem; white-space: nowrap; font-weight: 600; font-variant-numeric: tabular-nums; }
+/* No column for amounts that nobody knows. */
+.ingredients:not(:has(.quantity:not(:empty))) .quantity { display: none; }
+.at-home { margin-left: auto; color: var(--dill); font-size: var(--t-note); font-weight: 600; }
 .steps { counter-reset: step; }
-.steps li { counter-increment: step; position: relative; padding: 0.6rem 0 0.6rem 2.5rem; }
-.steps li::before { content: counter(step); position: absolute; left: 0; color: var(--rim); font: 700 1.3rem/1.2 var(--round); }
+.steps li { counter-increment: step; position: relative; padding: 0.6rem 0 0.6rem 2.25rem; }
+.steps li::before { content: counter(step); position: absolute; left: 0; color: var(--action); font: 700 var(--t-part)/1.2 var(--round); }
 
 /* ── sheet and notice ─────────────────────────────────────────────────── */
 
@@ -559,14 +653,15 @@ span.food { min-height: 0; color: var(--muted); }
   margin: auto auto 0;
   padding: 1rem var(--side-right) calc(1rem + env(safe-area-inset-bottom)) var(--side-left);
   border: 0;
-  border-top: 5px solid var(--rim);
-  border-radius: 1.75rem 1.75rem 0 0;
-  background: var(--ground);
+  border-radius: 1.5rem 1.5rem 0 0;
+  background: var(--sheet);
   color: var(--ink);
 }
 .sheet::backdrop { background: rgb(8 14 30 / 55%); }
 .sheet header { display: flex; align-items: center; justify-content: space-between; }
-.sheet h2 { margin: 0; font-size: 1.4rem; }
+.sheet h2 { margin: 0; font-size: var(--t-part); }
+.sheet h2:focus { outline: none; }
+.sheet header .icon-button { background: var(--tint); }
 .sheet .actions { margin: 0.5rem 0 0; }
 
 #notice {

@@ -53,6 +53,21 @@ export const hadOf = (line, page) => ({ ...tickOf(line, page), meals: line.meals
 /** They always have it at home. */
 export const alwaysOf = (line) => ({ kind: 'always', key: line.key, name: line.name, own: wishesOf(line) });
 
+/** What is at home by the list has to be bought. */
+export const buyOf = (line, page) => ({ kind: 'buy', key: line.key, stamp: page.stamp });
+
+/** What they once said they have is there still: for the dinners of the line. */
+export const stillOf = (line) => ({ kind: 'still', key: line.key, name: line.name, days: line.days });
+
+/** What of the basket goes home: the food for dinners, and the ids of what was added by hand. */
+export const putAwayOf = (lines) => {
+  const bought = lines.filter(isInBasket);
+  return {
+    keys: bought.filter((line) => line.for_dinners).map((line) => line.key),
+    own: bought.flatMap(wishIds),
+  };
+};
+
 /** "Mléko 2 l" without the amount, to be compared. */
 const nameIn = (text) => fold(text.replace(/\s+\d.*$/, ''));
 
@@ -82,6 +97,24 @@ const partOf = (line, shown, id) => {
 /** All of a line that is to be bought again, when something of it is for today. */
 const wholeTonight = ({ need, days, meals, quantity }, page) => (days.includes(page.today)
   ? { need, days, meals, quantity, rest: null } : null);
+
+/** A line at home as one to buy, together with what of it was to be bought already. */
+const together = (home, rest, page) => {
+  const need = { ...home.need };
+  for (const [unit, amount] of Object.entries(rest?.need ?? {})) need[unit] = (need[unit] ?? 0) + amount;
+  const line = {
+    ...home,
+    ...rest,
+    need,
+    days: [...new Set([...home.days, ...rest?.days ?? []])].sort(),
+    meals: [...new Set([...home.meals, ...rest?.meals ?? []])],
+    // The server adds them up; until then both are said.
+    quantity: [home.quantity, rest?.quantity].filter(Boolean).join(' + ') || null,
+    at_home: false,
+    maybe_home: false,
+  };
+  return { ...line, id: idToBuy(line), tonight: wholeTonight(line, page) };
+};
 
 const MAKE = {
   add(lines, { id, change }, page) {
@@ -144,8 +177,31 @@ const MAKE = {
     return lines;
   },
 
-  /** `shown` is what a line was before they said that they have it at home. */
+  buy(lines, { change }, page) {
+    const home = lines.find((line) => line.at_home && line.key === change.key);
+    if (!home) return lines;
+    const rest = lines.find((line) => isToBuy(line) && line.key === change.key);
+    return [...lines.filter((line) => line !== home && line !== rest), together(home, rest, page)];
+  },
+
+  still(lines, { id, change }) {
+    const line = lines.find((other) => isToBuy(other) && other.key === change.key);
+    if (line) Object.assign(line, { id: `change|${id}`, at_home: true, marks: [id] });
+    return lines;
+  },
+
+  /**
+   * `shown` is what a line was before they said that they have it at home, or that it
+   * has to be bought: then with what of it was to be bought before, `rest`.
+   */
   untick(lines, { id, change, shown }, page) {
+    if (shown?.isHome) {
+      const { rest, isHome, ...home } = shown;
+      const line = lines.find((other) => isToBuy(other) && other.key === home.key);
+      // Somebody bought it meanwhile.
+      if (!line) return lines;
+      return [...lines.filter((other) => other !== line), home, ...rest ? [rest] : []];
+    }
     const isTaken = (line) => (line.bought || line.at_home) && line.marks.some((mark) => change.marks.includes(mark));
     const isShared = (line) => isTaken(line) && line.marks.some((mark) => !change.marks.includes(mark));
     if (shown && !lines.some(isShared)) {

@@ -77,17 +77,43 @@ impl Supply {
         self.dinners > 0 || self.amounts.values().any(|left| *left > 0.0)
     }
 
+    /// Did nobody ever buy it by an amount? Somebody only said that it is there.
+    pub fn is_said(&self) -> bool {
+        self.amounts.is_empty()
+    }
+
     pub fn add(&mut self, more: &Self) {
         self.dinners = self.dinners.saturating_add(more.dinners);
         self.measured = self.measured.saturating_add(more.measured);
         add(&mut self.amounts, &more.amounts);
     }
 
+    /// The rest of it, which somebody still found: it does for one dinner, whatever that
+    /// needs.
+    pub fn for_one_more(&self) -> Self {
+        Self {
+            dinners: 1,
+            ..self.all_gone()
+        }
+    }
+
+    /// Nothing is left. By what amounts it was bought is not forgotten.
+    pub fn all_gone(&self) -> Self {
+        let units = self.amounts.keys();
+        Self {
+            amounts: units.map(|unit| (unit.clone(), 0.0)).collect(),
+            ..Self::default()
+        }
+    }
+
     /// Gives a dinner what it asks for, or as much of it as there is. `is_first` is
     /// false when the same dinner has taken some already.
     pub fn take(&mut self, asked: &Amounts, is_first: bool) -> Taken {
         if self.dinners > 0 {
-            self.dinners -= 1;
+            // A spoon of butter uses no butter up.
+            if asked.keys().any(|unit| is_sold(unit)) {
+                self.dinners -= 1;
+            }
             return Taken::Whatever;
         }
         let missing = less(asked, &self.amounts);
@@ -213,8 +239,12 @@ mod tests {
 
     #[test]
     fn food_nobody_measured_does_for_a_dinner_of_any_size() {
-        let mut rice = Supply::for_dinners(1);
-        rice.add(&bought(&[("g", 300.0)], 1));
+        let mut rice = Supply {
+            dinners: 1,
+            ..bought(&[("g", 300.0)], 1)
+        };
+        let spoon = amounts(&[(SOME, 1.0)]);
+        assert_eq!(take(&mut rice, &spoon), Taken::Whatever);
         let much = amounts(&[("g", 900.0)]);
         assert_eq!(take(&mut rice, &much), Taken::Whatever);
         let left = amounts(&[("g", 300.0)]);

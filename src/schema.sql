@@ -68,7 +68,8 @@ CREATE TABLE pantry (
     until    TEXT,
     -- It does for so many dinners, whatever they need of it, and on top of that
     -- there are the bought amounts, as in `bought`, for so many `measured`
-    -- dinners. See supply.rs.
+    -- dinners. See supply.rs. Food that somebody only typed has none, see
+    -- stock/said.rs.
     dinners  INTEGER,
     amounts  TEXT,
     measured INTEGER,
@@ -78,7 +79,10 @@ CREATE TABLE pantry (
     frozen   INTEGER NOT NULL DEFAULT 0,
     -- Grows with every change, so that a stale page cannot remove food that
     -- was bought again meanwhile.
-    revision INTEGER NOT NULL DEFAULT 1
+    revision INTEGER NOT NULL DEFAULT 1,
+    -- What was put away while somebody only said that some of it is there: a JSON
+    -- array, see `Kept` in store.rs. The dinners take of it from `since` on.
+    kept     TEXT NOT NULL DEFAULT '[]'
 ) STRICT;
 
 -- Changes sent by phones that said a food is always at home, and what was known
@@ -92,6 +96,33 @@ CREATE TABLE always_home (
     dinners   INTEGER,
     amounts   TEXT,
     measured  INTEGER
+) STRICT;
+
+-- Changes sent by phones that said on the shopping list that a food at home has to be
+-- bought, or that it is there after all, and what was known of it before, as in
+-- `pantry`: to be put back when somebody takes it back.
+CREATE TABLE home_before (
+    mark     TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    -- Empty when it was not at home.
+    name     TEXT,
+    since    TEXT,
+    until    TEXT,
+    dinners  INTEGER,
+    amounts  TEXT,
+    measured INTEGER,
+    use_up   INTEGER,
+    frozen   INTEGER,
+    kept     TEXT,
+    -- The revision of the food after the change, empty when the change took it away.
+    left_at  INTEGER,
+    PRIMARY KEY (mark, item_key)
+) STRICT;
+
+-- Salt and the like that somebody was asked about, or said to have always. None is
+-- asked about twice.
+CREATE TABLE asked_staple (
+    item_key TEXT PRIMARY KEY
 ) STRICT;
 
 -- What was ticked in the shopping list of a week.
@@ -231,9 +262,9 @@ CREATE TABLE left_food (
     answered INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
--- The household. A child eats one or two halves of a portion. `staples_asked`
--- says that somebody answered what they always have at home, `workday_minutes` how
--- long they cook on working days, when that matters.
+-- The household. A child eats one or two halves of a portion. `workday_minutes` says
+-- how long they cook on working days, when that matters. `staples_asked` is of no use
+-- since version 0.7, see `asked_staple`.
 CREATE TABLE settings (
     id           INTEGER PRIMARY KEY CHECK (id = 1),
     adults       INTEGER NOT NULL,

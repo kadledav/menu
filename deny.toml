@@ -1,0 +1,7 @@
+# What the weekly check (.github/workflows/advisories.yml) goes by.
+#
+# When a fix is younger than 5 days, or there is none, put the advisory in `ignore` with
+# the reason why it does no harm here and until when, and take it out again:
+#   ignore = [{ id = "RUSTSEC-2026-0000", reason = "…" }]
+[advisories]
+yanked = "deny"

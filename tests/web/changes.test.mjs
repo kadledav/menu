@@ -48,6 +48,10 @@ test('what was not sent yet is taken back without telling anybody', () => {
   const one = queue(storageOf());
   const mark = one.add(tick('mlek'));
   assert.equal(one.add(untick(mark)), null);
+  for (const kind of ['buy', 'still', 'always']) {
+    assert.equal(one.add(untick(one.add({ kind, key: 'mlek' }))), null, kind);
+    assert.deepEqual(one.all(), [], kind);
+  }
   const thing = one.add(add('mléko'));
   assert.equal(one.add({ kind: 'edit', ids: [thing], text: 'mléko 2 l' }), null);
   assert.deepEqual(said(one), ['mléko 2 l']);

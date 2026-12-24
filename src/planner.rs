@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::dates::{is_workday, monday_of};
 use crate::error::AppError;
 use crate::offers::{MealBrief, NewDishes, Offers, Suggestion, brief};
-use crate::picker::Wish;
+use crate::picker::{FromHome, Wish};
 use crate::store::{PlanDay, Store, Who};
 
 /// How many weeks back to look for who usually eats on a day.
@@ -71,6 +71,23 @@ pub struct DayChange {
     /// None for as many as `who` makes.
     #[serde(default)]
     pub portions: Option<u32>,
+}
+
+/// The week to look at first: this one, or the next one when that is planned and this one
+/// has no dinner left. On Sunday the one of tonight is on the first screen.
+pub fn week_ahead(plan: &[PlanDay], today: Date) -> Date {
+    let this = monday_of(today);
+    let next = this.saturating_add(7.days());
+    let is_any = |from: Date, to: Date| {
+        let mut dinners = plan.iter().filter(|day| day.meal_id.is_some());
+        dinners.any(|day| (from..to).contains(&day.date))
+    };
+    let is_sunday = today.saturating_add(1.day()) == next;
+    let is_over = is_sunday || !is_any(today, next);
+    match is_over && is_any(next, next.saturating_add(7.days())) {
+        true => next,
+        false => this,
+    }
 }
 
 /// The seven days from `monday`.
@@ -204,14 +221,18 @@ pub fn suggest(
     let wish = Wish {
         for_kids: request.who == Who::Family,
         max_minutes: request.max_minutes,
-        prefer_at_home: request.prefer_at_home,
+        from_home: match request.prefer_at_home {
+            true => FromHome::Only,
+            false => FromHome::Anything,
+        },
+        no_long: false,
         use_up: request.use_up,
         exclude: request.exclude,
     };
     let Some(id) = offers.pick(request.date, &wish, None, random) else {
         return Ok(None);
     };
-    offers.suggestion(id, request.date).map(Some)
+    offers.suggestion(id, request.date, request.who).map(Some)
 }
 
 /// Checks the days of a request for one week.
@@ -308,11 +329,20 @@ pub fn fill(
     Ok(())
 }
 
+/// Every day of a week gets a dinner, whatever there is at home.
+pub fn from_home_for_week(prefer_at_home: bool) -> FromHome {
+    match prefer_at_home {
+        true => FromHome::Rather,
+        false => FromHome::Anything,
+    }
+}
+
 fn wish(day: &FillDay, request: &FillRequest) -> Wish {
     Wish {
         for_kids: day.who == Who::Family,
         max_minutes: request.workday_minutes.filter(|_| is_workday(day.date)),
-        prefer_at_home: request.prefer_at_home,
+        from_home: from_home_for_week(request.prefer_at_home),
+        no_long: true,
         use_up: false,
         exclude: HashSet::new(),
     }
@@ -415,6 +445,34 @@ mod tests {
         assert!(change(0, 1).is_ok());
         assert!(matches!(change(1, 2), Err(AppError::Conflict(_))));
         assert!(matches!(change(2, 0), Err(AppError::Conflict(_))));
+    }
+
+    #[test]
+    fn the_week_that_is_over_gives_way_to_the_planned_one() {
+        let monday: Date = "2027-01-04".parse().expect("a date");
+        let dinner = |offset: i32| PlanDay {
+            date: monday + offset.days(),
+            who: Who::Two,
+            meal_id: Some(1),
+            revision: 1,
+            portions: None,
+        };
+        let opened = |dinners: &[i32], today: i32| {
+            let plan: Vec<PlanDay> = dinners.iter().map(|offset| dinner(*offset)).collect();
+            let week = week_ahead(&plan, monday + today.days());
+            if week == monday { "this" } else { "next" }
+        };
+        // Sunday, with a dinner and without.
+        assert_eq!(opened(&[2, 6, 7], 6), "next");
+        assert_eq!(opened(&[2, 8], 6), "next");
+        // Nothing to look at in the next one.
+        assert_eq!(opened(&[2, 6], 6), "this");
+        assert_eq!(opened(&[2, 6, 14], 6), "this");
+        // On Friday, with dinners to come and with none.
+        assert_eq!(opened(&[4, 7], 4), "this");
+        assert_eq!(opened(&[5, 7], 4), "this");
+        assert_eq!(opened(&[3, 7], 4), "next");
+        assert_eq!(opened(&[], 4), "this");
     }
 
     #[test]

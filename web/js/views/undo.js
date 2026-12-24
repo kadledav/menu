@@ -10,15 +10,24 @@ export function undoBar(undo) {
   let timer = 0;
   let since = 0;
   let what = null;
+  let onGone = null;
   const text = h('span', {});
+  /** Nobody can take it back any more. */
+  const settle = () => {
+    const settled = onGone;
+    onGone = null;
+    settled?.();
+  };
   const hide = () => {
     clearTimeout(timer);
     element.hidden = true;
     what = null;
+    settle();
   };
   const back = () => {
     if (performance.now() - since < NEW_MS) return;
     const taken = what;
+    onGone = null;
     hide();
     if (taken) undo(taken);
   };
@@ -27,7 +36,10 @@ export function undoBar(undo) {
   return {
     element,
     hide,
-    show: (message, taken) => {
+    /** `gone` is called once it cannot be taken back any more. */
+    show: (message, taken, gone = null) => {
+      settle();
+      onGone = gone;
       if (element.hidden) since = performance.now();
       text.textContent = message;
       what = taken;

@@ -3,7 +3,7 @@
 
 import { ApiError, get, post, put } from '../api.js';
 import { startedDish } from '../cooking.js';
-import { dotted, h, hasUnsavedInput, notice, redraw, sheet } from '../dom.js';
+import { dotted, h, hasUnsavedInput, icon, notice, redraw, sheet } from '../dom.js';
 import { dropEvening, keepEvening, knownEvening } from '../evening.js';
 import { TIME_LIMITS, dayMonth, fewNames, forWhom, minutes, portions, tied, todayHere, weekday } from '../format.js';
 import { photo } from '../photo.js';
@@ -11,10 +11,11 @@ import { shop } from '../shop.js';
 import { waysBack } from '../ways.js';
 import { cookLink, goOnLink, otherTimes } from './cooking.js';
 import { eatersField } from './eaters.js';
-import { openMove, openReplacing } from './move.js';
+import { openMove, openReplacing, swapTonight } from './move.js';
 import { notForKids, offerPlate, refuse, takeBack, undoButton } from './offer.js';
 import { questionLine } from './question.js';
 import { recipeBody } from './recipe.js';
+import { swapChoice } from './swap.js';
 
 const QUESTIONS = [
   { key: 'who', ask: 'Kdo dnes večeří?', options: [['two', 'My dva'], ['family', 'Celá rodina']] },
@@ -41,7 +42,7 @@ export async function tonight(start) {
   const { today, monday, meal_count: count } = start;
   // What waits here may be the answer to the question of today.
   await sendWaiting();
-  const { day: shownDay, eaters, question: asked } = await get('/today');
+  const { day: shownDay, eaters, question: asked, max_minutes: usualTime } = await get('/today');
   let day = shownDay;
   const body = h('div', { class: 'tonight' });
   const answers = {};
@@ -56,20 +57,25 @@ export async function tonight(start) {
   let recipe = null;
   // Marked food and whether there is any, for the question about it.
   let atHome = [];
-  // Is an offer on the screen? It then changes with the food to be used up.
+  // Is something offered on the screen, and how is that drawn again? It changes with the
+  // food to be used up.
   let isOffering = false;
+  let offerAgain = null;
   let question = null;
   let line = null;
   const askAbout = (now) => {
     question = now;
     line = now && questionLine(now, async (isLacking) => {
-      if (isOffering) await restart();
+      if (isOffering) await offerAgain();
       else if (isLacking) await redrawDay();
     }, ways);
   };
   askAbout(asked);
 
   /** After a change of the plan: it may leave food to be used up, or take it again. */
+  /** How yesterday was can wait until tonight is settled; food that was left cannot. */
+  const urgentLine = () => question?.kind === 'left' && line;
+
   const load = async () => {
     const now = await get('/today');
     day = now.day;
@@ -91,8 +97,9 @@ export async function tonight(start) {
       h('div', { class: recipe.photo ? 'plate planned served' : 'plate planned', tabindex: -1, 'data-autofocus': true },
         photo(recipe),
         h('h1', {}, tied(recipe.name)),
-        h('button', { class: 'plain eaters', 'aria-label': `${forWhom(day.who)}, ${portions(recipe.portions)}. Změnit`, onclick: changeEaters },
-          dotted(forWhom(day.who), portions(recipe.portions), minutes(recipe.minutes))),
+        h('button', { class: 'eaters', 'aria-label': `${forWhom(day.who)}, ${portions(recipe.portions)}. Změnit`, onclick: changeEaters },
+          dotted(forWhom(day.who), portions(recipe.portions)), icon('edit')),
+        recipe.minutes && h('p', { class: 'meta' }, minutes(recipe.minutes)),
         recipe.missing.length > 0 && h('p', { class: 'lacking' },
           h('a', { href: `#/nakup/${monday}`, onclick: () => shop.open(monday, today) }, `Chybí: ${fewNames(recipe.missing, 3)}`))),
       cookLink(recipe, day.who, today),
@@ -138,7 +145,7 @@ export async function tonight(start) {
     redraw(body,
       otherTimes(),
       h('div', { class: 'plate' }, h('h1', {}, 'Dnes se nevaří')),
-      h('button', { onclick: restart }, 'Přece jen něco vybrat'),
+      h('button', { class: 'wide', onclick: choose }, 'Přece jen něco vybrat'),
       line);
   };
 
@@ -167,7 +174,7 @@ export async function tonight(start) {
   const replacedLine = ({ says, undo: putBack }) => h('div', { class: 'question' },
     h('p', { role: 'status' }, says),
     h('div', {}, ways.add(h('button', {
-      class: 'chip small', 'aria-label': 'Vrátit původní večeři',
+      class: 'chip small', 'aria-label': 'Vrátit původní plán',
       onclick: async () => {
         await putBack();
         await load();
@@ -187,7 +194,7 @@ export async function tonight(start) {
     .map((asked) => {
       const { key, ask: text, options } = asked;
       // "Ano" or "Je to jedno" say nothing without the question.
-      const label = CHIPS[key]?.[answers[key]] ?? options.find(([value]) => value === answers[key])?.[1];
+      const label = CHIPS[key]?.[answers[key]] ?? options.find(([value]) => value === answers[key])?.[1] ?? `Do ${minutes(answers.time)}`;
       return h('button', { class: 'chip', 'aria-label': `${text} ${label}. Změnit`, onclick: () => ask(asked) }, label);
     }));
 
@@ -213,7 +220,7 @@ export async function tonight(start) {
       use_up: answers.home === 'use_up',
       exclude,
     });
-    redraw(body, otherTimes(), given(), suggestion ? offer(suggestion) : nothingLeft(), line);
+    redraw(body, otherTimes(), given(), suggestion ? offer(suggestion) : nothingLeft(), urgentLine());
   };
 
   /** Turns the offer down in a way that can be taken back, and brings the next one. */
@@ -231,15 +238,15 @@ export async function tonight(start) {
     const shown = await takeBack(undo.at(-1));
     undo.pop();
     refused = refused.filter((id) => id !== shown.meal.id);
-    redraw(body, otherTimes(), given(), offer(shown), line);
+    redraw(body, otherTimes(), given(), offer(shown), urgentLine());
   };
 
   const more = (...buttons) => h('div', { class: 'more' },
     undo.length > 0 && ways.add(undoButton(undo.at(-1), undoLast)),
-    buttons,
-    day.meal
-      ? h('button', { class: 'chip', onclick: showDay }, 'Nechat, jak je')
-      : h('button', { class: 'chip', onclick: cookNothing }, 'Nevaříme'));
+    buttons, leave());
+  const leave = () => (day.meal
+    ? h('button', { class: 'chip', onclick: showDay }, 'Nechat, jak je')
+    : h('button', { class: 'chip', onclick: cookNothing }, 'Nevaříme'));
 
   const offer = (shown) => h('div', { class: 'deal' },
     offerPlate(shown),
@@ -255,26 +262,66 @@ export async function tonight(start) {
       class: 'chip', 'data-focus': 'kids', onclick: () => turnDown(shown, notForKids),
     }, 'Děti to nejedí')));
 
-  const nothingLeft = () => h('div', {},
+  /** The answer that most likely leaves nothing to offer, and what to say instead. */
+  const tooStrict = () => {
+    if (answers.home === 'yes') return { change: { home: 'no' }, says: 'Nabídnout i s\u00a0nákupem' };
+    if (answers.time) return { change: { time: '' }, says: 'Nabídnout i delší vaření' };
+    return null;
+  };
+  const nothingTitle = () => {
+    if (answers.home === 'yes') return refused.length ? 'Z\u00a0toho, co je doma, už nic dalšího není' : 'Z\u00a0toho, co je doma, nic nevyjde';
+    return refused.length ? 'Další takové jídlo už v seznamu není' : 'Nic takového v seznamu není';
+  };
+  const nothingLeft = (strict = tooStrict()) => h('div', {},
     h('div', { class: 'plate' },
-      h('h1', {}, refused.length ? 'Další takové jídlo už v seznamu není' : 'Nic takového v seznamu není'),
-      h('p', { class: 'meta' }, 'Klepnutím nahoře změníte odpověď.')),
-    refused.length > 0 && h('button', { onclick: () => { forget(); return step(); } }, 'Projít je znovu'),
+      h('h1', {}, nothingTitle()),
+      h('p', { class: 'meta' }, answers.home === 'yes'
+        ? 'Na ostatní by se muselo moc dokoupit.' : 'Klepnutím nahoře změníte odpověď.')),
+    strict && h('button', { class: 'primary wide', onclick: () => { Object.assign(answers, strict.change); return step(); } }, strict.says),
+    refused.length > 0 && h('button', { class: 'wide', onclick: () => { forget(); return step(); } }, 'Projít je znovu'),
     more());
 
   /** Offers a dinner at once, for those who usually eat that day. */
   const restart = async () => {
     isOffering = true;
+    offerAgain = restart;
     forget();
     atHome = (await get('/pantry')).filter((food) => !food.likely_gone);
     // Somebody marked it because it does not wait.
     const home = atHome.some((food) => food.use_up) ? 'use_up' : 'no';
-    Object.assign(answers, { who: day.who === 'nobody' ? eaters : day.who, time: '', home });
+    Object.assign(answers, { who: day.who === 'nobody' ? eaters : day.who, time: String(usualTime ?? ''), home });
     await step();
   };
 
+  /** What is planned for this week goes first, then the offers. */
+  const choose = async () => {
+    const swaps = await get('/today/swaps');
+    if (!swaps.length) {
+      await restart();
+      return;
+    }
+    isOffering = true;
+    offerAgain = choose;
+    redraw(body, otherTimes(),
+      swapChoice({
+        swaps, planned: day.meal, pick: swap, leave: leave(),
+        others: async () => {
+          await restart();
+          scrollTo(0, 0);
+        },
+      }),
+      urgentLine());
+  };
+  const swap = async (other) => {
+    const done = await swapTonight(day, other);
+    await load();
+    replaced = { line: replacedLine(done), revision: day.revision };
+    await showPlanned();
+    scrollTo(0, 0);
+  };
+
   const chooseAnother = async () => {
-    await restart();
+    await choose();
     scrollTo(0, 0);
   };
 
@@ -282,7 +329,7 @@ export async function tonight(start) {
     if (day.meal) await showPlanned();
     else if (day.who === 'nobody') showNobody();
     else if (count === 0) redraw(body, firstSteps());
-    else await restart();
+    else await choose();
   };
 
   /** The other phone may have changed the plan. Only another dish is read from the top. */

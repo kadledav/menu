@@ -7,12 +7,19 @@ use serde_json::{Value, json};
 
 use super::{Answer, Shared};
 use crate::store::Taste;
+use crate::swapping::{self, Swap};
 use crate::taste;
 use crate::today::{self, Today};
 
 pub async fn today(State(app): Shared) -> Answer<Today> {
     let today = app.today();
     Ok(Json(today::view(&*app.store()?, today)?))
+}
+
+/// What could be had instead of the dinner of today, or when there is none.
+pub async fn swaps(State(app): Shared) -> Answer<Vec<Swap>> {
+    let today = app.today();
+    Ok(Json(swapping::swaps(&*app.store()?, today)?))
 }
 
 #[derive(Deserialize)]

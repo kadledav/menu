@@ -1,0 +1,36 @@
+# Known security holes in the crates of Cargo.lock: every week, because they are found in
+# versions that did not change here, and with every change of the versions. Not a part of
+# CI: a hole found today must not stop the release that has nothing to do with it.
+# GitHub turns the weekly run off after 60 days without a commit and says so by e-mail.
+name: Advisories
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  push:
+    branches: [main]
+    paths: [Cargo.lock, deny.toml, .github/workflows/advisories.yml]
+  pull_request:
+    paths: [Cargo.lock, deny.toml, .github/workflows/advisories.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain of rust-toolchain.toml
+        run: rustup toolchain install
+      # tools/dep-age.py checks its age. With its own lock file, whose crates are all
+      # older than it is.
+      - name: Install cargo-deny
+        run: cargo install --locked cargo-deny --version 0.22.3
+      - name: Known holes and withdrawn versions
+        run: cargo deny --locked check advisories

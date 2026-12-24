@@ -63,6 +63,19 @@ impl Store {
             .query_row(params![key, number], |row| row.get(0))?)
     }
 
+    /// Was any of this food put away after the change with this number? Not when nothing of
+    /// it was left by then.
+    pub fn is_put_away_after(&self, key: &str, number: i64) -> Result<bool, AppError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM brought
+                       WHERE item_key = ?1 AND number > ?2 AND days <> '[]'
+                       AND (amounts = '{}'
+                            OR EXISTS (SELECT 1 FROM json_each(amounts) WHERE value > 0)))";
+        Ok(self
+            .db
+            .prepare_cached(sql)?
+            .query_row(params![key, number], |row| row.get(0))?)
+    }
+
     pub fn note_brought(&self, brought: &Brought) -> Result<(), AppError> {
         self.db.execute(
             "INSERT INTO brought (week, item_key, amounts, days, marks, day, number)

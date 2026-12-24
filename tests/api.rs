@@ -14,6 +14,8 @@ use menu::{config::Config, http, store::Store};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+#[path = "api/access.rs"]
+mod access;
 #[path = "api/planning.rs"]
 mod planning;
 #[path = "api/tonight.rs"]
@@ -35,12 +37,17 @@ struct Answer {
 
 impl Client {
     fn new() -> Self {
+        Self::at(Some(HOST))
+    }
+
+    /// Of a server that is told its public host, or is not.
+    fn at(public_host: Option<&str>) -> Self {
         let config = Config {
             listen: ([127, 0, 0, 1], 0).into(),
             database: PathBuf::new(),
             time_zone: TimeZone::UTC,
             password: PASSWORD.to_owned(),
-            public_host: Some(HOST.to_owned()),
+            public_host: public_host.map(str::to_owned),
         };
         let store = Store::in_memory().expect("in-memory database");
         Self {
@@ -238,6 +245,10 @@ fn today() -> Date {
 }
 
 /// The Monday after this week: all its days are ahead, whatever day it is.
+fn this_monday() -> Date {
+    next_monday() - 7.days()
+}
+
 fn next_monday() -> Date {
     let today = today();
     today + (7 - i64::from(today.weekday().to_monday_zero_offset())).days()
@@ -1231,15 +1242,26 @@ async fn food_moved_from_shopping_lasts_for_its_dinners_only() {
 
     // The same in the suggestion for a day and in the recipe of its dinner.
     let ask = json!({
-        "date": tuesday, "who": "two", "max_minutes": null, "prefer_at_home": true
+        "date": tuesday, "who": "two", "max_minutes": null, "prefer_at_home": false
     });
     for (date, at_home) in [(tuesday, 1), (friday, 0)] {
         let mut ask = ask.clone();
         ask["date"] = json!(date);
-        let answer = client.call("POST", "/api/suggest", ask).await.body;
-        let suggestion = &answer["suggestion"];
+        let answer = client.call("POST", "/api/suggest", ask.clone()).await;
+        let suggestion = &answer.body["suggestion"];
         assert_eq!(suggestion["at_home"], at_home);
-        assert_eq!(suggestion["ingredients"], 2);
+        // Oil is no reason to cook something else.
+        assert_eq!(suggestion["ingredients"], 1);
+        let missing = if at_home == 1 {
+            json!([])
+        } else {
+            json!(["brokolice"])
+        };
+        assert_eq!(suggestion["missing"], missing);
+        // Only from what is at home there is none on Friday.
+        ask["prefer_at_home"] = json!(true);
+        let answer = client.call("POST", "/api/suggest", ask).await;
+        assert_eq!(answer.body["suggestion"].is_null(), at_home == 0);
         let path = format!("/api/meals/{gratin}?who=two&date={date}");
         let line = client.get(&path).await["scaled"][0].clone();
         assert_eq!(line["at_home"], at_home == 1);
@@ -1620,8 +1642,9 @@ async fn staples_are_asked_about_once() {
     client.plan_day(monday, "family", soup).await;
     let list = format!("/api/shopping/{monday}");
     let staples = client.get(&list).await["staples"].clone();
-    assert_eq!(staples, json!(["hladká mouka", "olej", "pepř", "sůl"]));
-    let all = json!(["hladká mouka", "kmín", "olej", "pepř", "sůl"]);
+    // All of their dishes at once, what most of them need first.
+    let all = json!(["sůl", "hladká mouka", "kmín", "olej", "pepř"]);
+    assert_eq!(staples, all);
     let known = client.get("/api/staples").await;
     assert_eq!(known, json!({ "always": [], "missing": all }));
 
@@ -1666,6 +1689,28 @@ async fn staples_are_asked_about_once() {
     assert_eq!(answer.status, 204);
     assert_eq!(client.get("/api/staples").await, known);
 
+    // A new dish brings a new one: just this one is asked about, and today nobody says
+    // that it is surely missing.
+    let curry = client
+        .add_meal(
+            "Kari",
+            true,
+            "1 lžička kurkuma\nolej na smažení\nsůl\n2 cibule",
+        )
+        .await;
+    client.plan_day(today(), "family", curry).await;
+    let this_week = format!("/api/shopping/{}", this_monday());
+    let shown = client.get(&this_week).await;
+    assert_eq!(shown["staples"], json!(["kurkuma"]));
+    assert!(lines(&shown, false).contains(&"kurkuma".to_owned()));
+    let missing = client.get(&format!("/api/meals/{curry}")).await["missing"].clone();
+    assert_eq!(missing, json!(["cibule"]));
+    let none = json!({ "names": [], "asked": ["kurkuma"] });
+    assert_eq!(client.call("POST", "/api/staples", none).await.status, 204);
+    assert_eq!(client.get(&this_week).await["staples"], json!([]));
+    let missing = client.get(&format!("/api/meals/{curry}")).await["missing"].clone();
+    assert_eq!(missing, json!(["cibule", "kurkuma"]));
+
     // Whoever has none of it is not asked again either.
     let other = Client::with_big_eaters().await;
     let soup = other.add_meal("Polévka", true, ingredients).await;
@@ -1674,6 +1719,71 @@ async fn staples_are_asked_about_once() {
     assert_eq!(other.call("POST", "/api/staples", none).await.status, 204);
     assert_eq!(other.get(&list).await["staples"], json!([]));
     assert!(other.pantry().await.is_empty());
+
+    // Who says it of some is asked about the others next.
+    let third = Client::with_big_eaters().await;
+    let soup = third.add_meal("Polévka", true, ingredients).await;
+    assert_eq!(
+        third.get(&list).await["staples"],
+        json!([]),
+        "nothing to buy"
+    );
+    third.plan_day(monday, "family", soup).await;
+    let some = json!({ "names": ["sůl"], "asked": ["sůl", "pepř"] });
+    assert_eq!(third.call("POST", "/api/staples", some).await.status, 204);
+    let rest = json!(["hladká mouka", "olej"]);
+    assert_eq!(third.get(&list).await["staples"], rest);
+}
+
+#[tokio::test]
+async fn typed_food_is_there_for_a_while_and_basics_for_good() {
+    let client = Client::with_big_eaters().await;
+    let add = async |food: Value| {
+        let answer = client.call("POST", "/api/pantry", food).await;
+        assert!(answer.status.is_success(), "{}", answer.body);
+    };
+    add(json!({ "names": "vejce, sůl" })).await;
+    add(json!({ "names": "rýže", "always": true })).await;
+    let known = async || -> Vec<(String, Value, Value)> {
+        let foods = client.pantry().await.into_iter();
+        foods
+            .map(|food| {
+                let name = food["name"].as_str().expect("a name").to_owned();
+                (name, food["always"].clone(), food["said_for"].clone())
+            })
+            .collect()
+    };
+    let food = |name: &str, always: bool, said_for: Option<u32>| {
+        (name.to_owned(), json!(always), json!(said_for))
+    };
+    let all = [
+        food("rýže", true, None),
+        food("sůl", true, None),
+        food("vejce", false, Some(4)),
+    ];
+    assert_eq!(known().await, all);
+
+    // "Koupit" and back, and the same change twice.
+    let omelette = client.add_meal("Omeleta", true, "4 vejce\nsůl").await;
+    client.plan_day(today(), "family", omelette).await;
+    let list = format!("/api/shopping/{}", this_monday());
+    let shown = client.get(&list).await;
+    let is_there = |shown: &Value| -> Value {
+        let items = shown["items"].as_array().expect("items").iter();
+        let eggs = items.filter(|item| item["name"] == "vejce");
+        eggs.map(|item| item["at_home"].clone()).collect()
+    };
+    assert_eq!(is_there(&shown), json!([true]));
+    let buy = json!({ "id": "b", "kind": "buy", "key": "vejce", "stamp": shown["stamp"] });
+    client.change(&list, buy.clone()).await;
+    let shown = client.change(&list, buy).await;
+    assert_eq!(is_there(&shown), json!([false]));
+    assert_eq!(known().await, all[..2]);
+    let back = json!({
+        "id": "c", "kind": "untick", "week": this_monday(), "key": "vejce", "marks": ["b"],
+    });
+    assert_eq!(is_there(&client.change(&list, back).await), json!([true]));
+    assert_eq!(known().await, all);
 }
 
 #[tokio::test]
@@ -1792,4 +1902,95 @@ async fn a_recipe_in_natural_czech_makes_a_list_in_basic_forms() {
     let names: Vec<&Value> = lines.map(|line| &line["name"]).collect();
     assert_eq!(names[1..4], ["česneku", "brambor", "soli"]);
     assert_eq!(recipe["scaled"][3]["quantity"], "špetka");
+}
+
+#[tokio::test]
+async fn a_pasted_recipe_is_taken_apart_and_its_titles_are_not_bought() {
+    let client = Client::logged_in().await;
+    let text = "Placky\nIngredience (4 porce)\nNa směs:\n40 g mouky\nsůl a pepř podle chuti\n\
+                Na přílohu:\n1 zelí\nPostup:\nPřidejte mouku.";
+    let answer = client
+        .call("POST", "/api/meals/read", json!({ "text": text }))
+        .await;
+    let read = answer.body;
+    assert_eq!(
+        (&read["name"], &read["servings"], &read["food_count"]),
+        (&json!("Placky"), &json!(4), &json!(3))
+    );
+    let meal = json!({
+        "name": read["name"], "servings": 4, "minutes": null, "kids_eat": true,
+        "ingredients": read["ingredients"], "steps": read["steps"], "group": "",
+    });
+    let id = client.call("POST", "/api/meals", meal).await.body["id"]
+        .as_i64()
+        .expect("an id");
+    let monday = next_monday();
+    client.plan_day(monday, "two", id).await;
+    let items = client.items(&format!("/api/shopping/{monday}")).await;
+    let mut names: Vec<_> = items.iter().filter_map(|i| i["name"].as_str()).collect();
+    names.sort_unstable();
+    assert!(names.contains(&"zelí"), "{names:?}");
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.contains(':') || name.contains("chuti")),
+        "{names:?}"
+    );
+
+    // The recipe still has the titles, and an amount for its step.
+    let recipe = client
+        .get(&format!("/api/meals/{id}?who=two&date={monday}"))
+        .await;
+    let titles: Vec<_> = recipe["scaled"]
+        .as_array()
+        .expect("lines")
+        .iter()
+        .filter(|line| line["is_title"] == true)
+        .map(|line| line["name"].as_str().expect("a name"))
+        .collect();
+    assert_eq!(titles, ["Na směs:", "Na přílohu:"]);
+    let expected = json!([{
+        "text": "Přidejte mouku.",
+        "foods": [{ "line": 1, "name": "mouka", "is_total": false }]
+    }]);
+    assert_eq!(recipe["spoken"], expected);
+    assert_eq!(recipe["scaled"][1]["quantity"], "20 g");
+}
+
+#[tokio::test]
+async fn a_text_that_nobody_would_write_is_refused_and_stops_nothing() {
+    let client = Client::logged_in().await;
+    let read = async |text: String| {
+        let text = json!({ "text": text });
+        client.call("POST", "/api/meals/read", text).await.status
+    };
+    let endless = format!("Suroviny:\n{}", "asi ".repeat(60_000));
+    assert_eq!(read(endless).await, 422);
+    assert_eq!(read("a\n".repeat(80_000)).await, 422);
+    // More than any request may have.
+    let text = json!({ "text": "Smažte. ".repeat(40_000) });
+    let refused = client.call("POST", "/api/meals/read", text).await;
+    assert_eq!(refused.status, 422);
+    let message = refused.body["message"].as_str().expect("a message");
+    assert!(message.starts_with("Text je příliš dlouhý."), "{message}");
+    // As long as is allowed, and all of it one amount.
+    for part in ["asi ", "2 – ", "1 a + ", "1-"] {
+        let text = format!("Suroviny:\n{}", part.repeat(59_000 / part.len()));
+        assert_eq!(read(text).await, 200, "{part}");
+    }
+
+    let save = async |ingredients: String| {
+        let meal = json!({
+            "name": "Moc", "servings": 4, "minutes": null, "kids_eat": true,
+            "ingredients": ingredients, "steps": "", "group": "",
+        });
+        client.call("POST", "/api/meals", meal).await
+    };
+    assert_eq!(save("a\n".repeat(201)).await.status, 422);
+    let saved = save("asi ".repeat(4_900)).await;
+    assert_eq!(saved.status, 200);
+    let meal = client
+        .get(&format!("/api/meals/{}", saved.body["id"]))
+        .await;
+    assert_eq!(meal["scaled"].as_array().map(Vec::len), Some(1));
 }

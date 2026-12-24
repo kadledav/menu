@@ -1,77 +1,47 @@
 //! One password for the whole household; a login is remembered per device.
 
+mod attempts;
+mod client;
+
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use self::attempts::Attempts;
+pub use self::client::Client;
 use crate::error::AppError;
 use crate::store::Store;
 
 /// A device stays logged in this long.
 pub const SESSION_SECONDS: i64 = 180 * 24 * 3600;
-/// Wrong passwords in a row that cost nothing.
-const FREE_FAILURES: u32 = 5;
-/// Pause after the last free failure; it doubles with every further one.
-const FIRST_PAUSE_SECONDS: i64 = 5;
-/// The longest pause: guessing gets at most one attempt a minute, and the
-/// household never waits longer because of somebody's typos.
-const MAX_PAUSE_SECONDS: i64 = 60;
-/// After this long without a wrong password the failures are forgotten.
-const FORGET_SECONDS: i64 = 15 * 60;
 
 pub struct Auth {
     password: String,
-    failures: Mutex<Failures>,
-}
-
-/// Wrong passwords since the last right one.
-#[derive(Default)]
-struct Failures {
-    count: u32,
-    last: i64,
-}
-
-impl Failures {
-    fn add(&mut self, now: i64) {
-        if now - self.last >= FORGET_SECONDS {
-            self.count = 0;
-        }
-        self.count = self.count.saturating_add(1);
-        self.last = now;
-    }
-
-    /// Seconds until the next attempt is allowed; 0 when it is.
-    fn wait(&self, now: i64) -> i64 {
-        let Some(paid) = self.count.checked_sub(FREE_FAILURES) else {
-            return 0;
-        };
-        let pause = (FIRST_PAUSE_SECONDS << paid.min(10)).min(MAX_PAUSE_SECONDS);
-        let since = now - self.last;
-        // A clock set back must not lock anybody out until it catches up.
-        if (0..pause).contains(&since) {
-            pause - since
-        } else {
-            0
-        }
-    }
+    attempts: Mutex<Attempts>,
 }
 
 impl Auth {
     pub fn new(password: String) -> Self {
         Self {
             password,
-            failures: Mutex::default(),
+            attempts: Mutex::default(),
         }
     }
 
     /// Checks the password and returns the token for the device's cookie.
-    pub fn login(&self, store: &Store, password: &str, now: i64) -> Result<String, AppError> {
-        let mut failures = self
-            .failures
+    pub fn login(
+        &self,
+        store: &Store,
+        client: Client,
+        password: &str,
+        now: i64,
+    ) -> Result<String, AppError> {
+        let mut attempts = self
+            .attempts
             .lock()
             .map_err(|_| AppError::Internal("login state is poisoned".to_owned()))?;
-        let wait = failures.wait(now);
+        let wait = attempts.wait(client, now);
         if wait > 0 {
             return Err(AppError::invalid(format!(
                 "Příliš mnoho pokusů. Zkuste to znovu za {wait} s."
@@ -79,10 +49,11 @@ impl Auth {
         }
         let matches = Sha256::digest(password).ct_eq(&Sha256::digest(&self.password));
         if !bool::from(matches) {
-            failures.add(now);
+            attempts.failed(client, now);
+            tracing::warn!(%client, "a wrong password");
             return Err(AppError::invalid("Heslo nesouhlasí."));
         }
-        *failures = Failures::default();
+        attempts.succeeded(client);
 
         let mut random = [0; 32];
         getrandom::fill(&mut random).map_err(|error| AppError::Internal(error.to_string()))?;
@@ -111,56 +82,34 @@ impl Auth {
 
 #[cfg(test)]
 mod tests {
+    use axum::http::HeaderMap;
+
     use super::*;
 
     const PASSWORD: &str = "testovaci heslo";
     const START: i64 = 1_800_000_000;
 
-    fn household() -> (Auth, Store) {
+    #[test]
+    fn who_failed_too_often_waits_and_others_do_not() {
         let store = Store::in_memory().expect("in-memory database");
-        (Auth::new(PASSWORD.to_owned()), store)
-    }
-
-    #[test]
-    fn pauses_grow_to_a_minute_and_no_further() {
-        let (auth, store) = household();
-        let mut now = START;
-        for _ in 0..FREE_FAILURES {
-            assert!(auth.login(&store, "spatne", now).is_err());
+        let auth = Auth::new(PASSWORD.to_owned());
+        let client = |last| Client::new(Some([192, 168, 1, last].into()), &HeaderMap::new(), false);
+        let answer = |last, password, now| match auth.login(&store, client(last), password, now) {
+            Ok(_) => "in".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        for _ in 0..5 {
+            assert_eq!(answer(66, "spatne", START), "Heslo nesouhlasí.");
         }
-        for pause in [5, 10, 20, 40, 60, 60, 60] {
-            // Even the right password has to wait, and trying costs nothing.
-            assert!(auth.login(&store, PASSWORD, now + pause - 1).is_err());
-            now += pause;
-            assert!(auth.login(&store, "spatne", now).is_err());
-        }
-        assert!(auth.login(&store, PASSWORD, now + 60).is_ok());
-        assert!(auth.login(&store, "spatne", now + 60).is_err());
-        assert!(auth.login(&store, PASSWORD, now + 60).is_ok());
-    }
-
-    #[test]
-    fn failures_are_forgotten_after_a_quiet_time() {
-        let (auth, store) = household();
-        for _ in 0..FREE_FAILURES {
-            assert!(auth.login(&store, "spatne", START).is_err());
-        }
-        let later = START + FORGET_SECONDS;
-        for _ in 1..FREE_FAILURES {
-            assert!(auth.login(&store, "spatne", later).is_err());
-        }
-        assert!(auth.login(&store, PASSWORD, later).is_ok());
-    }
-
-    #[test]
-    fn a_steady_guesser_gets_one_attempt_a_minute() {
-        let (auth, store) = household();
-        let tried = (0..24 * 3600)
-            .filter(|second| {
-                let answer = auth.login(&store, "spatne", START + second);
-                matches!(answer, Err(AppError::Invalid(text)) if text == "Heslo nesouhlasí.")
-            })
-            .count();
-        assert!(tried < 24 * 60 + 10, "{tried} attempts in a day");
+        let wait = "Příliš mnoho pokusů. Zkuste to znovu za 5 s.";
+        // Even the right password has to wait, and trying costs nothing.
+        assert_eq!(answer(66, PASSWORD, START), wait);
+        assert_eq!(answer(66, "spatne", START), wait);
+        assert_eq!(answer(20, PASSWORD, START), "in");
+        // That was no success of the guesser.
+        assert_eq!(answer(66, PASSWORD, START), wait);
+        assert_eq!(answer(66, PASSWORD, START + 5), "in");
+        assert_eq!(answer(66, "spatne", START + 5), "Heslo nesouhlasí.");
+        assert_eq!(answer(66, PASSWORD, START + 5), "in");
     }
 }

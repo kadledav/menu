@@ -6,7 +6,7 @@
 import { ApiError, LoginNeeded, Outdated, Unreachable, get, post } from './api.js';
 import { queueIn } from './changes.js';
 import { addDays, mondayOf, todayHere } from './format.js';
-import { leftForDinners, linesOf } from './lines.js';
+import { leftForDinners, linesOf, putAwayOf } from './lines.js';
 
 const PAGES = 'menu-shopping';
 /** Written for a moment, so that other tabs hear of a logout. */
@@ -337,6 +337,22 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
         if (logouts === before) await accept(page, asked, { isAll: true });
         return page;
       });
+    },
+
+    /**
+     * The same for the food of another week, whose list is not on the screen. What was
+     * added by hand is in the basket of the list there, too, and stays in it.
+     */
+    async tidy(week) {
+      await sync();
+      await inTurn(async () => {
+        if (queue.all().length || problem) throw new Unreachable();
+        const before = logouts;
+        const { keys } = putAwayOf(linesOf(await ask(api.get(`/shopping/${week}`, TIMEOUT_MS)), []));
+        const page = await ask(api.post(`/shopping/${week}/stock`, { keys, own: [] }, TIMEOUT_MS));
+        if (logouts === before) await accept(page, { view: null, week, slot: 'other' }, { isAll: true });
+      });
+      await sync();
     },
 
     /** Another tab changed what both of them share. Tells whether it logged out. */

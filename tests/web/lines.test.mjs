@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  alwaysOf, asText, completed, daysOf, divided, hadOf, isTooLong, leftForDinners, linesOf, newlyBought, offers, onlyTonight, sorted, tickOf,
+  alwaysOf, asText, buyOf, completed, daysOf, divided, hadOf, isTooLong, leftForDinners, linesOf, newlyBought, offers, onlyTonight,
+  putAwayOf, sorted, stillOf, tickOf,
 } from '../../web/js/lines.js';
 
 const WEEK = '2026-12-28';
@@ -277,4 +278,49 @@ test('a part taken back and bought again is no more than it was', () => {
   );
   const [, part] = linesOf(now, [entry('b', { kind: 'untick', key: 'rýže', marks: ['a'] })]);
   assert.deepEqual([part.quantity, part.need, part.days], ['100 g', { g: 100 }, ['2026-12-25']]);
+});
+
+test('food at home that ran out is to be bought, together with what is to be bought already', () => {
+  const home = item('rýže', { at_home: true, quantity: '100 g', days: ['2026-12-28'] });
+  const rest = item('rýže', { quantity: '200 g', need: { g: 200 } });
+  const now = page(home, rest, item('cukr', { at_home: true }));
+  const bought = entry('b', buyOf(home, now), home);
+  assert.deepEqual(bought.change, { week: WEEK, kind: 'buy', key: 'rýže', stamp: 5 });
+  const lines = linesOf(now, [bought]);
+  assert.deepEqual(names(sorted(now, lines).home), ['cukr']);
+  const [line] = lines.filter(({ name }) => name === 'rýže');
+  assert.deepEqual([line.at_home, line.need, line.days, line.quantity], [false, { g: 300 }, ['2026-12-28', '2026-12-29'], '100 g + 200 g']);
+  // It can be ticked at once.
+  assert.deepEqual(split(linesOf(now, [bought, entry('t', tickOf(line, now), line)])), [['cukr'], ['rýže']]);
+
+  // Taken back, whether the server knew of it or not.
+  const back = entry('u', { kind: 'untick', key: 'rýže', marks: ['b'] }, { ...home, rest, isHome: true });
+  const told = page({ ...rest, need: { g: 300 } }, item('cukr', { at_home: true }));
+  for (const shown of [linesOf(now, [bought, back]), linesOf(told, [back])]) {
+    const states = shown.map(({ name, at_home: atHome, need }) => [name, atHome, need.g]);
+    assert.deepEqual(states, [['cukr', true, 100], ['rýže', true, 100], ['rýže', false, 200]]);
+  }
+  // The other phone bought it meanwhile.
+  const basket = page(item('rýže', { bought: true, marks: ['x'] }));
+  assert.deepEqual(split(linesOf(basket, [back])), [[], ['rýže']]);
+});
+
+test('food that is still at home leaves the list and comes back', () => {
+  const eggs = item('vejce', { quantity: '4×', maybe_home: true });
+  const now = page(eggs, item('cukr'));
+  const said = entry('s', stillOf(eggs), eggs);
+  assert.deepEqual(said.change.days, ['2026-12-29']);
+  const shown = sorted(now, linesOf(now, [said]));
+  assert.deepEqual([shown.left, names(shown.home)], [1, ['vejce']]);
+  const back = entry('u', { kind: 'untick', key: 'vejce', marks: ['s'] }, { ...eggs, isAlways: true });
+  const told = page({ ...eggs, at_home: true }, item('cukr'));
+  for (const lines of [linesOf(now, [said, back]), linesOf(told, [back])]) {
+    assert.deepEqual([sorted(now, lines).left, sorted(now, lines).home], [2, []]);
+  }
+});
+
+test('only what is in the basket goes home', () => {
+  const lines = linesOf(page(item('rýže', { bought: true, marks: ['a'] }), item('cukr'), item('sůl', { bought: true, had: true }),
+    ownItem('granule', 'o1', { bought: true })), []);
+  assert.deepEqual(putAwayOf(lines), { keys: ['rýže'], own: ['o1'] });
 });

@@ -17,7 +17,9 @@ const part = (options) => {
 
 export const weekday = part({ weekday: 'long' });
 export const shortDay = part({ weekday: 'short' });
-export const dayMonth = part({ day: 'numeric', month: 'numeric' });
+const inFigures = part({ day: 'numeric', month: 'numeric' });
+/** "28. 12.", never broken between two lines. */
+export const dayMonth = (iso) => inFigures(iso).replaceAll(' ', '\u00a0');
 
 export function addDays(iso, days) {
   const date = parse(iso);
@@ -58,10 +60,23 @@ export const onPortions = (count) => `na\u00a0${count === 1 ? '1 porci' : portio
 export const atHome = (home, all) =>
   `Doma ${home >= 2 && home <= 4 ? 'jsou' : 'je'} ${outOf(home, all)} ${all === 1 ? 'suroviny' : 'surovin'}`;
 
+/** So many missing foods are worth naming; with more it is another shopping. */
+const FEW_MISSING = 3;
+const SOME_MISSING = 5;
+
+/** What an offer says of the food for it: "Chybí: smetana, brokolice". Null when nothing is known. */
+export function foodFor({ at_home: home, ingredients: all, missing = [] }) {
+  if (!all && !missing.length) return null;
+  if (!missing.length) return 'Všechno je doma';
+  if (missing.length <= (home ? SOME_MISSING : FEW_MISSING)) return `Chybí: ${fewNames(missing, 3)}`;
+  return home ? atHome(home, all) : null;
+}
+
 /** "a, b, c" cut after `most` names: "a, b a 5 dalších". */
 export function fewNames(names, most = 2) {
   const rest = names.length - most;
-  if (rest <= 0) return names.join(', ');
+  // The last name is no longer than "a 1 další".
+  if (rest <= 1) return names.join(', ');
   return `${names.slice(0, most).join(', ')} a\u00a0${plural(rest, 'další', 'další', 'dalších').replace(' ', '\u00a0')}`;
 }
 
@@ -81,6 +96,9 @@ export const daysAsObject = (days) => listed(days.map(dayAsObject));
 export const boughtFor = (dinners, last) => (dinners > 1
   ? `na ${plural(dinners, 'večeři', 'večeře', 'večeří')} do ${dayMonth(last)}`
   : onDay(last));
+
+/** The same for food that nobody bought here: nobody knows how much of it there is. */
+export const saidFor = (dinners) => `asi na ${plural(dinners, 'večeři', 'večeře', 'večeří')}`;
 
 export function lastEaten(days) {
   if (days === 1) return 'naposledy včera';

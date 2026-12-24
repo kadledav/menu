@@ -2,20 +2,20 @@
 
 import { Conflict, get, put, remove } from '../api.js';
 import { dotted, h, sheet } from '../dom.js';
-import { atHome, fewNames, lastEaten, minutes, tied } from '../format.js';
+import { fewNames, foodFor, lastEaten, minutes, tied } from '../format.js';
 import { photo } from '../photo.js';
 import { recipeBody } from './recipe.js';
 
 /** The plate with the meal and the reasons for it; one from the list has none. */
-export function offerPlate({ meal, days_since: days, never_eaten: isNew, at_home: home, ingredients, uses_up: usesUp = [], for_weekend: long }) {
+export function offerPlate({ meal, days_since: days, never_eaten: isNew, uses_up: usesUp = [], for_weekend: long, ...food }) {
+  const says = foodFor(food);
   return h('div', { class: meal.photo ? 'plate offer served' : 'plate offer', 'aria-live': 'polite' },
     photo(meal),
     h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
     h('p', { class: 'meta' }, dotted(
       minutes(meal.minutes) ?? 'doba neuvedena', !meal.tip && (days ? lastEaten(days) : isNew && 'v plánu ještě nebylo'))),
-    usesUp.length > 0
-      ? h('p', { class: 'meta' }, `Spotřebuje se: ${fewNames(usesUp)}`)
-      : home > 0 && h('p', { class: 'meta' }, atHome(home, ingredients)),
+    usesUp.length > 0 && h('p', { class: 'meta' }, `Spotřebuje se: ${fewNames(usesUp)}`),
+    says && h('p', { class: 'meta' }, says),
     long && h('p', { class: 'meta' }, 'Hodí se spíš na víkend'),
     // Nobody knows a new dish by its name.
     meal.tip && h('button', { class: 'plain', onclick: () => showRecipe(meal) }, 'Ukázat recept'));
@@ -68,7 +68,7 @@ export const undoButton = (last, onclick) => h('button', {
 
 /** A choice from the family's own meals; `extra` options go first. */
 export async function mealSelect(selected, ...extra) {
-  const all = await get('/meals');
+  const all = await get('/meals?brief=true');
   const element = h('select', { id: 'pick' },
     extra,
     all.map((meal) => h('option', { value: meal.id, selected: meal.id === selected }, meal.name)));

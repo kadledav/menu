@@ -1,6 +1,7 @@
 // Cooking: one step at a time, to be read from a metre and turned with a knuckle.
 
 import { Unreachable, get } from '../api.js';
+import { amountsOf } from '../amounts.js';
 import { stayAwake } from '../awake.js';
 import { allowBell, canRing } from '../bell.js';
 import { dropDish, isTimed, keepDish, left, newDish, openDish, running, timedDishes, timesOf, withTimer, withoutTimer } from '../cooking.js';
@@ -52,6 +53,9 @@ function countdown(dish) {
   });
   return shown;
 }
+
+const amountsLine = (amounts) => h('ul', { class: 'amounts', 'aria-label': 'Kolik čeho' }, amounts.map(({ name, amount }) =>
+  h('li', {}, `${tied(name)} `, h('b', {}, tied(amount)))));
 
 const addressOf = (id, who, date) => `#/varit/${id}${who && date ? `/${who}/${date}` : ''}`;
 
@@ -130,12 +134,14 @@ export async function cooking(_, id, who, date) {
 
   const draw = () => {
     const text = steps[dish.step] ?? '';
+    const amounts = amountsOf(steps, dish.recipe)[dish.step] ?? [];
     const at = outOf(dish.step + 1, steps.length);
     progress.textContent = at;
     step.className = `step ${text.length <= SHORT ? 'short' : text.length <= MIDDLE ? 'middle' : ''}`;
     step.replaceChildren(
       h('p', { class: 'visually-hidden' }, `Krok ${at}`),
-      h('p', {}, tied(text)));
+      h('p', {}, tied(text)),
+      ...(amounts.length ? [amountsLine(amounts)] : []));
     step.scrollTop = 0;
     back.disabled = dish.step === 0;
     next.textContent = dish.step + 1 < steps.length ? 'Další' : 'Hotovo';
@@ -179,7 +185,7 @@ export async function cooking(_, id, who, date) {
     const { recipe } = dish;
     return sheet(`Suroviny ${onPortions(recipe.portions)}`, () => h('div', { class: 'recipe' },
       recipe.missing?.length > 0 && h('p', {}, h('b', {}, 'Chybí: '), fewNames(recipe.missing, 5)),
-      ingredients(recipe)));
+      ingredients(recipe, { isCooking: true })));
   };
 
   const leave = () => {
@@ -218,7 +224,8 @@ export async function cooking(_, id, who, date) {
     if (!recipe || isGone()) return;
     const fresh = stepsOf(recipe.steps);
     if (!fresh.length) return;
-    const isSame = JSON.stringify(fresh) === JSON.stringify(steps);
+    const look = (some, of) => JSON.stringify([some, amountsOf(some, of)]);
+    const isSame = look(fresh, recipe) === look(steps, dish.recipe);
     steps = fresh;
     keep({ ...dish, recipe, step: Math.min(dish.step, steps.length - 1) });
     if (!isSame) draw();

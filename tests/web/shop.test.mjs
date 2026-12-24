@@ -437,3 +437,31 @@ test('only for tonight holds today and in this phone', async () => {
   shop.forget();
   assert.equal(shop.isOnlyTonight(), false);
 });
+
+test('what was bought for an older week goes home from the list of this one', async () => {
+  const server = serverOf();
+  const old = '2026-12-14';
+  const bought = (name, more) => ({ key: name, name, need: {}, days: [], meals: [], own: [], marks: ['m'], at_home: false, bought: true, ...more });
+  server.items[old] = [
+    bought('rýže', { for_dinners: true }), bought('cukr', { for_dinners: true, bought: false, marks: [] }),
+    bought('granule', { for_dinners: false, own: [{ ids: ['o1'], text: 'granule' }] }),
+  ];
+  const sent = [];
+  const { api } = server;
+  server.api = { ...api, post: (path, body) => {
+    sent.push([path, body]);
+    return api.post(path, body);
+  } };
+  const shop = phone(server);
+  const pages = [];
+  shop.watch(null, { update: ({ page }) => page && pages.push(page.monday), refused: () => {} });
+  await shop.sync();
+  await shop.tidy(old);
+  assert.deepEqual(sent, [[`/shopping/${old}/stock`, { keys: ['rýže'], own: [] }]]);
+  // This week stays on the screen, and it is what opens next time.
+  assert.deepEqual([...new Set(pages)], [WEEK]);
+  assert.equal(server.asked.at(-1).endsWith(old), false, 'this list is asked for again');
+  assert.equal(shop.known().monday, WEEK);
+  server.problem = new Unreachable();
+  await assert.rejects(shop.tidy(old), Unreachable);
+});

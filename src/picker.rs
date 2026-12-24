@@ -39,6 +39,11 @@ const LIKED: f64 = 5.0;
 const TOO_LONG: f64 = 0.1;
 /// For a meal that needs what is to be used up, when nobody asked for one.
 const USES_UP: f64 = 8.0;
+/// A meal with less of its foods at home than this is not one from what is at home.
+const LEAST_AT_HOME: f64 = 1.0 / 3.0;
+/// With less than this left of its chance a meal waits for its turn, however much of
+/// it is at home: it was eaten or refused lately, or it is like the dinner of yesterday.
+const WAITS_BELOW: f64 = 0.4;
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -65,17 +70,32 @@ pub struct Candidate {
     pub liked: bool,
     /// It takes too long for the evening.
     pub too_long: bool,
-    pub at_home: usize,
-    pub ingredients: usize,
+    /// Of its foods how many are at home, from 0 to 1, without the basics. `None` when
+    /// nobody knows what it needs, or when nobody asked.
+    pub at_home: Option<f64>,
     /// How many foods that are to be used up it needs.
     pub uses_up: usize,
+}
+
+/// Does it matter what is at home?
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FromHome {
+    #[default]
+    Anything,
+    /// A meal from what is at home, or another one when there is none.
+    Rather,
+    /// A meal from what is at home, or none.
+    Only,
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct Wish {
     pub for_kids: bool,
     pub max_minutes: Option<u32>,
-    pub prefer_at_home: bool,
+    pub from_home: FromHome,
+    /// Nobody looks at the pick before it is planned, so none that takes too long, as
+    /// long as there is another one.
+    pub no_long: bool,
     /// Food at home that is to be used up decides before anything else.
     pub use_up: bool,
     /// Meals already turned down.
@@ -84,14 +104,23 @@ pub struct Wish {
 
 /// Picks a meal, or `None` when no meal fits. `random` returns 0.0..1.0.
 pub fn pick(candidates: &[Candidate], wish: &Wish, mut random: impl FnMut() -> f64) -> Option<i64> {
+    let suitable = candidates.iter().filter(|c| suits(c, wish)).count();
+    let rest_days = rest_days(suitable);
     let fitting = || candidates.iter().filter(|c| fits(c, wish));
     let mut pool: Vec<&Candidate> = fitting().filter(|c| is_fresh(c)).collect();
     if pool.is_empty() {
         pool = fitting().collect();
     }
+    if wish.no_long && pool.iter().any(|c| !c.too_long) {
+        pool.retain(|c| !c.too_long);
+    }
+    if wish.from_home != FromHome::Anything {
+        let best = best_at_home(&pool, wish, rest_days);
+        if !best.is_empty() || wish.from_home == FromHome::Only {
+            pool = best;
+        }
+    }
 
-    let suitable = candidates.iter().filter(|c| suits(c, wish)).count();
-    let rest_days = rest_days(suitable);
     let weights: Vec<f64> = pool.iter().map(|c| weight(c, wish, rest_days)).collect();
     let mut left = random() * weights.iter().sum::<f64>();
     for (candidate, weight) in pool.iter().zip(&weights) {
@@ -101,6 +130,32 @@ pub fn pick(candidates: &[Candidate], wish: &Wish, mut random: impl FnMut() -> f
         }
     }
     pool.last().map(|c| c.meal_id)
+}
+
+/// Those with most of their foods at home. Whatever has to wait comes only after all
+/// the others.
+fn best_at_home<'a>(pool: &[&'a Candidate], wish: &Wish, rest_days: f64) -> Vec<&'a Candidate> {
+    let rank = |candidate: &Candidate| {
+        let share = candidate.at_home.filter(|share| *share >= LEAST_AT_HOME)?;
+        let chance = rest(candidate, wish, rest_days)
+            * variety(candidate)
+            * refusal(candidate, rest_days)
+            * if candidate.too_long { TOO_LONG } else { 1.0 };
+        Some((chance >= WAITS_BELOW, share))
+    };
+    let ranked = pool.iter().filter_map(|c| Some((rank(c)?, *c)));
+    let mut best: Vec<&Candidate> = Vec::new();
+    let mut highest = (false, 0.0);
+    for (rank, candidate) in ranked {
+        if best.is_empty() || rank > highest {
+            best.clear();
+            highest = rank;
+        }
+        if rank == highest {
+            best.push(candidate);
+        }
+    }
+    best
 }
 
 /// How many meals can be picked without a repeat.
@@ -151,38 +206,45 @@ fn rest_days(suitable: usize) -> f64 {
         .clamp(f64::from(REPEAT_GAP_DAYS), f64::from(LONGEST_REST_DAYS))
 }
 
-fn weight(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
+/// What is left of the chance of a meal that is near in the plan.
+fn rest(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
     // Whoever cooks from what is at home puts up with an earlier repeat.
-    let from_home = wish.prefer_at_home || wish.use_up;
+    let from_home = wish.from_home != FromHome::Anything || wish.use_up;
     // The end of the rest is not sharp: a half at 92 % of it, 2 % at 60 %.
     let impatience = if from_home { 1 } else { 8 };
-    let rest = candidate.nearest_days.map_or(1.0, |days| {
+    candidate.nearest_days.map_or(1.0, |days| {
         (f64::from(days) / rest_days)
             .powi(impatience)
             .clamp(EATEN_JUST_NOW, 1.0)
-    });
+    })
+}
+
+/// The same for one that is like the dinners around, more than it should ever be.
+fn variety(candidate: &Candidate) -> f64 {
     let is_similar = candidate
         .similar_days
         .is_some_and(|days| days < SIMILAR_GAP_DAYS);
-    let similar = if is_similar { TOO_SIMILAR } else { 1.0 };
-    let base = if candidate.same_base { SAME_BASE } else { 1.0 };
-    let protein = match candidate {
-        c if c.protein_too_often => PROTEIN_TOO_OFTEN,
-        c if c.same_protein => SAME_PROTEIN,
-        _ => 1.0,
-    };
+    [
+        (is_similar, TOO_SIMILAR),
+        (candidate.same_base, SAME_BASE),
+        (candidate.protein_too_often, PROTEIN_TOO_OFTEN),
+    ]
+    .iter()
+    .filter(|(is_alike, _)| *is_alike)
+    .map(|(_, left)| left)
+    .product()
+}
+
+/// The same for one that was refused.
+fn refusal(candidate: &Candidate, rest_days: f64) -> f64 {
     let power = REFUSED_POWER * rest_days / f64::from(LONGEST_REST_DAYS);
-    let refused = (1.0 - REFUSED * candidate.refused).powf(power);
+    (1.0 - REFUSED * candidate.refused).powf(power)
+}
+
+fn weight(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
+    let rest = rest(candidate, wish, rest_days);
     let unknown_time = wish.max_minutes.is_some() && candidate.minutes.is_none();
     let time = if unknown_time { 0.5 } else { 1.0 };
-    let at_home = if wish.prefer_at_home && candidate.ingredients > 0 {
-        let share = candidate.at_home as f64 / candidate.ingredients as f64;
-        (0.05 + share).powi(3)
-    } else if wish.prefer_at_home {
-        0.0002
-    } else {
-        1.0
-    };
     let use_up = match candidate.uses_up {
         0 if !wish.use_up => 1.0,
         // The food does not make the evening any longer.
@@ -207,7 +269,19 @@ fn weight(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
     } else {
         1.0
     };
-    rest * similar * base * protein * missed * refused * liked * long * time * at_home * use_up
+    let protein = if candidate.same_protein && !candidate.protein_too_often {
+        SAME_PROTEIN
+    } else {
+        1.0
+    };
+    rest * variety(candidate)
+        * protein
+        * refusal(candidate, rest_days)
+        * missed
+        * liked
+        * long
+        * time
+        * use_up
 }
 
 #[cfg(test)]
@@ -228,8 +302,7 @@ mod tests {
             refused: 0.0,
             liked: false,
             too_long: false,
-            at_home: 0,
-            ingredients: 4,
+            at_home: None,
             uses_up: 0,
         }
     }
@@ -278,24 +351,100 @@ mod tests {
         assert_eq!(reachable(&[recent], &wish), HashSet::from([1]));
     }
 
+    /// The order the meals come in when each is refused.
+    fn order(candidates: &[Candidate], wish: &Wish) -> Vec<i64> {
+        let mut wish = wish.clone();
+        let mut order = Vec::new();
+        while let Some(meal) = pick(candidates, &wish, || 0.5) {
+            order.push(meal);
+            wish.exclude.insert(meal);
+        }
+        order
+    }
+
     #[test]
-    fn stock_at_home_decides_when_asked() {
-        let stocked = Candidate {
-            at_home: 4,
-            ..meal(1)
+    fn from_what_is_at_home_the_best_comes_first() {
+        let with = |meal_id, share| Candidate {
+            at_home: Some(share),
+            ..meal(meal_id)
         };
-        let wish = Wish {
-            prefer_at_home: true,
+        let candidates = [
+            with(1, 0.2),
+            meal(2),
+            with(3, 0.5),
+            with(4, 6.0 / 9.0),
+            with(5, 1.0),
+            Candidate {
+                kids_eat: false,
+                ..with(6, 0.9)
+            },
+            Candidate {
+                minutes: Some(90),
+                ..with(7, 0.9)
+            },
+            // Refused lately, eaten lately, the same base again and a long one.
+            Candidate {
+                refused: 1.0,
+                ..with(8, 0.95)
+            },
+            Candidate {
+                nearest_days: Some(REPEAT_GAP_DAYS - 1),
+                ..with(9, 0.8)
+            },
+            Candidate {
+                same_base: true,
+                ..with(10, 0.7)
+            },
+            Candidate {
+                too_long: true,
+                ..with(11, 0.6)
+            },
+        ];
+        let only = Wish {
+            for_kids: true,
+            max_minutes: Some(45),
+            from_home: FromHome::Only,
             ..Wish::default()
         };
-        let wins = (0..100)
-            .filter(|step| {
-                pick(&[meal(2), stocked.clone()], &wish, || {
-                    f64::from(*step) / 100.0
-                }) == Some(1)
-            })
-            .count();
-        assert!(wins > 95, "{wins}");
+        assert_eq!(order(&candidates, &only), [5, 4, 3, 8, 10, 11]);
+        // Whatever the dice say.
+        assert_eq!(reachable(&candidates, &only), HashSet::from([5]));
+        // A week is planned to its end, also when nothing is at home any more.
+        let rather = Wish {
+            from_home: FromHome::Rather,
+            ..only
+        };
+        let all = order(&candidates, &rather);
+        assert_eq!(all[..6], [5, 4, 3, 8, 10, 11]);
+        assert_eq!(all.len(), 9);
+    }
+
+    #[test]
+    fn a_plan_nobody_looks_at_has_no_long_meal_when_there_is_another() {
+        let long = Candidate {
+            too_long: true,
+            ..meal(1)
+        };
+        let recent = Candidate {
+            nearest_days: Some(2),
+            ..meal(3)
+        };
+        let wish = Wish {
+            no_long: true,
+            ..Wish::default()
+        };
+        let candidates = [long.clone(), meal(2), recent.clone()];
+        assert_eq!(reachable(&candidates, &wish), HashSet::from([2]));
+        // A meal of the day before yesterday is no other one.
+        let candidates = [long.clone(), recent.clone()];
+        assert_eq!(reachable(&candidates, &wish), HashSet::from([1]));
+        // When all were eaten lately, it still is one that does not take long.
+        let long_and_recent = Candidate {
+            nearest_days: Some(2),
+            ..long
+        };
+        let candidates = [long_and_recent, recent];
+        assert_eq!(reachable(&candidates, &wish), HashSet::from([3]));
     }
 
     #[test]

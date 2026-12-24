@@ -1,6 +1,7 @@
 import { Conflict, get, post, put } from '../api.js';
 import { dotted, h, icon, notice, redraw } from '../dom.js';
 import { minutes, plural, tied } from '../format.js';
+import { pasteStatus } from '../paste.js';
 import { photoField, thumb } from '../photo.js';
 import { keepWords, placeOf } from '../place.js';
 
@@ -13,11 +14,11 @@ const mealRow = (meal, ...notes) => h('li', {},
     thumb(meal),
     h('span', {}, tied(meal.name),
       h('small', {}, dotted(
-        minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.ingredients && 'bez surovin', meal.taste === 'never' && 'nenabízí se')),
+        minutes(meal.minutes), !meal.kids_eat && 'jen pro dospělé', !meal.has_ingredients && 'bez surovin', meal.taste === 'never' && 'nenabízí se')),
       notes)));
 
 export async function meals({ tip_count: tipCount }) {
-  const all = await get('/meals');
+  const all = await get('/meals?brief=true');
   const list = h('ul', { class: 'meals' });
   // Drawn once: a search only picks from them, so no photo loads again.
   const rows = new Map(all.map((meal) => {
@@ -64,14 +65,14 @@ export async function meals({ tip_count: tipCount }) {
     }),
     h('div', { class: all.length ? 'quiet' : 'actions' },
       h('a', { class: all.length ? 'button' : 'button primary', href: '#/jidla/nove' }, 'Přidat jídlo'),
-      !all.length && h('a', { class: 'button', href: '#/jidla/seznam' }, 'Přidat víc najednou')),
-    tipCount > 0 && h('p', {}, h('a', { href: '#/jidla/tipy' }, `Tipy na nová jídla (${tipCount})`)),
+      !all.length && h('a', { class: 'button', href: '#/jidla/seznam' }, 'Přidat víc najednou'),
+      tipCount > 0 && h('a', { class: 'button', href: '#/jidla/tipy' }, `Tipy na jídla (${tipCount})`)),
     list);
 }
 
 /** Dishes nobody here cooked yet. */
 export async function tips() {
-  const all = await get('/tips');
+  const all = await get('/tips?brief=true');
   return h('section', {},
     h('h1', {}, 'Tipy na nová jídla'),
     h('p', {}, all.length
@@ -98,6 +99,7 @@ export async function mealForm({ portions }, id) {
   const kids = h('input', { type: 'checkbox', checked: meal.kids_eat });
   const ingredients = h('textarea', { rows: 8, placeholder: '500 g mouka\n3 vejce\nmléko 250 ml\nsůl' }, meal.ingredients);
   const steps = h('textarea', { rows: 8 }, meal.steps);
+  const pasted = pastedRecipe({ name, time, servings, ingredients, steps }, !meal.ingredients);
   const alike = similarMeals(meal);
   const conflict = h('div', { class: 'conflict', role: 'alert' });
   const picture = photoField(meal);
@@ -118,7 +120,7 @@ export async function mealForm({ portions }, id) {
   };
 
   const save = async () => {
-    await picture.ready();
+    await Promise.all([picture.ready(), pasted.ready()]);
     const data = {
       name: name.value, servings: servings.valueAsNumber, minutes: time.value ? time.valueAsNumber : null,
       kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value, group: alike.group(),
@@ -149,8 +151,9 @@ export async function mealForm({ portions }, id) {
   };
   return h('section', {},
     h('h1', {}, id ? 'Upravit jídlo' : 'Nové jídlo'),
-    !id && h('p', {}, h('a', { href: '#/jidla/seznam' }, 'Přidat víc jídel najednou')),
     h('form', { onsubmit: submit },
+      !meal.ingredients && !meal.steps && pasted.element,
+      pasted.status,
       field('name', 'Název', name),
       picture.element,
       h('div', { class: 'pair' },
@@ -166,7 +169,79 @@ export async function mealForm({ portions }, id) {
       conflict,
       h('div', { class: 'actions' },
         button,
-        h('a', { class: 'button', href: id ? `#/jidla/${id}` : '#/jidla' }, 'Zrušit'))));
+        h('a', { class: 'button', href: id ? `#/jidla/${id}` : '#/jidla' }, 'Zrušit'))),
+    !id && h('p', {}, h('a', { href: '#/jidla/seznam' }, 'Přidat víc jídel najednou')));
+}
+
+/**
+ * A whole recipe copied from a page goes to the fields it belongs to, whichever of them it
+ * was put in. What somebody wrote there stays. The number of portions is only a guess in
+ * a recipe that `isNew`.
+ */
+function pastedRecipe({ name, time, servings, ingredients, steps }, isNew) {
+  const whole = h('textarea', { rows: 4, placeholder: 'Zkopírujte celý text z\u00a0webu a\u00a0vložte ho sem. Rozdělí se sám.' });
+  const status = h('p', { class: 'meta pasted', role: 'status' });
+  // What was put in the fields by this, and may be put there again in another way.
+  const filled = new Map(isNew ? [[servings, servings.value]] : []);
+  const isFree = (input) => !input.value.trim() || input.value === filled.get(input);
+  /** Did it put the value in? */
+  const fill = (input, value) => {
+    if (!value || !isFree(input)) return false;
+    input.value = value;
+    filled.set(input, input.value);
+    return true;
+  };
+  let pending = Promise.resolve();
+  let turn = 0;
+
+  const spread = (read, isAsked) => {
+    const isFilled = { servings: fill(servings, read.servings) };
+    if (!isAsked) return;
+    isFilled.name = fill(name, read.name);
+    isFilled.time = fill(time, read.minutes);
+    isFilled.ingredients = fill(ingredients, read.ingredients);
+    isFilled.steps = fill(steps, read.steps);
+    status.textContent = pasteStatus(read, isFilled);
+  };
+  /** `isAsked` by the answer: is it to be spread to all the fields? */
+  const read = (text, isAsked) => {
+    const asked = ++turn;
+    pending = post('/meals/read', { text }).then((answer) => {
+      if (asked === turn) spread(answer, isAsked(answer));
+    }, (error) => {
+      status.textContent = `${error.message} Suroviny a\u00a0postup můžete vložit níž.`;
+    });
+  };
+
+  let typing = 0;
+  const readWhole = () => {
+    clearTimeout(typing);
+    typing = 0;
+    read(whole.value, () => true);
+  };
+  whole.addEventListener('input', () => {
+    clearTimeout(typing);
+    typing = whole.value.trim() ? setTimeout(readWhole, TYPING_MS) : 0;
+  });
+  for (const input of [ingredients, steps]) {
+    input.addEventListener('paste', () => {
+      const isAlone = isFree(input);
+      // Once it is in the field.
+      setTimeout(() => {
+        if (isAlone) filled.set(input, input.value);
+        if (input.value.trim()) read(input.value, (answer) => isAlone && answer.is_whole);
+      });
+    });
+  }
+  return {
+    element: field('whole', 'Vložit celý recept', whole),
+    status,
+    /** Resolves when nothing is being read any more. */
+    ready: () => {
+      if (typing) readWhole();
+      return pending;
+    },
+  };
 }
 
 /**

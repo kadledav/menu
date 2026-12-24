@@ -218,7 +218,7 @@ fn a_moved_dinner_rests_from_the_day_it_is_eaten() {
     let offers = Offers::new(&home.store, plan, home.today, false).expect("offers");
     let days = |offset| {
         offers
-            .suggestion(rice, home.day(offset))
+            .suggestion(rice, home.day(offset), Who::Two)
             .expect("known")
             .days_since
     };

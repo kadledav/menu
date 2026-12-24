@@ -1,6 +1,8 @@
 //! Everything the app remembers, in one SQLite file. The only module with SQL.
 
 mod always;
+mod before;
+mod brief;
 mod brought;
 mod had;
 mod household;
@@ -25,6 +27,7 @@ use serde_json::Value;
 use crate::amounts::Amounts;
 use crate::error::AppError;
 use crate::food::Food;
+use crate::ingredient::parse_lines;
 use crate::supply::Supply;
 use crate::text::fold;
 
@@ -37,7 +40,8 @@ pub use self::own::{OwnItem, OwnPurchase};
 pub use self::refusals::Refusal;
 pub use self::tastes::Taste;
 
-const SCHEMA_VERSION: i64 = 7;
+const SCHEMA_VERSION: i64 = 8;
+const MOST_FOODS: usize = 200;
 /// How long to wait for another process that has the database locked. Short,
 /// because the only thread waits with it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
@@ -181,6 +185,8 @@ pub struct BoughtFor {
     ///   bought on top, and that of the fresher part then.
     /// - Food other than meat is not that strict: it may be for a dinner planned since,
     ///   and it is good on the day that somebody puts it away.
+    /// - Of food that nobody bought, somebody only typed that it is there, it is the last
+    ///   day that nobody doubts it: `stock::claim`.
     /// - When nothing is left, this is the day the last of it was eaten. It says nothing
     ///   about what is bought next.
     pub until: Date,
@@ -193,10 +199,26 @@ pub struct PantryItem {
     pub revision: i64,
     pub name: String,
     pub food: Food,
-    /// Without it the food is there until somebody removes it.
+    /// Without it the food is there until somebody removes it. Not only bought food has
+    /// it, see `stock::claim`.
     pub bought_for: Option<BoughtFor>,
+    /// What was bought on top of that and is not to be mixed with it.
+    pub kept: Vec<Kept>,
     pub use_up: bool,
     pub frozen: bool,
+}
+
+/// What was put away of the basket of one week while somebody only said that they have
+/// some of the food: see `stock::put_away`. It is for the dinners from the day on that
+/// `BoughtFor::since` of the food says.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub week: Date,
+    /// As in `Tick`.
+    pub amounts: Amounts,
+    pub dinners: u32,
+    /// As in `BoughtFor`.
+    pub until: Date,
 }
 
 impl Who {
@@ -233,6 +255,9 @@ impl MealData {
         if self.ingredients.len() > 20_000 || self.steps.len() > 50_000 {
             return Err(AppError::invalid("Recept je příliš dlouhý."));
         }
+        if parse_lines(&self.ingredients).len() > MOST_FOODS {
+            return Err(AppError::invalid("Recept má příliš mnoho surovin."));
+        }
         Ok(Self {
             name,
             ingredients: self.ingredients.trim().to_owned(),
@@ -253,10 +278,12 @@ impl Store {
 
     fn prepare(db: Connection) -> Result<Self, AppError> {
         db.busy_timeout(BUSY_TIMEOUT)?;
+        // A phone deletes a change once it is answered, so by then it has to be on the
+        // disk: NORMAL would lose the last ones when the power goes out.
         // A small page cache: the whole database is a few hundred kilobytes.
         db.execute_batch(
             "PRAGMA journal_mode = WAL;
-             PRAGMA synchronous = NORMAL;
+             PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;
              PRAGMA cache_size = -512;",
         )?;
@@ -295,7 +322,10 @@ impl Store {
                 if version <= 5 {
                     self.migrate_from_5()?;
                 }
-                self.migrate_from_6()?;
+                if version <= 6 {
+                    self.migrate_from_6()?;
+                }
+                self.migrate_from_7()?;
                 Ok(self
                     .db
                     .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?)
@@ -643,7 +673,7 @@ impl Store {
             .db
             .prepare_cached(
                 "SELECT id, revision, name, name_key, use_up,
-                        since, until, dinners, amounts, measured, frozen FROM pantry",
+                        since, until, dinners, amounts, measured, frozen, kept FROM pantry",
             )?
             .query_map([], |row| {
                 let key: String = row.get(3)?;
@@ -654,6 +684,7 @@ impl Store {
                     name: row.get(2)?,
                     food: Food::from_key(&key),
                     bought_for: read_bought_for(row, 5)?,
+                    kept: read_json(row, 11)?,
                     use_up: row.get(4)?,
                     frozen: row.get(10)?,
                 })
@@ -665,14 +696,14 @@ impl Store {
     /// is there with a date loses the date; other than that nothing changes.
     /// For `same` see `stock`.
     pub fn add_to_pantry(&self, name: &str, same: bool) -> Result<(), AppError> {
-        let name = name.trim();
-        let food = Food::named(name).filter(|_| name.chars().count() <= PANTRY_NAME_CHARS);
-        let Some(food) = food else {
-            return Err(AppError::invalid(format!(
-                "Název suroviny musí mít 1 až {PANTRY_NAME_CHARS} znaků."
-            )));
-        };
-        self.keep_in_pantry(name, &food, same)
+        self.keep_in_pantry(name.trim(), &named(name)?, same)
+    }
+
+    /// Writes down a food that somebody says is there, as `said` tells. One that is
+    /// there for good stays so. `same` tells that they mean what is known already: it is
+    /// still to be used up then, and in the freezer.
+    pub fn say_in_pantry(&self, name: &str, said: &BoughtFor, same: bool) -> Result<(), AppError> {
+        self.write_stock(name.trim(), &named(name)?, said, same, same)
     }
 
     /// The same for a food whose name was read already.
@@ -705,6 +736,17 @@ impl Store {
         bought_for: &BoughtFor,
         same: bool,
     ) -> Result<(), AppError> {
+        self.write_stock(name, food, bought_for, same, false)
+    }
+
+    fn write_stock(
+        &self,
+        name: &str,
+        food: &Food,
+        left: &BoughtFor,
+        is_same: bool,
+        is_still_frozen: bool,
+    ) -> Result<(), AppError> {
         self.db.execute(
             "INSERT INTO pantry (name, name_key, since, until, dinners, amounts, measured)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -715,19 +757,63 @@ impl Store {
                  amounts = excluded.amounts,
                  measured = excluded.measured,
                  use_up = use_up AND ?8,
+                 frozen = frozen AND ?9,
+                 revision = revision + 1
+             WHERE until IS NOT NULL",
+            params![
+                name,
+                food.key(),
+                left.since.to_string(),
+                left.until.to_string(),
+                left.supply.dinners,
+                written(&left.supply.amounts)?,
+                left.supply.measured,
+                is_same,
+                is_still_frozen
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Writes down all that is kept next to a food that somebody only said is there,
+    /// maybe under the name of another one: then `empty` says that nothing else is known
+    /// of this one. What is bought is fresh, so it does not count as frozen, and what was
+    /// in the freezer counts as bought for the day in `empty`.
+    pub fn keep_apart(
+        &self,
+        name: &str,
+        food: &Food,
+        kept: &[Kept],
+        empty: &BoughtFor,
+    ) -> Result<(), AppError> {
+        self.db.execute(
+            "INSERT INTO pantry (name, name_key, since, until, dinners, amounts, measured, kept)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (name_key) DO UPDATE
+             SET kept = excluded.kept,
+                 until = iif(frozen, max(until, excluded.since), until),
                  frozen = 0,
                  revision = revision + 1
              WHERE until IS NOT NULL",
             params![
                 name,
                 food.key(),
-                bought_for.since.to_string(),
-                bought_for.until.to_string(),
-                bought_for.supply.dinners,
-                written(&bought_for.supply.amounts)?,
-                bought_for.supply.measured,
-                same
+                empty.since.to_string(),
+                empty.until.to_string(),
+                empty.supply.dinners,
+                written(&empty.supply.amounts)?,
+                empty.supply.measured,
+                written_json(&kept)?
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Writes down how much is left of what is kept apart; the revision stays.
+    pub fn settle_kept(&self, id: i64, kept: &[Kept]) -> Result<(), AppError> {
+        self.db.execute(
+            "UPDATE pantry SET kept = ?2 WHERE id = ?1",
+            params![id, written_json(&kept)?],
         )?;
         Ok(())
     }
@@ -803,7 +889,7 @@ impl Store {
     /// for those before `frozen`.
     pub fn forget_pantry_before(&self, date: Date, frozen: Date) -> Result<(), AppError> {
         self.db.execute(
-            "DELETE FROM pantry WHERE until < iif(frozen, ?2, ?1)",
+            "DELETE FROM pantry WHERE until < iif(frozen, ?2, ?1) AND kept = '[]'",
             [date.to_string(), frozen.to_string()],
         )?;
         Ok(())
@@ -997,6 +1083,17 @@ fn spaced(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// The food that somebody typed.
+fn named(name: &str) -> Result<Food, AppError> {
+    let name = name.trim();
+    let food = Food::named(name).filter(|_| name.chars().count() <= PANTRY_NAME_CHARS);
+    food.ok_or_else(|| {
+        AppError::invalid(format!(
+            "Název suroviny musí mít 1 až {PANTRY_NAME_CHARS} znaků."
+        ))
+    })
+}
+
 /// Fails when a change made from an old revision changed no meal.
 fn meal_changed(changed: usize) -> Result<(), AppError> {
     if changed == 0 {
@@ -1060,4 +1157,21 @@ fn pantry_changed() -> AppError {
 
 fn unreadable(column: usize, error: Box<dyn std::error::Error + Send + Sync>) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(column, Type::Text, error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_was_answered_is_on_the_disk() {
+        let store = Store::in_memory().expect("in-memory database");
+        let level = "PRAGMA synchronous";
+        let level: i64 = store
+            .db
+            .query_row(level, [], |row| row.get(0))
+            .expect("a level");
+        // FULL
+        assert_eq!(level, 2);
+    }
 }

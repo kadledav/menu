@@ -3,7 +3,7 @@
 use jiff::civil::Date;
 use serde::Serialize;
 
-use crate::dates::monday_of;
+use crate::dates::{is_workday, monday_of};
 use crate::error::AppError;
 use crate::planner::{self, DayView};
 use crate::store::{LeftFood, Store, Who};
@@ -15,6 +15,8 @@ pub struct Today {
     /// Who eats when somebody decides to cook after all.
     pub eaters: Who,
     pub question: Option<Question>,
+    /// How much time they said there is for cooking on working days, when it is one.
+    pub max_minutes: Option<u32>,
 }
 
 #[derive(Debug, Serialize)]
@@ -41,6 +43,10 @@ pub fn view(store: &Store, today: Date) -> Result<Today, AppError> {
     Ok(Today {
         day: planner::view(store, &plan, today)?,
         eaters: planner::eaters(store, &plan, today)?,
+        max_minutes: match is_workday(today) {
+            true => store.workday_minutes()?,
+            false => None,
+        },
         // Food does not wait, so it goes first.
         question: match left(store, today)? {
             Some(question) => Some(question),
@@ -52,8 +58,8 @@ pub fn view(store: &Store, today: Date) -> Result<Today, AppError> {
     })
 }
 
-/// Names of what the shopping list still has for the dinner of today. Salt and the
-/// like count only once somebody said what they always have.
+/// Names of what the shopping list still has for the dinner of today. Of salt and the
+/// like only what somebody was asked about: most likely the rest is there.
 pub fn missing(store: &Store, today: Date) -> Result<Vec<String>, AppError> {
     let list = shopping::list(store, monday_of(today), today)?;
     let is_for_today = |item: &shopping::Item| {
@@ -61,8 +67,8 @@ pub fn missing(store: &Store, today: Date) -> Result<Vec<String>, AppError> {
         tonight.is_some_and(|tonight| !tonight.days.is_empty())
     };
     let items = list.items.into_iter().filter(is_for_today);
-    let names = items.map(|item| item.name);
-    Ok(names.filter(|name| !list.staples.contains(name)).collect())
+    let missing = items.filter(|item| !item.is_unasked);
+    Ok(missing.map(|item| item.name).collect())
 }
 
 fn left(store: &Store, today: Date) -> Result<Option<Question>, AppError> {

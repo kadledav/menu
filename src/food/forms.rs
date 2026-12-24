@@ -5,6 +5,8 @@
 //! name with a noun that is not here, or with a word that is no adjective of it, stays as
 //! it was written. The key of a name never changes by this.
 
+use std::sync::LazyLock;
+
 use super::{AND, PREPOSITIONS, fold, split_ending, stem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +303,13 @@ pub fn basic_name(name: &str) -> String {
     shown.join(" ")
 }
 
+/// The noun a name of one food ends with, in its basic form.
+pub(super) fn noun_of(name: &str) -> Option<&'static str> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let (noun, _) = known_noun(&words)?;
+    noun.form.split(' ').next_back()
+}
+
 /// Of the words of one food, none when it is not known.
 fn basic(words: &[&str]) -> Option<String> {
     let (noun, length) = known_noun(words)?;
@@ -321,22 +330,36 @@ fn basic(words: &[&str]) -> Option<String> {
     Some(shown.join(" "))
 }
 
+/// The stems of the words of every form in `ONE`, and of the first ones in `MANY`: they are
+/// compared with every word of a recipe.
+static ONE_STEMS: LazyLock<Vec<(Vec<String>, Gender, &str)>> = LazyLock::new(|| {
+    let one = ONE.iter();
+    one.flat_map(|(gender, forms)| forms.iter().map(|form| (stems_of(form), *gender, *form)))
+        .collect()
+});
+type OneAndMore = (&'static str, &'static str);
+static MANY_STEMS: LazyLock<Vec<(Vec<String>, Gender, OneAndMore)>> = LazyLock::new(|| {
+    let many = MANY.iter();
+    many.flat_map(|(gender, forms)| {
+        forms
+            .iter()
+            .map(|forms| (stems_of(forms.0), *gender, *forms))
+    })
+    .collect()
+});
+
+fn stems_of(form: &str) -> Vec<String> {
+    form.split(' ').map(|word| stem(&fold(word))).collect()
+}
+
 /// The noun at the end, in the number it is written in, and how many words it has.
 fn known_noun(words: &[&str]) -> Option<(Noun, usize)> {
     let stems: Vec<String> = words.iter().map(|word| stem(&fold(word))).collect();
-    let is_last = |form: &str| {
-        let form: Vec<String> = form.split(' ').map(|word| stem(&fold(word))).collect();
-        stems.ends_with(&form)
-    };
-    let length = |form: &str| form.split(' ').count();
-    let one = ONE
-        .iter()
-        .flat_map(|(gender, forms)| forms.iter().map(|form| (*gender, *form)));
-    let one = one
-        .filter(|(_, form)| is_last(form))
-        .max_by_key(|(_, form)| length(form));
+    let one = ONE_STEMS.iter().filter(|(form, ..)| stems.ends_with(form));
+    let one = one.max_by_key(|(form, ..)| form.len());
     let last = words.last()?.to_lowercase();
-    if let Some((gender, form)) = one {
+    if let Some((form_stems, gender, form)) = one {
+        let (gender, form) = (*gender, *form);
         // "uzený losos" is not what "uzené" alone is.
         let is_adjective = form.ends_with(['é', 'í']) && gender == N;
         let is_its_form = fold(&last) == fold(form) || last.ends_with("ho");
@@ -345,12 +368,11 @@ fn known_noun(words: &[&str]) -> Option<(Noun, usize)> {
             gender,
             is_plural: false,
         };
-        return (!is_adjective || is_its_form).then(|| (noun, length(form)));
+        return (!is_adjective || is_its_form).then_some((noun, form_stems.len()));
     }
-    let many = MANY
-        .iter()
-        .flat_map(|(gender, forms)| forms.iter().map(|forms| (*gender, *forms)));
-    let (gender, (one, more)) = many.into_iter().find(|(_, (one, _))| is_last(one))?;
+    let mut many = MANY_STEMS.iter();
+    let (_, gender, (one, more)) = many.find(|(form, ..)| stems.ends_with(form))?;
+    let (gender, one, more) = (*gender, *one, *more);
     let is_genitive_of_more = split_ending(&fold(&last)).1.is_empty()
         || last.ends_with('ů')
         || (gender == F && last.ends_with('í'));

@@ -35,8 +35,9 @@ pub struct List {
     pub items: Vec<Item>,
     /// Meals planned from today on that have no ingredients written down.
     pub without_ingredients: Vec<MealName>,
-    /// Names of what is to be bought though most kitchens have it all the time.
-    /// Empty once somebody said what they have.
+    /// Names of what the family's own meals need and most kitchens have all the time,
+    /// the most used ones first: to be asked once whether this one does. Only when
+    /// something is to be bought for dinners.
     pub staples: Vec<String>,
     /// Mondays of the weeks before this one with ticked things that nobody put
     /// away.
@@ -83,6 +84,12 @@ pub struct Item {
     pub had: bool,
     /// What of a line to buy belongs to a shopping for tonight only.
     pub tonight: Option<Tonight>,
+    /// To buy, though somebody said that they have it. That was some time or some
+    /// dinners ago, so they may know better.
+    pub maybe_home: bool,
+    /// Salt or the like, and nobody was asked yet whether they always have it.
+    #[serde(skip)]
+    pub is_unasked: bool,
     /// What of `need` this line is about.
     #[serde(skip)]
     part: Amounts,
@@ -170,16 +177,21 @@ pub fn list(store: &Store, monday: Date, today: Date) -> Result<List, AppError> 
         item.tonight = with_own(item);
     }
     items.sort_by_cached_key(|item| fold(&item.name));
-    let staples = if store.are_staples_known()? {
-        Vec::new()
-    } else {
-        items
-            .iter()
-            .filter(|item| !item.at_home && !item.bought && !item.days.is_empty())
-            .filter(|item| Food::from_key(&item.key).is_staple())
-            .map(|item| item.name.clone())
-            .collect()
-    };
+    let asked = store.asked_staples()?;
+    let is_unasked = |food: &Food| !asked.contains(&food.plain().key());
+    let mut is_shopping = false;
+    for item in &mut items {
+        let is_to_buy = !item.at_home && !item.bought && !item.days.is_empty();
+        let food = Food::from_key(&item.key);
+        is_shopping |= is_to_buy;
+        item.is_unasked = is_to_buy && food.is_staple() && is_unasked(&food);
+    }
+    let mut staples = Vec::new();
+    if is_shopping {
+        let missing = stock::missing_staples(store)?.into_iter();
+        let new = missing.filter(|staple| !asked.contains(&staple.key));
+        staples.extend(new.map(|staple| staple.name));
+    }
     Ok(List {
         staples,
         items,
@@ -319,6 +331,10 @@ fn for_dinners(store: &Store, monday: Date, today: Date) -> Result<Vec<Item>, Ap
             let is_lacking = |unit: &String| {
                 let mut lacks = short.clone().flat_map(|wanted| &wanted.share.lacks);
                 lacks.any(|lacks| lacks.contains_key(unit))
+            };
+            let all = Item {
+                maybe_home: stock.is_doubted(&Food::from_key(key), today),
+                ..all
             };
             items.push(match already {
                 Some((already, dinners)) => Item {
@@ -491,6 +507,8 @@ fn item(
         bought: false,
         had: false,
         tonight: None,
+        maybe_home: false,
+        is_unasked: false,
     }
 }
 
@@ -664,7 +682,10 @@ fn count_in(store: &Store, monday: Date, today: Date, seen: &Seen) -> Result<boo
     // Is all that is bought something this phone knew of? Then this is on top.
     let purchases = purchases_of(store, monday, &seen.key)?;
     let is_known = |mark| already.is_some_and(|already| already.marks.contains(mark));
-    let last_before = before.as_ref().and_then(|tick| tick.last_dinner);
+    // What is eaten makes nothing fresher, as in `stock::buy`.
+    let is_any_left = |tick: &&Tick| !supply_of(tick, &[]).is_used_up();
+    let last_before = before.as_ref().filter(is_any_left);
+    let last_before = last_before.and_then(|tick| tick.last_dinner);
     let is_kept = before.is_some() && purchases.iter().all(|other| is_known(&other.mark));
     let is_left = |mark: &String| purchases.iter().any(|other| other.mark == *mark);
     let is_there_yet = already.is_some_and(|already| already.marks.iter().all(is_left));
@@ -1027,7 +1048,7 @@ fn put_home(
         );
         let until = until.unwrap_or_else(|| tick.week.saturating_add(6.days()));
         let supply = supply_of(&tick, &takers);
-        stock::buy(store, &name, &food, &supply, until, today)?;
+        stock::put_away(store, &tick, (&name, &food), &supply, until, today)?;
         note_brought(store, &tick, &name, today)?;
         store.remove_tick(tick.week, &tick.key)?;
     }

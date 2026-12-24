@@ -69,11 +69,25 @@ enum Change {
         #[serde(default)]
         own: Vec<own::Seen>,
     },
+    /// Food that is at home by the list has to be bought.
+    Buy {
+        key: String,
+        /// The number of the last change in the list on the phone.
+        stamp: i64,
+    },
+    /// Food that the list asks for is there still, as somebody said before.
+    Still {
+        key: String,
+        name: String,
+        /// Of the dinners of the line.
+        #[serde(default)]
+        days: Vec<Date>,
+    },
     Untick {
         week: Date,
         key: String,
-        /// Of the changes somebody saw and takes back: ticks, or that something
-        /// is always at home.
+        /// Of the changes somebody saw and takes back: ticks, or what they said of
+        /// the food at home.
         marks: HashSet<String>,
     },
     /// From now on the food is in another department.
@@ -158,6 +172,7 @@ fn read(change: Value) -> Result<Sent, AppError> {
                 .for_each(keep_sound);
             !key.is_empty() && is_short(key)
         }
+        Change::Buy { key, .. } | Change::Still { key, .. } => !key.is_empty() && is_short(key),
         Change::Untick { key, .. } | Change::Place { key, .. } | Change::Left { key, .. } => {
             is_short(key)
         }
@@ -188,14 +203,25 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
             own::tick(store, &key, &name, &own, &id, true)?;
             stock::always(store, &id, &key, &name)
         }
+        Change::Buy { key, stamp } => {
+            shopping::note_eaten(store, today)?;
+            stock::run_out(store, &id, &key, stamp, today)
+        }
+        Change::Still { key, name, days } => {
+            shopping::note_eaten(store, today)?;
+            let last = days.into_iter().max();
+            stock::still_there(store, &id, (&key, &name), last, today)
+        }
         Change::Untick { week, key, marks } => {
+            shopping::note_eaten(store, today)?;
             let is_own = own::untick(store, &marks)?;
             let is_needed = shopping::untick(store, monday_of(week), today, &key, &marks)?;
-            let mut is_always = false;
+            let mut is_home = false;
             for mark in &marks {
-                is_always |= stock::not_always(store, mark)?;
+                is_home |=
+                    stock::not_always(store, mark)? || store.take_back_at_home(mark, today)?;
             }
-            if is_own || is_needed || is_always {
+            if is_own || is_needed || is_home {
                 return Ok(());
             }
             for mark in &marks {

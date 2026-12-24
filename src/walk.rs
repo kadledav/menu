@@ -13,7 +13,8 @@ use crate::error::AppError;
 use crate::offers::{MealBrief, NewDishes, Offers, Suggestion, brief};
 use crate::picker::Wish;
 use crate::planner::{
-    DayView, check_week, eaters, find, portions_kept, refuse_past, revision, settle_day, view, week,
+    DayView, check_week, eaters, find, from_home_for_week, portions_kept, refuse_past, revision,
+    settle_day, view, week,
 };
 use crate::store::{HabitDay, PlanDay, Store, Who};
 
@@ -280,7 +281,8 @@ pub fn offer(
     let wish = |day: &WalkDay, max_minutes, exclude| Wish {
         for_kids: day.who == Who::Family,
         max_minutes,
-        prefer_at_home: question.prefer_at_home,
+        from_home: from_home_for_week(question.prefer_at_home),
+        no_long: false,
         use_up: false,
         exclude,
     };
@@ -313,7 +315,7 @@ pub fn offer(
         .or_else(|| pick(None, &no));
     Ok(match found {
         Some(id) => Answer {
-            suggestion: Some(offers.suggestion(id, date)?),
+            suggestion: Some(offers.suggestion(id, date, day.who)?),
             refused_fit: 0,
         },
         None => Answer {

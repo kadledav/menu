@@ -123,18 +123,8 @@ export function walkScreen({ body, today, showSetup }) {
 
   const card = (refusedFit) => {
     const { date, who, state, offer, undo, planned, theirs } = walk.days[walk.at];
-    // Only an empty day stays empty when nobody decides about it.
-    const leave = planned || theirs ? 'Nechat, jak je' : 'Nechat prázdné';
-    const otherwise = async () => {
-      let next = null;
-      await sheet('Jinak', (close) => {
-        const way = (label, work) => h('button', { type: 'button', onclick: () => { next = work; close(); } }, label);
-        return h('div', { class: 'move-sheet' },
-          offer && way('Vybrat ze seznamu', pickFromList),
-          way(leave, step(() => decide({ state: 'left' }))));
-      });
-      await next?.();
-    };
+    // A day without a plan has nothing to be left as it is: nobody cooks, or nobody chose it.
+    const isTaken = Boolean(planned || theirs);
     const chip = (key, label, onclick) => h('button', { class: 'chip', 'data-focus': key, onclick }, label);
     return [
       h('header', { class: 'walk-header' },
@@ -163,7 +153,8 @@ export function walkScreen({ body, today, showSetup }) {
       h('div', { class: 'more' },
         chip('nobody', 'Nevaříme', step(() => decide({ state: 'nobody' }))),
         offer && who === 'family' && chip('kids', 'Děti\u00a0to nejedí', turnDown(notForKids)),
-        chip('otherwise', 'Jinak…', otherwise)),
+        offer && chip('list', 'Ze\u00a0seznamu', pickFromList),
+        isTaken && chip('leave', 'Nechat, jak\u00a0je', step(() => decide({ state: 'left' })))),
     ];
   };
 

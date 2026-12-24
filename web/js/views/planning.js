@@ -120,6 +120,7 @@ function setupForm({ monday: first, weeks, has_tips: hasTips, workday_minutes: u
     location.hash = `#/tyden/${monday}`;
   };
 
+  let isMoreOpen = limit !== '' || home.checked;
   draw();
   return h('form', { class: 'setup', onsubmit: submit },
     h('h1', {}, 'Naplánovat týden'),
@@ -137,7 +138,11 @@ function setupForm({ monday: first, weeks, has_tips: hasTips, workday_minutes: u
       options: [['no', 'Jen naše jídla'], ['yes', 'Přidat i něco nového']],
       onpick: (value) => { fresh = value === 'yes'; },
     }),
-    h('details', { open: limit !== '' || home.checked },
+    h('details', { open: isMoreOpen, ontoggle: ({ target }) => {
+      // It opens under the buttons at the bottom. Nobody tapped when it starts open.
+      if (target.open && !isMoreOpen) target.scrollIntoView({ block: 'center' });
+      isMoreOpen = target.open;
+    } },
       h('summary', {}, 'Čas a co je doma'),
       choices({
         name: 'limit', legend: 'Kolik času je ve všední dny?', options: TIME_LIMITS, value: limit,

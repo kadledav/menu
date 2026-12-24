@@ -1,0 +1,165 @@
+//! Tonight something else than planned: which dinners of this week could change places
+//! with the one of today. The food for them may be bought already.
+
+use jiff::civil::Date;
+use serde::Serialize;
+
+use crate::dates::monday_of;
+use crate::dish::missing_of;
+use crate::error::AppError;
+use crate::need::needs_of;
+use crate::offers::is_too_long;
+use crate::planner::{DayView, eaters, find, view};
+use crate::stock::Stock;
+use crate::store::{Store, Who};
+
+/// Two are read at a glance; "Přesunout" has all of them.
+const MOST: usize = 2;
+
+#[derive(Debug, Serialize)]
+pub struct Swap {
+    /// The day the dinner is planned for now.
+    pub day: DayView,
+    /// Names of what is still to be bought for it, as in `Suggestion::missing`.
+    pub missing: Vec<String>,
+}
+
+/// The dinners of the rest of this week that could be had today, those with their food at
+/// home first. Only when the children eat what they would get, on either of the days.
+pub fn swaps(store: &Store, today: Date) -> Result<Vec<Swap>, AppError> {
+    let plan = store.plan()?;
+    let stock = Stock::planned(store, &plan)?;
+    let asked = store.asked_staples()?;
+    let suits = |meal: Option<i64>, who: Who| -> Result<bool, AppError> {
+        Ok(match meal {
+            Some(id) if who == Who::Family => store.meal(id)?.data.kids_eat,
+            _ => true,
+        })
+    };
+    let planned_today = find(&plan, today).and_then(|day| day.meal_id);
+    let who = eaters(store, &plan, today)?;
+    let is_ahead = |date: Date| date > today && monday_of(date) == monday_of(today);
+
+    let mut swaps = Vec::new();
+    for day in plan.iter().filter(|day| is_ahead(day.date)) {
+        let Some(id) = day.meal_id.filter(|id| planned_today != Some(*id)) else {
+            continue;
+        };
+        if !suits(Some(id), who)? || !suits(planned_today, day.who)? {
+            continue;
+        }
+        let missing = missing_of(&needs_of(store, std::iter::once(day))?, &stock);
+        let lacks = missing.deciding.len();
+        let swap = Swap {
+            day: view(store, &plan, day.date)?,
+            missing: missing.names(&asked),
+        };
+        swaps.push((is_too_long(&store.meal(id)?, today), lacks, swap));
+    }
+    swaps.sort_by_key(|(is_too_long, lacks, swap)| (*is_too_long, *lacks, swap.day.date));
+    swaps.truncate(MOST);
+    Ok(swaps.into_iter().map(|(_, _, swap)| swap).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::ToSpan;
+
+    use super::*;
+    use crate::stock;
+    use crate::store::{MealData, PlanDay};
+
+    /// Wednesday.
+    const TODAY: Date = jiff::civil::date(2026, 12, 23);
+
+    struct Home(Store);
+
+    impl Home {
+        fn new() -> Self {
+            Self(Store::in_memory().expect("in-memory database"))
+        }
+
+        fn plan(&self, offset: i32, who: Who, name: &str, change: impl Fn(&mut MealData)) {
+            let mut meal = MealData {
+                name: name.to_owned(),
+                servings: 2,
+                minutes: Some(30),
+                kids_eat: true,
+                ingredients: format!("300 g {name}\n1 lžíce olej"),
+                steps: String::new(),
+            };
+            change(&mut meal);
+            let day = PlanDay {
+                date: TODAY + offset.days(),
+                who,
+                meal_id: Some(self.0.add_meal(&meal).expect("added")),
+                revision: 0,
+                portions: None,
+            };
+            self.0.set_day(&day).expect("planned");
+        }
+
+        fn has(&self, name: &str) {
+            stock::say(&self.0, std::iter::once(name), TODAY).expect("written down");
+        }
+
+        /// The names of the meals and what is missing for them.
+        fn swaps(&self) -> Vec<(String, Vec<String>)> {
+            let swaps = swaps(&self.0, TODAY).expect("swaps").into_iter();
+            swaps
+                .map(|swap| (swap.day.meal.expect("a dinner").name, swap.missing))
+                .collect()
+        }
+    }
+
+    fn named(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn dinners_of_this_week_with_their_food_at_home_come_first() {
+        let home = Home::new();
+        assert!(home.swaps().is_empty());
+        // Yesterday and the next week are of no use.
+        home.plan(-1, Who::Two, "mrkev", |_| ());
+        home.plan(5, Who::Two, "dýně", |_| ());
+        assert!(home.swaps().is_empty());
+
+        home.plan(1, Who::Two, "rýže", |_| ());
+        home.plan(2, Who::Two, "losos", |_| ());
+        home.plan(3, Who::Two, "květák", |_| ());
+        home.has("losos");
+        let expected = [
+            ("losos".to_owned(), vec![]),
+            ("rýže".to_owned(), named(&["rýže"])),
+        ];
+        assert_eq!(home.swaps(), expected);
+        // The same whether there is a dinner today or not.
+        home.plan(0, Who::Two, "tofu", |_| ());
+        assert_eq!(home.swaps(), expected);
+        // Once they were asked whether they always have oil, and have not.
+        stock::note_asked(&home.0, None).expect("noted");
+        assert_eq!(home.swaps()[0].1, ["olej"]);
+    }
+
+    #[test]
+    fn nobody_gets_what_they_do_not_eat_and_no_goulash_in_a_hurry() {
+        let home = Home::new();
+        home.plan(0, Who::Family, "tofu", |_| ());
+        home.plan(1, Who::Two, "losos", |meal| meal.kids_eat = false);
+        home.plan(2, Who::Two, "guláš", |meal| meal.minutes = Some(150));
+        home.plan(3, Who::Family, "rýže", |_| ());
+        home.has("guláš");
+        let names = |home: &Home| -> Vec<String> {
+            home.swaps().into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(names(&home), ["rýže", "guláš"]);
+
+        // What is for the two tonight is not for the children on Saturday.
+        let home = Home::new();
+        home.plan(0, Who::Two, "tofu", |meal| meal.kids_eat = false);
+        home.plan(1, Who::Two, "losos", |_| ());
+        home.plan(3, Who::Family, "rýže", |_| ());
+        assert_eq!(names(&home), ["losos"]);
+    }
+}

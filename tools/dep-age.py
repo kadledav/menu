@@ -5,7 +5,7 @@
 Checked: crates of Cargo.lock (transitive ones included), the Rust release of
 rust-toolchain.toml, `FROM` images, apt packages and the Debian snapshot of the
 Dockerfile, and in .github/workflows every `uses:` (commit SHA with its tag),
-`runs-on:` and `image:tag@digest` reference; `image:` lines of
+`runs-on:`, `cargo install` and `image:tag@digest` reference; `image:` lines of
 deploy/*.yml. It catches accidents, not someone who sets out to hide a
 dependency. Set GITHUB_TOKEN to raise the GitHub API rate limit.
 Standard library only.
@@ -36,6 +36,8 @@ USES = re.compile(
     r"^\s*(?:-\s+)?uses:\s+(?:(?P<local>\./\S+)|(?P<repo>[\w.-]+/[\w.-]+)(?:/[\w./-]+)?@(?P<sha>[0-9a-f]{40})"
     r"\s+#\s+(?P<tag>v\d+\.\d+\.\d+))\s*$"
 )
+# With the lock file of the tool, nothing in it is younger than the tool itself.
+TOOL = re.compile(r"cargo install --locked (?P<name>[\w-]+) --version (?P<version>\d+\.\d+\.\d+)\s*$")
 APT_PIN = re.compile(r"^(?P<package>[a-z0-9][a-z0-9+.-]+)=(?P<version>[0-9A-Za-z.+~:-]+)$")
 SNAPSHOT = re.compile(r"https://snapshot\.debian\.org/archive/debian/(\d{8}T\d{6}Z)")
 MANIFEST_TYPES = ", ".join(
@@ -227,6 +229,12 @@ def collect(problems: list[str]) -> dict[str, object]:
                 elif not match["local"]:
                     repo, sha, tag = match["repo"], match["sha"], match["tag"]
                     pins[f"action {repo} {tag}"] = lambda r=repo, s=sha, t=tag: action_date(r, s, t)
+            if "cargo install" in line:
+                if match := TOOL.search(line):
+                    name, version = match["name"], match["version"]
+                    pins[f"tool {name} {version}"] = lambda n=name, v=version: crate_date(n, v)
+                else:
+                    problems.append(f"{where}: write cargo install --locked NAME --version X.Y.Z")
             if re.search(r"runs-on:.*latest|runner:.*latest", line):
                 problems.append(f"{where}: use a versioned runner label")
 

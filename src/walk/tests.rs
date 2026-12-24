@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::dates::days_between;
+use crate::planner::{FillDay, FillRequest, fill};
 use crate::refusal::{self, During};
 use crate::store::{Editor, MealData, Taste, Traits};
 use crate::taste;
@@ -237,7 +238,12 @@ fn new_dishes_come_when_wanted_and_two_at_most() {
 /// The meals of the simulated household: 130, a quarter not for children, some
 /// slow ones, twelve groups of three to six, seven bases and six proteins.
 fn household(dice: &Dice) -> (Store, HashMap<i64, Traits>) {
-    let (store, ids) = store_with(130, |number, meal| {
+    household_with(130, dice)
+}
+
+/// The same with so many meals.
+fn household_with(meals: usize, dice: &Dice) -> (Store, HashMap<i64, Traits>) {
+    let (store, ids) = store_with(meals, |number, meal| {
         meal.kids_eat = number % 4 != 0;
         meal.minutes = (number % 13 != 0).then_some(15 + 5 * (number as u32 % 12));
     });
@@ -576,5 +582,83 @@ fn opinions_and_long_meals_leave_the_dinners_varied() {
         assert!(days == 5 || share(false) > 15.0, "seed {seed}");
         assert!(shortest >= 14, "seed {seed}");
         assert!(early * 25 <= gaps.len(), "seed {seed}");
+    }
+}
+
+/// Weeks planned at once, Monday to Friday and then all seven days, without a limit of
+/// time. Run it with `--nocapture` to see the numbers.
+#[test]
+fn quick_plans_are_short_on_working_days_and_varied() {
+    const WEEKS: i64 = 52;
+    for (meals, days) in [(130, 5), (130, 7), (41, 5), (41, 7)] {
+        let mut eaten: Vec<Vec<(Date, i64)>> = Vec::new();
+        let mut long = 0;
+        let mut same_base = 0;
+        let mut different = 0;
+        for seed in 1..=4 {
+            let dice = Dice::new(seed);
+            let (store, traits) = household_with(meals, &dice);
+            let minutes: HashMap<i64, Option<u32>> = store
+                .meals()
+                .expect("meals")
+                .into_iter()
+                .map(|meal| (meal.id, meal.data.minutes))
+                .collect();
+            let mut dinners = Vec::new();
+            for week in 0..WEEKS {
+                let monday = MONDAY + (7 * week).days();
+                let day = |offset: i64| FillDay {
+                    date: monday + offset.days(),
+                    who: Who::Family,
+                    revision: 0,
+                };
+                let request = FillRequest {
+                    days: (0..days).map(day).collect(),
+                    workday_minutes: None,
+                    prefer_at_home: false,
+                    replan: true,
+                    new_dishes: false,
+                };
+                fill(&store, monday, &request, monday, || dice.roll()).expect("planned");
+            }
+            for day in store.plan().expect("a plan") {
+                let meal = day.meal_id.expect("a dinner");
+                long += usize::from(
+                    is_workday(day.date) && minutes[&meal].is_some_and(|minutes| minutes > 60),
+                );
+                dinners.push((day.date, meal));
+            }
+            dinners.sort_unstable();
+            same_base += dinners
+                .windows(2)
+                .filter(|pair| days_between(pair[0].0, pair[1].0) == 1)
+                .filter(|pair| traits[&pair[0].1].base == traits[&pair[1].1].base)
+                .count();
+            let all: HashSet<i64> = dinners.iter().map(|(_, meal)| *meal).collect();
+            different += all.len();
+            eaten.push(dinners);
+        }
+        let mut gaps = Vec::new();
+        for dinners in &eaten {
+            let mut last: HashMap<i64, Date> = HashMap::new();
+            for (date, meal) in dinners {
+                if let Some(before) = last.insert(*meal, *date) {
+                    gaps.push(days_between(before, *date));
+                }
+            }
+        }
+        gaps.sort_unstable();
+        let dinners: usize = eaten.iter().map(Vec::len).sum();
+        let early = gaps.iter().filter(|days| **days < 14).count();
+        println!(
+            "{meals} meals, {days} days a week: {long} of {dinners} dinners long on a working day; \
+             {} different meals each, same base next day {same_base}; repeats after {} days in \
+             the middle, {early} within two weeks",
+            different / eaten.len(),
+            gaps[gaps.len() / 2],
+        );
+        assert_eq!(long, 0);
+        assert!(gaps[0] >= 7);
+        assert!(early * 100 <= dinners, "{early}");
     }
 }

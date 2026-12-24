@@ -3,7 +3,8 @@ import { calmOf } from '../calm.js';
 import { choices, folded, h, icon, keptRows, notice } from '../dom.js';
 import { addDays, dayMonth, plural, tied, todayHere } from '../format.js';
 import {
-  alwaysOf, asText, daysOf, hadOf, isInBasket, leftForDinners, linesOf, newlyBought, onlyTonight, sorted, tickOf,
+  alwaysOf, asText, buyOf, daysOf, hadOf, isInBasket, isSame, leftForDinners, linesOf, newlyBought, onlyTonight,
+  putAwayOf, sorted, stillOf, tickOf,
 } from '../lines.js';
 import { sliding } from '../refresh.js';
 import { shop } from '../shop.js';
@@ -59,11 +60,18 @@ export async function shopping(_, asked) {
       h('span', { class: 'thing' }, tied(line.name)),
       h('span', { class: 'quantity' }, line.quantity ?? '')),
     extra);
-  const row = (line) => boxRow(line, h('button', {
-    type: 'button', class: 'icon-button', 'aria-label': `Víc o\u00a0položce ${line.name}`,
-    onclick: (event) => !isMistake(`more ${line.id}`, event)
-      && openLine(lines.find(({ id }) => id === line.id) ?? line, page.departments, { change, have }),
-  }, icon('more')));
+  const row = (line) => boxRow(line, [
+    // What somebody wrote to it has to be bought in any case.
+    line.maybe_home && !line.bought && !line.own.length && h('button', {
+      type: 'button', class: 'chip', 'aria-label': `${line.name}: ještě je doma`,
+      onclick: (event) => !isMistake(`still ${line.id}`, event) && still(line),
+    }, 'Ještě je'),
+    h('button', {
+      type: 'button', class: 'icon-button', 'aria-label': `Víc o\u00a0položce ${line.name}`,
+      onclick: (event) => !isMistake(`more ${line.id}`, event)
+        && openLine(lines.find(({ id }) => id === line.id) ?? line, page.departments, { change, have }),
+    }, icon('more')),
+  ]);
 
   const toggle = (line, event) => {
     if (isMistake(line.id, event)) {
@@ -83,12 +91,45 @@ export async function shopping(_, asked) {
     const text = `${isAlways ? 'Máme vždycky' : 'Tentokrát máme'}: ${tied(line.name)}`;
     undo.show(text, { line, marks: [id], before: { ...line, isAlways } });
   };
-  /** `before` is the line as it was before they said that they have it. */
+  const still = (line) => {
+    const id = change(stillOf(line), line);
+    if (id) undo.show(`Ještě je doma: ${tied(line.name)}`, { line, marks: [id], before: { ...line, isAlways: true } });
+  };
+  /** It ran out, whatever the list thinks. */
+  const buy = (line) => {
+    const rest = lines.find((other) => !other.at_home && !other.bought && isSame(other, line));
+    const id = change(buyOf(line, page), line);
+    if (id) undo.show(`Koupit: ${tied(line.name)}`, { line, marks: [id], before: { ...line, rest, isHome: true } });
+  };
+  /** `before` is the line as it was before they said that they have it, or have not. */
   const untick = (line, marks, before) => {
     undo.hide();
     change({ kind: 'untick', week: page.monday, key: line.key, marks }, before);
   };
-  const undo = undoBar(({ line, marks, before }) => untick(line, marks, before));
+  const undo = undoBar(({ line, marks, before, week: untidy }) => {
+    if (untidy) {
+      tidied.delete(untidy);
+      refresh();
+    } else untick(line, marks, before);
+  });
+
+  /** Weeks whose baskets go home once nobody can take it back. */
+  const tidied = new Set();
+  const tidy = (week) => {
+    tidied.add(week);
+    undo.show(`Uklizeno: nákup od ${dayMonth(week)}`, { week }, async () => {
+      try {
+        await shop.tidy(week);
+      } catch (error) {
+        if (!(error instanceof Unreachable)) throw error;
+        notice('Teď není spojení. Košík na vás počká.');
+      } finally {
+        tidied.delete(week);
+        refresh();
+      }
+    });
+    refresh();
+  };
 
   /** Makes a change, shows it at once and lets the server know. */
   const change = (what, line) => {
@@ -144,11 +185,14 @@ export async function shopping(_, asked) {
   const homeList = h('ul', { class: 'ingredients' });
   const homeRows = keptRows(byId, (line) =>
     h('li', {}, h('span', { class: 'quantity' }, line.quantity ?? ''), h('span', { class: 'thing' }, tied(line.name)),
-      line.had && h('button', {
+      line.had ? h('button', {
         type: 'button', class: 'chip', 'aria-label': `${line.name}: přece koupit`, onclick: () => untick(line, line.marks),
-      }, 'Přece koupit')));
+      }, 'Přece koupit') : h('button', {
+        type: 'button', class: 'chip', 'aria-label': `${line.name}: koupit`,
+        onclick: (event) => !isMistake(`buy ${line.id}`, event) && buy(line),
+      }, 'Koupit')));
   const home = h('details', {}, homeTitle,
-    h('p', { class: 'meta' }, 'Jen zkontrolujte, jestli to bude stačit.'), homeList);
+    h('p', { class: 'meta' }, 'Zkontrolujte, jestli to bude stačit. Co došlo, dáte na seznam tlačítkem Koupit.'), homeList);
 
   const missingList = h('ul', { class: 'names' });
   const missingRows = keptRows((meal) => meal.id, (meal) =>
@@ -185,10 +229,7 @@ export async function shopping(_, asked) {
   const reminder = h('p', { class: 'reminder' });
   const header = h('div', {});
   const status = h('p', { class: 'status', role: 'status' });
-  const staples = staplesCard(async (save) => {
-    await save();
-    await shop.sync();
-  });
+  const staples = staplesCard(() => shop.sync());
 
   let said = '';
   let saidTimer = 0;
@@ -215,10 +256,7 @@ export async function shopping(_, asked) {
     const isFood = bought.some((line) => line.for_dinners);
     undo.hide();
     try {
-      const rest = await shop.putAway(page.monday, {
-        keys: bought.filter((line) => line.for_dinners).map((line) => line.key),
-        own: bought.flatMap((line) => line.own.flatMap((wish) => wish.ids)),
-      });
+      const rest = await shop.putAway(page.monday, putAwayOf(lines));
       const isLeft = rest.items.some((item) => item.bought && bought.some((line) => line.key === item.key));
       notice(isLeft ? 'Uklizeno. Co zůstalo v\u00a0košíku, se do seznamu Doma zapsat nedá.'
         : isFood ? 'Uklizeno. Suroviny na večeře jsou teď v\u00a0seznamu Doma.' : 'Uklizeno.');
@@ -287,11 +325,13 @@ export async function shopping(_, asked) {
     const sooner = shop.passedBy(page);
     const left = sooner ? leftForDinners(linesOf(sooner, shop.entries(sooner))) : 0;
     const later = shop.laterOpened(page);
-    const older = page.not_put_away.at(-1);
+    const older = page.not_put_away.filter((week) => !tidied.has(week)).at(-1);
     const link = (week, text) => h('a', { href: `#/nakup/${week}` }, text);
     const [now, ...content] = left ? [`${sooner.monday} ${left}`, link(sooner.monday, `Na tento týden ještě zbývá koupit ${left}`)]
       : later ? [`later ${later}`, link(later, `Dnes se nakupuje i na týden od ${dayMonth(later)}`)]
-        : older ? [older, `Nákup z\u00a0týdne od ${dayMonth(older)} ještě není uklizený. `, link(older, 'Uklidit')]
+        // The button for the next one comes to the same place, where a second tap would hit it.
+        : older ? [`${older} ${tidied.size}`, h('span', {}, link(older, `Nákup z\u00a0týdne od ${dayMonth(older)}`), ' ještě není uklizený.'),
+          h('button', { type: 'button', class: 'chip', disabled: tidied.size > 0, onclick: () => tidy(older) }, 'Uklidit')]
           : [''];
     reminder.hidden = !now;
     if (now === reminded) return;

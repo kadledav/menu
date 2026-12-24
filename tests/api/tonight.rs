@@ -314,3 +314,37 @@ async fn a_meal_is_found_by_what_is_in_it() {
         json!([{ "id": mash, "because": [] }, { "id": goulash, "because": ["brambory"] }])
     );
 }
+
+#[tokio::test]
+async fn dinners_of_the_week_change_places_and_go_back() {
+    let client = Client::logged_in().await;
+    // Only within one week, so there is none on a Sunday.
+    let is_sunday = today() + 1.day() == next_monday();
+    let soup = client.add_meal("Polévka", true, "2 mrkve").await;
+    let salmon = client.add_meal("Losos", true, "300 g lososa").await;
+    let tomorrow = today() + 1.day();
+    client.plan_day(tomorrow, "two", salmon).await;
+    let swaps = client.get("/api/today/swaps").await;
+    if is_sunday {
+        assert_eq!(swaps, json!([]));
+        return;
+    }
+    // Also when nothing is planned for tonight.
+    assert_eq!(swaps[0]["day"]["meal"]["name"], "Losos");
+    assert_eq!(swaps[0]["missing"], json!(["losos"]));
+    client.plan_day(today(), "two", soup).await;
+    let swaps = client.get("/api/today/swaps").await;
+    let shown = |day: &Value| json!({ "date": day["date"], "revision": day["revision"] });
+    let swap = json!({
+        "from": shown(&swaps[0]["day"]), "to": shown(&client.day(today()).await),
+        "nobody_cooks": false,
+    });
+    assert_eq!(
+        client.call("POST", "/api/move", swap.clone()).await.status,
+        204
+    );
+    assert_eq!(client.day(today()).await["meal"]["id"], salmon);
+    assert_eq!(client.day(tomorrow).await["meal"]["id"], soup);
+    // The other phone shows it as it was before.
+    assert_eq!(client.call("POST", "/api/move", swap).await.status, 409);
+}

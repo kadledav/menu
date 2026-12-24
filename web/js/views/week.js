@@ -2,7 +2,7 @@
 
 import { get, post, put } from '../api.js';
 import { dotted, h, icon, notice, redraw, sheet } from '../dom.js';
-import { addDays, dayMonth, forWhom, minutes, portions, shortDay, tied, weekday } from '../format.js';
+import { addDays, dayMonth, forWhom, isWorkday, minutes, portions, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
 import { shop } from '../shop.js';
 import { dropWalk, openWalk } from '../walk.js';
@@ -17,8 +17,8 @@ export function weekHeader(title, address, monday, current) {
   return h('header', { class: 'week-header' },
     h('div', {},
       h('h1', {}, title),
-      h('p', { class: 'meta' }, `${dayMonth(monday)} – ${dayMonth(addDays(monday, 6))}`,
-        monday !== current && [' · ', h('a', { href: `#/${address}/${current}` }, 'Tento týden')])),
+      h('p', { class: 'meta' }, `${dayMonth(monday)} – ${dayMonth(addDays(monday, 6))}`),
+      monday !== current && h('p', { class: 'back' }, h('a', { href: `#/${address}/${current}` }, 'Zpět na tento týden'))),
     arrow(-7, 'Předchozí týden', 'previous'),
     arrow(7, 'Další týden', 'next'));
 }
@@ -28,7 +28,7 @@ export const noMeals = () => h('p', {},
 
 export async function week(start, asked) {
   const { today, monday: current, meal_count: count } = start;
-  const monday = asked ?? current;
+  const monday = asked ?? start.week;
   const list = h('ol', { class: 'week' });
   const save = (day, change) => put(`/day/${day.date}`, {
     who: day.who, revision: day.revision, ...change,
@@ -53,6 +53,7 @@ export async function week(start, asked) {
   const draw = (fresh) => {
     days = fresh;
     redraw(list, days.map(row));
+    redraw(dock, ways());
   };
 
   const editDay = async (day) => {
@@ -108,19 +109,29 @@ export async function week(start, asked) {
     await reload();
   };
 
-  draw(days);
   const over = addDays(monday, 6) < today;
   // One that nobody finished; it may be of another week.
   const unfinished = openWalk(today);
   const setup = `#/planovani${monday === current ? '' : `/${monday}`}`;
+  const dock = h('div', { class: 'actions dock' });
+  /** Planning first, or the shopping once most of the working days ahead are planned. */
+  const ways = () => {
+    const ahead = days.filter(({ date }) => date >= today);
+    const dinners = ahead.filter(({ meal }) => meal).length;
+    const isPlanned = !unfinished && dinners > ahead.filter((day) => isWorkday(day.date) && !day.meal && day.who !== 'nobody').length;
+    const plan = h('a', { class: isPlanned ? 'button' : 'button primary', href: unfinished ? '#/planovani' : setup },
+      unfinished ? 'Pokračovat v plánování' : 'Naplánovat týden');
+    const list = h('a', {
+      class: isPlanned ? 'button primary' : 'button', href: `#/nakup/${monday}`, onclick: () => shop.open(monday, today),
+    }, 'Nákupní seznam');
+    return isPlanned ? [list, plan] : [plan, list];
+  };
+  draw(days);
   return h('section', {},
     weekHeader('Jídelníček', 'tyden', monday, current),
     list,
     count === 0 && noMeals(),
     !over && count > 0 && unfinished && h('p', { class: 'again' },
       h('a', { href: setup, onclick: dropWalk }, 'Začít plánovat znovu')),
-    !over && count > 0 && h('div', { class: 'actions dock' },
-      h('a', { class: 'button primary', href: unfinished ? '#/planovani' : setup },
-        unfinished ? 'Pokračovat v plánování' : 'Naplánovat týden'),
-      h('a', { class: 'button', href: `#/nakup/${monday}`, onclick: () => shop.open(monday, today) }, 'Nákupní seznam')));
+    !over && count > 0 && dock);
 }

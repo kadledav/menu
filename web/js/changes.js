@@ -9,6 +9,8 @@
 
 const PREFIX = 'menu-change:';
 const SETTLED = 'menu-changes-settled';
+/** What an `untick` takes back. */
+const TAKEN_BACK = ['tick', 'always', 'buy', 'still'];
 
 /**
  * `storage` is like localStorage; what it cannot hold is kept as long as the page
@@ -78,7 +80,7 @@ export function queueIn(storage, newId) {
     const untold = entries.filter((entry) => !wasTried(entry));
     const find = (kind, id) => untold.find((entry) => entry.change.kind === kind && entry.id === id);
     if (change.kind === 'untick') {
-      const taken = change.marks.filter((mark) => find('tick', mark) || find('always', mark));
+      const taken = change.marks.filter((mark) => TAKEN_BACK.some((kind) => find(kind, mark)));
       taken.forEach(forget);
       const marks = change.marks.filter((mark) => !taken.includes(mark));
       return marks.length ? { ...change, marks } : null;

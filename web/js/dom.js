@@ -121,7 +121,7 @@ const ICONS = {
   week: 'M5 6h14v14H5zM5 10.5h14M9 3.5V7M15 3.5V7',
   shopping: 'M4 9h16l-1.6 10.5H5.6zM8.5 9l3-5.5M15.5 9l-3-5.5',
   pantry: 'M6 3.5h12v17H6zM6 10h12M9 6v1.5M9 13v3',
-  meals: 'M5 6h14M5 12h14M5 18h9',
+  meals: 'M5 9.5h14V16a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3zM2.5 9.5h19M9.5 6V4M14.5 6V4',
   settings: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',
   previous: 'M14.5 5.5 8 12l6.5 6.5',
   next: 'M9.5 5.5 16 12l-6.5 6.5',
@@ -205,7 +205,8 @@ export function sheet(title, fill) {
     const dialog = h('dialog', { class: 'sheet', 'aria-label': title });
     dialog.append(
       h('header', {},
-        h('h2', {}, title),
+        // It is read out first, and no button starts with a ring around it.
+        h('h2', { tabindex: -1, autofocus: true }, title),
         h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Zavřít', onclick: () => dialog.close() }, icon('close'))),
       fill(() => dialog.close()));
     dialog.addEventListener('click', (event) => {

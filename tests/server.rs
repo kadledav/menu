@@ -2,11 +2,11 @@
 
 use std::time::Duration;
 
-use axum::Router;
 use axum::body::Bytes;
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{get, post};
-use menu::server::{Limits, serve};
+use axum::{Extension, Router};
+use menu::server::{Limits, Peer, serve};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -44,6 +44,10 @@ impl Server {
             .route("/healthz", get(|| async { "ok" }))
             .route("/parts", get(|| async { in_parts() }))
             .route("/large", get(|| async { vec![b'x'; LARGE] }))
+            .route(
+                "/peer",
+                get(|Extension(Peer(address)): Extension<Peer>| async move { address.to_string() }),
+            )
             .route("/echo", post(|body: Bytes| async { body }))
             .layer(DefaultBodyLimit::max(1024));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
@@ -85,6 +89,16 @@ async fn closed_after(stream: &mut TcpStream) -> Duration {
     let end = timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
     assert!(end.is_ok(), "the connection stayed open");
     start.elapsed()
+}
+
+#[tokio::test]
+async fn a_request_knows_where_it_came_from() {
+    let server = Server::start(patient()).await;
+    let ask = b"GET /peer HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n";
+    let mut answer = String::new();
+    let mut stream = server.connect(ask).await;
+    stream.read_to_string(&mut answer).await.expect("an answer");
+    assert!(answer.ends_with("\r\n\r\n127.0.0.1"), "{answer}");
 }
 
 #[tokio::test]
