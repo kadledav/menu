@@ -232,7 +232,9 @@ async fn says_what_is_wrong_with_the_address_or_the_password() {
     ];
     for (number, answer) in strangers.into_iter().enumerate() {
         let answer = answer.to_owned();
-        let app = axum::Router::new().fallback(async move || answer);
+        // Read to the end first: a client that is still sending would get a
+        // broken pipe instead of the answer.
+        let app = axum::Router::new().fallback(async move |_: axum::body::Bytes| answer);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a port");

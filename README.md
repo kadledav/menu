@@ -85,7 +85,7 @@ jen ze zálohy. Zámky dnů v jídelníčku zmizí, plánování naplánované d
 
 - Nakoupené suroviny vystačí na tolik večeří, na kolik se kupovaly, na další se koupí
   znovu. Když se večeře prohodí nebo zruší, co se nesnědlo, počká na další večeři,
-  nejdéle 14 dní po té původní.
+  nejdéle 14 dní po té původní nebo po přesunutí do Doma.
 - Co se snědlo, se přesune do části „Asi už došlo“ a po 14 dnech samo zmizí.
   Tlačítkem „Ještě je“ zůstane natrvalo.
 - Co napíšete ručně, zůstane, dokud to neodeberete.
@@ -96,9 +96,11 @@ jen ze zálohy. Zámky dnů v jídelníčku zmizí, plánování naplánované d
 - Obyčejná voda se nekupuje a mezi chybějící suroviny se nepočítá.
 
 Nákupní seznam zaokrouhluje nahoru na to, co se dá koupit: kusy na celé, gramy
-a mililitry na desítky. Lžíce a špetky v něm množství nemají, vedle jiného množství je z nich
-„trochu“. Recept ukazuje
-množství přesně.
+a mililitry na desítky. Lžíce a špetky v něm množství nemají, vedle jiného množství
+je z nich „trochu“. Recept ukazuje množství přesně.
+
+Známé omezení: co se snědlo, se počítá z jídelníčku a receptů. Když recept upravíte
+až po večeři, změní se tím i to, co se podle aplikace snědlo.
 
 ## Zápis ingrediencí
 

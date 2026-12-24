@@ -84,12 +84,13 @@ pub struct Tick {
     pub week: Date,
     pub key: String,
     pub name: String,
-    /// What was bought, for the dinners from `since` on.
+    /// What was bought, for the dinners from `since` on. Less what they ate
+    /// by the last time it was settled.
     pub amounts: Amounts,
     pub since: Date,
     /// The last of those dinners; not known for ticks from version 0.1.
     pub last_dinner: Option<Date>,
-    /// How many they were; not known for ticks from version 0.1.
+    /// How many there are; not known for ticks from version 0.1.
     pub dinners: Option<u32>,
 }
 
@@ -510,6 +511,21 @@ impl Store {
                 bought_for.dinners,
                 bought_for.until.to_string(),
                 same
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Writes down how much is left of a food. Nothing changes for the pages,
+    /// so the revision stays.
+    pub fn settle_pantry(&self, id: i64, left: BoughtFor) -> Result<(), AppError> {
+        self.db.execute(
+            "UPDATE pantry SET since = ?2, dinners = ?3, until = ?4 WHERE id = ?1",
+            params![
+                id,
+                left.since.to_string(),
+                left.dinners,
+                left.until.to_string()
             ],
         )?;
         Ok(())

@@ -453,13 +453,8 @@ async fn add_to_pantry(State(app): Shared, Json(food): Json<Food>) -> Answer<Vec
     let today = app.today();
     let items = app.store()?.atomically(|store| {
         stock::forget_gone(store, today)?;
-        for name in food
-            .names
-            .split([',', '\n'])
-            .filter(|name| !name.trim().is_empty())
-        {
-            stock::add(store, name, today)?;
-        }
+        let names = food.names.split([',', '\n']);
+        stock::add(store, names.filter(|name| !name.trim().is_empty()), today)?;
         shopping::forget_stocked(store)?;
         stock::foods(store, today)
     })?;
@@ -539,7 +534,7 @@ async fn set_bought(
         if item.bought {
             shopping::tick(store, monday, today, &item.key, &item.need)
         } else {
-            shopping::untick(store, monday, &item.key)
+            shopping::untick(store, monday, today, &item.key)
         }
     })?;
     Ok(StatusCode::NO_CONTENT)

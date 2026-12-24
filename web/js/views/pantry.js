@@ -1,5 +1,5 @@
 import { Conflict, get, post, put, remove } from '../api.js';
-import { h, icon, keptRows, notice } from '../dom.js';
+import { everyTap, h, icon, keptRows, notice } from '../dom.js';
 import { dayMonth, shortDay } from '../format.js';
 import { keepFresh } from '../refresh.js';
 
@@ -51,7 +51,7 @@ export async function pantry() {
   const drawStock = keptRows((item) => item.id, (item) => h('li', {},
     h('button', {
       class: 'food', 'data-focus': `food-${item.id}`, 'aria-pressed': String(item.use_up),
-      onclick: () => set(item, (now) => ({ use_up: !now.use_up })),
+      onclick: everyTap(() => set(item, (now) => ({ use_up: !now.use_up }))),
     }, h('span', {}, item.name),
     item.use_up && h('small', { class: 'use-up' }, 'spotřebovat'),
     item.until && h('small', {}, `do ${shortDay(item.until)} ${dayMonth(item.until)}`)),

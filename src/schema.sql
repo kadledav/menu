@@ -44,9 +44,10 @@ CREATE TABLE pantry (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     name     TEXT NOT NULL,
     name_key TEXT NOT NULL UNIQUE,
-    -- The dinners it was bought for: it is at home from the first day on, for
-    -- so many of them, and the last one was planned for `until`. Without these
-    -- the food is there until somebody removes it.
+    -- From this day on it does for so many dinners, and the last one it was
+    -- bought for was planned for `until`. With no dinners left it is the day
+    -- the last of it was eaten. Without these the food is there until somebody
+    -- removes it.
     since    TEXT,
     dinners  INTEGER,
     until    TEXT,
@@ -65,7 +66,7 @@ CREATE TABLE bought (
     -- The bought amounts, a JSON object from unit to number.
     amounts  TEXT NOT NULL,
     -- The amounts are for the dinners from this day on: the day of the tick,
-    -- or the first one the food at home does not last for.
+    -- or the last one when what was left was written down.
     since    TEXT NOT NULL,
     -- The last of those dinners; not known for ticks from version 0.1.
     last_dinner TEXT,

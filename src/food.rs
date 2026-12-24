@@ -22,11 +22,13 @@ const IGNORED: &[&str] = &[
     "zral",
 ];
 /// Ignored words that do matter next to this food: fresh cheese is a kind of
-/// cheese, a grated roll is breadcrumbs and grated coconut is no coconut.
+/// cheese, a grated roll is breadcrumbs, and so it is with coconut
+/// and gingerbread.
 const NOT_IGNORED_WITH: &[(&str, &str)] = &[
     ("cerstv", "syr"),
     ("strouhan", "housk"),
     ("strouhan", "kokos"),
+    ("strouhan", "pernik"),
 ];
 /// Words ignored only next to this food.
 const IGNORED_WITH: &[(&str, &str)] = &[("cern", "pepr"), ("mlet", "kmin"), ("mlet", "pepr")];
@@ -222,11 +224,13 @@ impl Food {
         self == needed || self.parts().iter().any(|part| part.is_kind_of(needed))
     }
 
-    /// The foods written together as one, "sůl a pepř", or just this one.
+    /// The foods written together as one, "sůl a pepř", or just this one. Only
+    /// with a single word for each: the words are not in order here, and
+    /// "mletá paprika a sůl" is no paprika.
     pub fn parts(&self) -> Vec<Self> {
         let mut words = self.words.clone();
         words.retain(|word| word != AND);
-        if words.len() == self.words.len() || words.is_empty() {
+        if words.len() == self.words.len() || words.len() != 2 {
             return vec![self.clone()];
         }
         words
@@ -431,6 +435,7 @@ mod tests {
             ("houby", "sušené houby"),
             ("filé", "filo"),
             ("kokos", "strouhaný kokos"),
+            ("perník", "strouhaný perník"),
         ] {
             assert_ne!(food(one), food(other), "{one}, {other}");
         }
@@ -478,6 +483,8 @@ mod tests {
             ("mořská sůl", "sůl"),
             ("sůl a pepř", "sůl"),
             ("sůl a pepř", "mletý pepř"),
+            ("sůl a čerstvě mletý pepř", "sůl"),
+            ("sůl a čerstvě mletý pepř", "pepř"),
         ] {
             assert!(food(home).does_for(&food(needed)), "{home}, {needed}");
             assert!(!food(needed).does_for(&food(home)), "{needed}, {home}");
@@ -525,6 +532,8 @@ mod tests {
             ("čočka", "červená čočka"),
             ("fazole", "bílé fazole"),
             ("uzené", "uzená makrela"),
+            ("paprika", "mletá paprika a sůl"),
+            ("mléko", "kokosové mléko a rýže"),
             ("celer", "řapíkatý celer"),
             ("krůta", "krůtí prsa"),
             ("hladká mouka", "hrubá mouka"),

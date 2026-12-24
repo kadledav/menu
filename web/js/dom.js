@@ -7,6 +7,7 @@
  * otherwise land on whatever the first one has just drawn there.
  */
 function once(listener) {
+  if (switches.has(listener)) return listener;
   let running = false;
   return async (event) => {
     if (event.type === 'submit') event.preventDefault();
@@ -18,6 +19,17 @@ function once(listener) {
       running = false;
     }
   };
+}
+
+const switches = new WeakSet();
+
+/**
+ * Marks a click listener for which every tap counts, however quick or while an
+ * earlier one is still being saved: two taps on a switch turn it back.
+ */
+export function everyTap(listener) {
+  switches.add(listener);
+  return listener;
 }
 
 /**
