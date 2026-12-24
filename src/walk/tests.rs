@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use super::*;
 use crate::dates::days_between;
 use crate::refusal::{self, During};
-use crate::store::{MealData, Traits};
+use crate::store::{Editor, MealData, Traits};
 
 const MONDAY: Date = jiff::civil::date(2026, 12, 28);
 
@@ -246,7 +246,7 @@ fn household(dice: &Dice) -> (Store, HashMap<i64, Traits>) {
                 base: some("příloha", 7.0),
                 protein: some("maso", 6.0),
             };
-            store.set_traits(id, &traits).expect("set");
+            store.set_traits(id, &traits, Editor::Person).expect("set");
             (id, traits)
         })
         .collect();
@@ -262,11 +262,15 @@ struct Tally {
     meals: usize,
     most_frequent: usize,
     shortest_repeat: i32,
+    /// Dinners of a meal that was eaten less than five weeks ago.
+    early_repeats: usize,
     /// Pairs of dinners of one group within two weeks.
     close_groups: usize,
     neighbours: usize,
     same_base: usize,
     same_protein: usize,
+    /// Weeks with one protein three times or more.
+    monotonous_weeks: usize,
     offers: usize,
     refusals: usize,
     refused_meals: usize,
@@ -319,6 +323,7 @@ fn half_a_year(seed: u64, tally: &mut Tally) {
             let days = days_between(*other_date, *date);
             if meal == other {
                 tally.shortest_repeat = tally.shortest_repeat.min(days);
+                tally.early_repeats += usize::from(days < 35);
             }
             let (one, two) = (&traits[meal], &traits[other]);
             let is_alike = one.group.is_some() && one.group == two.group;
@@ -329,6 +334,16 @@ fn half_a_year(seed: u64, tally: &mut Tally) {
                 tally.same_protein += usize::from(one.protein == two.protein);
             }
         }
+    }
+
+    for week in eaten.chunks(5) {
+        let mut proteins: HashMap<&str, usize> = HashMap::new();
+        for (_, meal) in week {
+            if let Some(protein) = &traits[meal].protein {
+                *proteins.entry(protein).or_default() += 1;
+            }
+        }
+        tally.monotonous_weeks += usize::from(proteins.values().any(|times| *times > 2));
     }
 
     tally.offers += offered.len();
@@ -373,6 +388,10 @@ fn half_a_year_of_dinners_is_varied() {
         "{meals} different meals each, the most frequent {}×, shortest repeat {} days",
         tally.most_frequent, tally.shortest_repeat
     );
+    println!(
+        "eaten again within five weeks: {}, weeks with one protein three times: {}",
+        tally.early_repeats, tally.monotonous_weeks
+    );
     println!("one group within 14 days: {}", tally.close_groups);
     println!(
         "of {} neighbouring days: same base {}, same protein {}",
@@ -387,15 +406,18 @@ fn half_a_year_of_dinners_is_varied() {
     );
 
     assert_eq!(tally.dinners, HOUSEHOLDS * 130);
-    assert!(tally.shortest_repeat >= 7);
-    assert!(meals >= 65);
-    assert!(tally.most_frequent <= 7);
+    // The aim is six weeks; it is not a sharp line.
+    assert!(tally.shortest_repeat >= 14);
+    assert!(tally.early_repeats * 50 <= tally.dinners);
+    assert!(meals >= 70);
+    assert!(tally.most_frequent <= 5);
     // A soft rule; one in a thousand may slip through.
     assert!(tally.close_groups <= 2);
     // By chance it would be a seventh and a sixth of them.
-    assert!(tally.same_base * 10 <= tally.neighbours);
-    assert!(tally.same_protein * 10 <= tally.neighbours);
-    assert!(soon < usual * 0.7);
+    assert!(tally.same_base * 25 <= tally.neighbours);
+    assert!(tally.same_protein * 15 <= tally.neighbours);
+    assert!(tally.monotonous_weeks * 20 <= HOUSEHOLDS * WEEKS as usize);
+    assert!(soon < usual * 0.3);
     assert!(later > usual * 0.9);
     assert!(tally.returned_meals * 2 > tally.refused_meals);
 }

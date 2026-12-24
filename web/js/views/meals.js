@@ -29,13 +29,13 @@ export async function meals({ tip_count: tipCount }) {
         h('h1', {}, 'Naše jídla'),
         h('p', { class: 'meta' }, plural(all.length, 'jídlo', 'jídla', 'jídel'))),
       h('a', { class: 'icon-button', href: '#/nastaveni', 'aria-label': 'Nastavení' }, icon('settings'))),
-    h('div', { class: 'actions' },
-      h('a', { class: 'button primary', href: '#/jidla/nove' }, 'Přidat jídlo'),
-      h('a', { class: 'button', href: '#/jidla/seznam' }, 'Přidat víc najednou')),
-    tipCount > 0 && h('p', {}, h('a', { href: '#/jidla/tipy' }, `Tipy na nová jídla (${tipCount})`)),
     all.length > 8 && h('input', {
       type: 'search', 'aria-label': 'Hledat jídlo', placeholder: 'Hledat', oninput: ({ target }) => draw(target.value),
     }),
+    h('div', { class: all.length ? 'quiet' : 'actions' },
+      h('a', { class: all.length ? 'button' : 'button primary', href: '#/jidla/nove' }, 'Přidat jídlo'),
+      h('a', { class: 'button', href: '#/jidla/seznam' }, 'Přidat víc najednou')),
+    tipCount > 0 && h('p', {}, h('a', { href: '#/jidla/tipy' }, `Tipy na nová jídla (${tipCount})`)),
     list);
 }
 
@@ -68,7 +68,7 @@ export async function mealForm({ portions }, id) {
   const kids = h('input', { type: 'checkbox', checked: meal.kids_eat });
   const ingredients = h('textarea', { rows: 8, placeholder: '500 g mouka\n3 vejce\nmléko 250 ml\nsůl' }, meal.ingredients);
   const steps = h('textarea', { rows: 8 }, meal.steps);
-  const group = h('input', { maxlength: 60, value: meal.group, autocomplete: 'off', autocapitalize: 'none' });
+  const alike = similarMeals(meal);
   const conflict = h('div', { class: 'conflict', role: 'alert' });
   const picture = photoField(meal);
   const button = h('button', { class: 'primary' }, 'Uložit');
@@ -91,7 +91,7 @@ export async function mealForm({ portions }, id) {
     await picture.ready();
     const data = {
       name: name.value, servings: servings.valueAsNumber, minutes: time.value ? time.valueAsNumber : null,
-      kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value, group: group.value,
+      kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value, group: alike.group(),
     };
     try {
       await send(data);
@@ -131,17 +131,40 @@ export async function mealForm({ portions }, id) {
       field('steps', 'Postup', steps, 'Každý krok na vlastní řádek.'),
       h('details', {},
         h('summary', {}, 'Podobná jídla'),
-        field('group', 'Skupina', group,
-          'Nepovinné. Jídla se stejným slovem, třeba „steak“, se nenabízejí dřív než po dvou týdnech.')),
+        alike.element),
       conflict,
       h('div', { class: 'actions' },
         button,
         h('a', { class: 'button', href: id ? `#/jidla/${id}` : '#/jidla' }, 'Zrušit'))));
 }
 
+/**
+ * The group of a meal. It may be a mere mark from an import, so where it joins
+ * other meals, their names are shown and not the word.
+ */
+function similarMeals({ group, alike }) {
+  if (!alike?.length) {
+    const word = h('input', { maxlength: 60, value: group, autocomplete: 'off', autocapitalize: 'none' });
+    return {
+      group: () => word.value,
+      element: field('group', 'Skupina', word,
+        'Nepovinné. Jídla se stejným slovem, třeba „steak“, se nenabízejí dřív než po dvou týdnech.'),
+    };
+  }
+  const belongs = h('input', { type: 'checkbox', checked: true });
+  return {
+    group: () => (belongs.checked ? group : ''),
+    element: h('div', { class: 'field' },
+      h('label', { class: 'check' }, belongs, h('span', {}, 'Patří k podobným jídlům: ', alike.map(tied).join(', '))),
+      h('small', {}, 'Nenabízejí se dřív než po dvou týdnech od sebe.')),
+  };
+}
+
 /** What somebody else saved meanwhile, where it differs from `typed`; `picture` is about the photo. */
 function newerVersion(newer, typed, picture) {
   const shown = (key, value) => (key === 'kids_eat' ? (value ? 'ano' : 'ne') : String(value ?? ''));
+  const nameOf = (key) => (key === 'group' && newer.alike.length
+    ? `stejná jako ${newer.alike.join(', ')}` : shown(key, newer[key]));
   const fields = [
     ['name', 'Název'], ['minutes', 'Minut vaření'], ['servings', 'Recept je na porcí'],
     ['kids_eat', 'Jedí to i děti'], ['ingredients', 'Suroviny'], ['steps', 'Postup'], ['group', 'Skupina'],
@@ -156,7 +179,7 @@ function newerVersion(newer, typed, picture) {
         : 'Uložil to samé co ty, takže není co doplnit. Stačí dát Uložit znovu.'),
     picture,
     ...fields.map(([key, label]) => {
-      const text = shown(key, newer[key]);
+      const text = nameOf(key);
       return field(`newer-${key}`, `${label} (uložil někdo jiný)`, key === 'ingredients' || key === 'steps'
         ? h('textarea', { rows: 5, readonly: true }, text)
         : h('input', { readonly: true, value: text }));

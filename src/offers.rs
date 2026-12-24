@@ -17,12 +17,17 @@ use crate::store::{Meal, PlanDay, Store, Traits};
 use crate::text::fold;
 
 /// Dinners further away make no difference to a pick.
-const NEARBY_DAYS: i32 = 28;
-/// The most new dishes in one week.
+const NEARBY_DAYS: i32 = picker::LONGEST_REST_DAYS;
+/// One protein comes at most twice in so many days in a row.
+const BALANCED_DAYS: i32 = 5;
+const MOST_OF_PROTEIN: usize = 2;
+/// Since the first dinner in the plan, before "never" says anything of a meal.
+const HISTORY_DAYS: i32 = 28;
+/// The most new dishes in one planning.
 const MOST_NEW: usize = 2;
 /// The chance of a new dish on each day after one was turned down.
 const NEW_AFTER_REFUSAL: f64 = 1.0 / 3.0;
-/// The chance of a second new dish in a week, on each day.
+/// The chance of a second new dish in one planning, on each day.
 const SECOND_NEW: f64 = 0.15;
 
 #[derive(Debug, Serialize)]
@@ -43,6 +48,8 @@ pub struct Suggestion {
     pub meal: MealBrief,
     /// Days since it was last eaten before the asked date.
     pub days_since: Option<i32>,
+    /// It was never eaten, and the plan goes back far enough to say so.
+    pub never_eaten: bool,
     /// How many of its `ingredients` are at home on that date.
     pub at_home: usize,
     pub ingredients: usize,
@@ -170,10 +177,17 @@ impl<'a> Offers<'a> {
         Ok(Suggestion {
             meal: brief(meal),
             days_since,
+            never_eaten: days_since.is_none() && self.has_history(date),
             at_home: self.at_home(foods, date),
             ingredients: foods.len(),
             uses_up: self.stock.used_up_by(foods, date),
         })
+    }
+
+    fn has_history(&self, date: Date) -> bool {
+        let dinners = self.plan.iter().filter(|day| day.meal_id.is_some());
+        let first = dinners.map(|day| day.date).min();
+        first.is_some_and(|first| days_between(first, date) >= HISTORY_DAYS)
     }
 
     fn find(&self, id: i64) -> Option<&(Meal, Vec<Food>)> {
@@ -193,6 +207,7 @@ impl<'a> Offers<'a> {
             .map(|(meal, foods)| {
                 let alike = self.alike.get(&meal.id);
                 let group = alike.and_then(|alike| alike.group.as_deref());
+                let protein = alike.and_then(|alike| alike.protein.as_ref());
                 let is_next = |words: &HashSet<&str>, word: Option<&String>| {
                     word.is_some_and(|word| words.contains(word.as_str()))
                 };
@@ -203,7 +218,8 @@ impl<'a> Offers<'a> {
                     nearest_days: near.meals.get(&meal.id).copied(),
                     similar_days: group.and_then(|group| near.groups.get(group).copied()),
                     same_base: is_next(&near.bases, alike.and_then(|a| a.base.as_ref())),
-                    same_protein: is_next(&near.proteins, alike.and_then(|a| a.protein.as_ref())),
+                    same_protein: is_next(&near.proteins, protein),
+                    protein_too_often: protein.is_some_and(|protein| near.is_often(protein)),
                     refused: self.refused.get(&meal.id).copied().unwrap_or_default(),
                     at_home: self.at_home(foods, date),
                     ingredients: foods.len(),
@@ -223,13 +239,16 @@ struct Nearby<'a> {
     /// Of the day before and the day after.
     bases: HashSet<&'a str>,
     proteins: HashSet<&'a str>,
+    /// Of the days around: how many days after this one, below zero before it.
+    around: Vec<(i32, &'a str)>,
 }
 
 impl<'a> Nearby<'a> {
     fn of(date: Date, plan: &[PlanDay], alike: &'a HashMap<i64, Traits>) -> Self {
         let mut near = Self::default();
         for day in plan.iter().filter(|day| day.date != date) {
-            let days = days_between(day.date, date).abs();
+            let after = days_between(date, day.date);
+            let days = after.abs();
             let Some(id) = day.meal_id.filter(|_| days <= NEARBY_DAYS) else {
                 continue;
             };
@@ -246,14 +265,30 @@ impl<'a> Nearby<'a> {
                 near.bases.extend(alike.base.as_deref());
                 near.proteins.extend(alike.protein.as_deref());
             }
+            if days < BALANCED_DAYS {
+                near.around
+                    .extend(alike.protein.as_deref().map(|protein| (after, protein)));
+            }
         }
         near
+    }
+
+    /// Would one more dinner with this protein be too many in any of the runs of
+    /// days this one is in?
+    fn is_often(&self, protein: &str) -> bool {
+        (1 - BALANCED_DAYS..=0).any(|first| {
+            let run = first..first + BALANCED_DAYS;
+            let same = |(day, other): &&(i32, &str)| run.contains(day) && *other == protein;
+            self.around.iter().filter(same).count() >= MOST_OF_PROTEIN
+        })
     }
 }
 
 /// Words are compared as names are: without case and diacritics.
 fn comparable(traits: HashMap<i64, Traits>) -> HashMap<i64, Traits> {
-    let folded = |word: Option<String>| word.map(|word| fold(&word));
+    // An empty word was taken away on purpose.
+    let folded =
+        |word: Option<String>| word.map(|word| fold(&word)).filter(|word| !word.is_empty());
     traits
         .into_iter()
         .map(|(id, traits)| {

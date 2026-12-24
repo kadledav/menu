@@ -1,18 +1,18 @@
 // One offered meal, on tonight's screen and while planning a week.
 
-import { get, put, remove } from '../api.js';
+import { Conflict, get, put, remove } from '../api.js';
 import { dotted, h, sheet } from '../dom.js';
 import { fewNames, lastEaten, minutes, tied } from '../format.js';
 import { photo } from '../photo.js';
 import { recipeBody } from './recipe.js';
 
 /** The plate with the meal and the reasons for it; one from the list has none. */
-export function offerPlate({ meal, days_since: days, at_home: home, ingredients, uses_up: usesUp = [] }) {
+export function offerPlate({ meal, days_since: days, never_eaten: isNew, at_home: home, ingredients, uses_up: usesUp = [] }) {
   return h('div', { class: meal.photo ? 'plate offer served' : 'plate offer', 'aria-live': 'polite' },
     photo(meal),
     h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
     h('p', { class: 'meta' }, dotted(
-      minutes(meal.minutes) ?? 'doba neuvedena', days !== undefined && !meal.tip && lastEaten(days))),
+      minutes(meal.minutes) ?? 'doba neuvedena', !meal.tip && (days ? lastEaten(days) : isNew && 'v plánu ještě nebylo'))),
     usesUp.length > 0
       ? h('p', { class: 'meta' }, `Spotřebuje se: ${fewNames(usesUp)}`)
       : home > 0 && h('p', { class: 'meta' }, `Doma je ${home} z ${ingredients} surovin`),
@@ -39,7 +39,16 @@ export async function notForKids(offer) {
 
 /** Returns the offer to be shown again. */
 export async function takeBack({ kind, offer, date }) {
-  if (kind === 'kids') return setKidsEat(offer, true);
+  if (kind === 'kids') {
+    try {
+      return await setKidsEat(offer, true);
+    } catch (error) {
+      if (!(error instanceof Conflict)) throw error;
+      // Somebody changed the recipe meanwhile. This says nothing about the rest of it.
+      const { revision } = await get(`/meals/${offer.meal.id}`);
+      return setKidsEat({ ...offer, meal: { ...offer.meal, revision } }, true);
+    }
+  }
   await remove(`/refusals/${offer.meal.id}?date=${date}`);
   return offer;
 }

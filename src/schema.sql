@@ -20,7 +20,8 @@ CREATE TABLE meal (
     -- Somebody changed it in the app, so an import leaves it alone.
     edited      INTEGER NOT NULL DEFAULT 0,
     -- Free words, all optional: meals of one group are much alike, and dinners
-    -- next to each other should differ in the other two.
+    -- next to each other should differ in the other two. An empty one was taken
+    -- away in the app, so an import does not fill it in again.
     group_name  TEXT,
     base        TEXT,
     protein     TEXT
@@ -93,14 +94,16 @@ CREATE TABLE refusal (
     PRIMARY KEY (meal_id, date)
 ) STRICT;
 
--- The household. A child eats one or two halves of a portion.
+-- The household. A child eats one or two halves of a portion. `staples_asked`
+-- says that somebody answered what they always have at home.
 CREATE TABLE settings (
     id           INTEGER PRIMARY KEY CHECK (id = 1),
     adults       INTEGER NOT NULL,
     children     INTEGER NOT NULL,
-    child_halves INTEGER NOT NULL
+    child_halves INTEGER NOT NULL,
+    staples_asked INTEGER NOT NULL DEFAULT 0
 ) STRICT;
-INSERT INTO settings VALUES (1, 2, 2, 1);
+INSERT INTO settings (id, adults, children, child_halves) VALUES (1, 2, 2, 1);
 
 -- For which days of the week, from Monday as 0, and for whom the household
 -- planned the last time.

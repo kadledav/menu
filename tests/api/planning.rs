@@ -263,7 +263,7 @@ async fn a_walk_is_saved_whole_or_not_at_all() {
         (day(1), "two", Some(stew), revision),
         (day(2), "nobody", None, 0),
     ];
-    assert_eq!(client.agree(&walk).await, 204);
+    assert_eq!(client.agree(&walk).await, 200);
     assert_eq!(client.day(day(0)).await["who"], "family");
     assert_eq!(client.day(day(1)).await["meal"]["id"], stew);
     assert_eq!(client.day(day(2)).await["who"], "nobody");
@@ -318,7 +318,7 @@ async fn a_walk_is_saved_whole_or_not_at_all() {
             .await,
         422
     );
-    assert_eq!(client.agree(&[]).await, 204);
+    assert_eq!(client.agree(&[]).await, 200);
     let past = json!({ "days": [{ "date": yesterday, "meal_id": null }] });
     let found = client.call("POST", "/api/planning/review", past).await.body;
     assert_eq!(found[0]["past"], true);
@@ -421,7 +421,7 @@ async fn a_tip_becomes_ours_when_it_is_planned() {
     let offered = client.ask(question(&days, &[], true)).await;
     assert_eq!(offered["suggestion"]["meal"]["tip"], true);
 
-    assert_eq!(client.agree(&[(monday, "two", Some(curry), 0)]).await, 204);
+    assert_eq!(client.agree(&[(monday, "two", Some(curry), 0)]).await, 200);
     assert_eq!(ids(&client.get("/api/tips").await), [tacos]);
     assert_eq!(client.day(monday).await["meal"]["tip"], false);
 
@@ -539,4 +539,70 @@ async fn portions_follow_from_the_household() {
         );
     }
     assert_eq!(client.get("/api/start").await["settings"]["adults"], 3);
+}
+
+#[tokio::test]
+async fn two_phones_with_the_same_meal_learn_of_it() {
+    let client = Client::logged_in().await;
+    let monday = next_monday();
+    let day = |offset: i64| monday + offset.days();
+    let soup = client.add_meal("Polévka", true, "").await;
+    let stew = client.add_meal("Guláš", true, "").await;
+    let save = async |days: Value| {
+        let answer = client
+            .call("POST", "/api/planning/save", json!({ "days": days }))
+            .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        answer.body["doubles"].clone()
+    };
+    let agreed = |date: Date, meal: i64, revision: i64| json!({ "date": date, "who": "two", "meal_id": meal, "revision": revision });
+
+    assert_eq!(save(json!([agreed(day(3), soup, 0)])).await, json!([]));
+    // Not the next week, and not a day that this very walk changes.
+    client.plan_day(day(8), "two", stew).await;
+    let doubles = save(json!([agreed(day(0), stew, 0), agreed(day(1), soup, 0)])).await;
+    assert_eq!(
+        doubles,
+        json!([{ "name": "Polévka", "days": [day(1), day(3)] }])
+    );
+    assert_eq!(client.day(day(1)).await["meal"]["id"], soup);
+    let doubles = save(json!([agreed(day(3), stew, 1), agreed(day(0), soup, 1)])).await;
+    assert_eq!(
+        doubles,
+        json!([{ "name": "Polévka", "days": [day(0), day(1)] }])
+    );
+}
+
+#[tokio::test]
+async fn what_the_other_open_days_have_in_the_plan_is_not_offered() {
+    let client = Client::logged_in().await;
+    let monday = next_monday();
+    let soup = client.add_meal("Polévka", true, "").await;
+    let stew = client.add_meal("Guláš", true, "").await;
+    let tuesday = monday + 1.day();
+    client.plan_day(tuesday, "two", stew).await;
+    let days = [(monday, "two", None), (tuesday, "two", None)];
+    for _ in 0..30 {
+        let offer = client.ask(question(&days, &[], false)).await;
+        assert_eq!(offer["suggestion"]["meal"]["id"], soup);
+    }
+    // Rather that one than nothing.
+    let offer = client.ask(question(&days, &[soup], false)).await;
+    assert_eq!(offer["suggestion"]["meal"]["id"], stew);
+}
+
+#[tokio::test]
+async fn never_eaten_is_said_only_with_a_history() {
+    let client = Client::logged_in().await;
+    let monday = next_monday();
+    client.add_meal("Polévka", true, "").await;
+    let stew = client.add_meal("Guláš", true, "").await;
+    let offer = client
+        .ask(question(&[(monday, "two", None)], &[stew], false))
+        .await;
+    assert_eq!(offer["suggestion"]["never_eaten"], false);
+    client.plan_day(monday, "two", stew).await;
+    let later = |days: i64| question(&[(monday + days.days(), "two", None)], &[stew], false);
+    let offer = client.ask(later(7)).await;
+    assert_eq!(offer["suggestion"]["never_eaten"], false);
 }

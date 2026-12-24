@@ -2,10 +2,11 @@ import { Conflict, get, post, put } from '../api.js';
 import { h, keptRows, notice } from '../dom.js';
 import { fewNames, tied } from '../format.js';
 import { keepFresh } from '../refresh.js';
+import { staplesCard } from './staples.js';
 import { weekHeader } from './week.js';
 
 export async function shopping({ monday: current }, asked) {
-  const monday = asked ?? current;
+  const monday = asked ?? (await get('/shopping')).monday;
   const path = `/shopping/${monday}`;
   let needed = [];
   // Ticks are saved one after another, so the last tap is the one that stays.
@@ -69,18 +70,26 @@ export async function shopping({ monday: current }, asked) {
     h('a', { class: 'button', href: `#/tyden/${monday}` }, 'Otevřít jídelníček'));
   const complete = h('p', {}, 'Všechno potřebné je doma.');
   const homeList = h('ul', { class: 'ingredients' });
-  const home = h('div', {},
-    h('h2', {}, 'Doma už je'),
+  const homeTitle = h('summary', {});
+  const home = h('details', {}, homeTitle,
     h('p', { class: 'meta' }, 'Jen zkontroluj, jestli to bude stačit.'),
     homeList);
   const missingList = h('ul', { class: 'names' });
   const missing = h('div', { class: 'missing' }, h('span', {}, 'U těchto jídel chybí suroviny: '), missingList);
 
+  const staples = staplesCard((save) => change(async () => {
+    await saving.catch(() => {});
+    await save();
+    draw(await get(path));
+  }));
+
   const update = () => { stock.hidden = !needed.some((item) => item.bought); };
-  const draw = ({ items, without_ingredients: without }) => {
+  const draw = ({ items, without_ingredients: without, staples: usual }) => {
     needed = toBuy(list, items.filter((item) => !item.at_home));
     const stocked = items.filter((item) => item.at_home);
     atHome(homeList, stocked);
+    homeTitle.textContent = `Doma už je (${stocked.length})`;
+    staples.draw(usual);
     incomplete(missingList, without);
     list.hidden = !needed.length;
     home.hidden = !stocked.length;
@@ -91,7 +100,7 @@ export async function shopping({ monday: current }, asked) {
   };
 
   const content = h('section', {}, weekHeader('Nákup', 'nakup', monday, current),
-    nothing, complete, list, stock, missing, home);
+    nothing, complete, staples.element, list, stock, missing, home);
   const change = keepFresh(content, () => get(path), draw);
   draw(await get(path));
   return content;

@@ -25,14 +25,16 @@ export async function tonight({ today, monday, meal_count: count }) {
 
   const showPlanned = async (id, who) => {
     const recipe = await get(`/meals/${id}?who=${who}`);
-    // Takes the focus: the only button is below the whole recipe.
+    // Takes the focus, so that the meal is read out before the buttons.
     redraw(body,
       h('div', { class: recipe.photo ? 'plate served' : 'plate', tabindex: -1, 'data-autofocus': true },
         photo(recipe),
         h('h1', {}, tied(recipe.name)),
         h('p', { class: 'meta' }, dotted(minutes(recipe.minutes), forWhom(who)))),
-      recipeBody(recipe),
-      h('button', { onclick: restart }, 'Vybrat něco jiného'));
+      h('div', { class: 'actions' },
+        h('button', { onclick: restart }, 'Vybrat něco jiného'),
+        h('a', { class: 'button', href: `#/jidla/${id}/upravit` }, 'Upravit')),
+      recipeBody(recipe));
   };
 
   const showNobody = () => redraw(body,

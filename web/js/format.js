@@ -43,8 +43,12 @@ export function fewNames(names, most = 2) {
   return `${names.slice(0, most).join(', ')} a\u00a0${plural(rest, 'další', 'další', 'dalších').replace(' ', '\u00a0')}`;
 }
 
+/** For how many dinners a food was bought and when is the last: "na středu 30. 12." */
+export const boughtFor = (dinners, last) => (dinners > 1
+  ? `na ${plural(dinners, 'večeři', 'večeře', 'večeří')} do ${dayMonth(last)}`
+  : `na ${weekday(last).replace(/a$/, 'u').replace(/e$/, 'i')} ${dayMonth(last)}`);
+
 export function lastEaten(days) {
-  if (days == null) return 'v plánu ještě nebylo';
   if (days === 1) return 'naposledy včera';
   return `naposledy před ${days} dny`;
 }

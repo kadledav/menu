@@ -4,7 +4,7 @@
 // only by the questions and by the finished week.
 
 import { post } from './api.js';
-import { addDays } from './format.js';
+import { addDays, shortDay } from './format.js';
 
 const KEY = 'menu-walk';
 /** Changes with the shape of what is stored; another one is thrown away. */
@@ -48,16 +48,22 @@ export function dropWalk() {
   } catch { /* nothing was stored */ }
 }
 
-const freshDay = ({ date, revision }, who) => ({
-  date,
+/** Is there anything in the plan for that day? */
+const isPlanned = ({ who, meal }) => Boolean(meal) || who === 'nobody';
+
+const freshDay = (now, who) => ({
+  date: now.date,
   who,
-  revision,
+  revision: now.revision,
+  // Leaving the day as it is means then something else than leaving it empty.
+  planned: isPlanned(now),
   // open: to be decided, meal: agreed on, nobody: no cooking, left: as it is.
   state: 'open',
   offer: null,
   // What can be taken back on this day, the last one at the end.
   undo: [],
-  // The day in the plan, when somebody else changed it meanwhile.
+  // The day in the plan, when somebody else changed it meanwhile and nobody
+  // said yet whose is it going to be.
   theirs: null,
 });
 
@@ -90,6 +96,52 @@ export const withChange = (walk, change) => ({
   ...walk, days: walk.days.map((day, index) => (index === walk.at ? { ...day, ...change } : day)),
 });
 
+export const isDecided = (day) => day.state === 'meal' || day.state === 'nobody';
+
+/** Does the plan say what was decided? */
+function isSame(day, now) {
+  if (day.state === 'nobody') return now.who === 'nobody';
+  return now.who === day.who && now.meal?.id === day.offer.meal.id;
+}
+
+/** Did somebody else decide about this day in another way? */
+export const isClash = (day) => Boolean(day.theirs) && isDecided(day) && !isSame(day, day.theirs);
+
+/** The day `at` as the other one left it, seen and accepted. */
+const accepted = (day, change) => ({
+  ...day, theirs: null, revision: day.theirs.revision, planned: isPlanned(day.theirs), ...change,
+});
+
+/** Settles a clash: what we agreed on replaces theirs. */
+export const withOurs = (walk, date) => ({
+  ...walk, days: walk.days.map((day) => (day.date === date ? accepted(day, {}) : day)),
+});
+
+/**
+ * Settles a clash: theirs stays. A day of ours with the same meal is to be
+ * decided again; it is opened, and `again` says which one it is.
+ */
+export function withTheirs(walk, date) {
+  const meal = walk.days.find((day) => day.date === date).theirs.meal?.id;
+  let again = null;
+  const days = walk.days.map((day) => {
+    if (day.date === date) return accepted(day, { state: 'left' });
+    if (day.state !== 'meal' || !meal || day.offer.meal.id !== meal) return day;
+    again = day;
+    return { ...day, state: 'open', offer: null };
+  });
+  const at = again ? days.findIndex((day) => day.date === again.date) : walk.at;
+  return { walk: { ...walk, days, at, single: again ? true : walk.single }, again };
+}
+
+/** Opens a day from the overview. Whoever does so sees what is planned there. */
+export const withOpened = (walk, at) => ({
+  ...walk,
+  days: walk.days.map((day, index) => (index === at && day.theirs && !isDecided(day) ? accepted(day, {}) : day)),
+  at,
+  single: true,
+});
+
 /** What the server needs to know to offer a meal for `date`. */
 export const question = (walk, date) => ({
   date,
@@ -108,12 +160,13 @@ export const question = (walk, date) => ({
 
 /** What was decided, to be written into the plan. */
 export const agreed = (walk) => walk.days
-  .filter((day) => day.state === 'meal' || day.state === 'nobody')
+  .filter(isDecided)
   .map((day) => ({
     date: day.date,
     who: day.state === 'nobody' ? 'nobody' : day.who,
     meal_id: day.state === 'meal' ? day.offer.meal.id : null,
-    revision: day.revision,
+    // Where they agree with us, there is nothing to settle.
+    revision: (day.theirs ?? day).revision,
   }));
 
 /** Can the offer kept with a day still be shown, or is another one needed? */
@@ -125,16 +178,11 @@ export function isOfferValid(walk, day) {
     && !walk.days.some((other) => other.state === 'meal' && other.offer.meal.id === id);
 }
 
-/** Does the plan say what was decided? */
-function isSame(day, now) {
-  if (day.state === 'nobody') return now.who === 'nobody';
-  return now.who === day.who && now.meal?.id === day.offer.meal.id;
-}
-
 /**
  * Compares a walk with the plan as it is now. Answers the walk brought up to
  * date, names of agreed meals that were removed meanwhile, how many days are
- * over, and whether everything agreed on is in the plan already.
+ * over, which ones somebody else planned since the last look, and whether
+ * everything agreed on is in the plan already.
  */
 export async function review(walk) {
   const current = await post('/planning/review', {
@@ -142,6 +190,7 @@ export async function review(walk) {
   });
   const lost = [];
   let isSaved = true;
+  const taken = [];
   const days = walk.days.flatMap((day, index) => {
     const { now, past, meal } = current[index];
     if (past) return [];
@@ -150,20 +199,30 @@ export async function review(walk) {
       lost.push(day.offer.meal.name);
       next.state = 'open';
     }
-    const decided = next.state === 'meal' || next.state === 'nobody';
+    const decided = isDecided(next);
     const changed = now.revision !== day.revision;
     if (decided && !(changed && isSame(next, now))) isSaved = false;
-    if (changed && decided && !isSame(next, now)) next.theirs = now;
-    else next.revision = now.revision;
+    // Also a day not decided yet: a plan made meanwhile is not overwritten
+    // without a word. One left as it is stays whatever it is.
+    const isTaken = decided ? !isSame(next, now) : next.state === 'open' && isPlanned(now);
+    if (changed && isTaken) {
+      next.theirs = now;
+      if (day.theirs?.revision !== now.revision) taken.push(day.date);
+    } else {
+      next.revision = now.revision;
+      next.planned = isPlanned(now);
+    }
     return [next];
   });
   const over = walk.days.length - days.length;
   const at = walk.at === null ? null : Math.max(0, walk.at - over);
-  return { walk: { ...walk, days, at }, lost, over, isSaved: isSaved && !over && !lost.length };
+  return { walk: { ...walk, days, at }, lost, over, taken, isSaved: isSaved && !over && !lost.length };
 }
 
 /** What a review found, for a notice. */
-export const whatChanged = ({ over, lost }) => [
+export const whatChanged = ({ walk, over, lost, taken }) => [
   over > 0 && 'Mezitím začal nový den, ten minulý z plánování vypadl.',
   lost.length > 0 && `${lost.join(', ')}: tohle jídlo už v seznamu není, vyber jiné.`,
+  taken.length > 0 && `Někdo jiný mezitím naplánoval: ${taken.map(shortDay).join(', ')}. ${
+    walk.at === null ? 'Vyber, co platí.' : 'Co platí, vybereš na konci.'}`,
 ].filter(Boolean).join(' ');

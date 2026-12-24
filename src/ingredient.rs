@@ -12,6 +12,7 @@ pub struct Counted {
     spoon: bool,
 }
 
+const PINCH: &str = "špetka";
 const COUNTED: &[Counted] = &[
     Counted {
         forms: ["lžíce", "lžíce", "lžic", "lžíce"],
@@ -54,7 +55,7 @@ const COUNTED: &[Counted] = &[
         spoon: false,
     },
     Counted {
-        forms: ["špetka", "špetky", "špetek", "špetky"],
+        forms: [PINCH, "špetky", "špetek", "špetky"],
         spoon: true,
     },
 ];
@@ -294,6 +295,13 @@ impl Ingredient {
         !is_tap_water(&self.name)
     }
 
+    /// For the recipe; the shopping list counts with the exact amount.
+    pub fn measurable(mut self) -> Self {
+        let whole = self.food().is_some_and(|food| food.is_never_halved());
+        self.quantity = self.quantity.map(|quantity| quantity.measurable(whole));
+        self
+    }
+
     pub fn scaled(mut self, factor: f64) -> Self {
         if let Some(quantity) = &mut self.quantity {
             quantity.amount *= factor;
@@ -303,6 +311,32 @@ impl Ingredient {
 }
 
 impl Quantity {
+    /// What a cook can measure: halves of pieces, quarters of the smallest
+    /// spoons and round numbers of grams. Never nothing. `whole` for what nobody
+    /// halves.
+    fn measurable(self, whole: bool) -> Self {
+        // One lying in the middle goes to a whole number.
+        let to_half = |amount: f64| match amount.fract() {
+            part if part <= 0.25 + 1e-6 => amount.trunc(),
+            part if part < 0.75 - 1e-6 => amount.trunc() + 0.5,
+            _ => amount.trunc() + 1.0,
+        };
+        let to = |step: f64| (self.amount / step).round().max(1.0) * step;
+        let amount = match self.unit {
+            _ if whole || self.is_pinch() => to(1.0),
+            _ if self.is_spoons() && self.amount < 0.375 => 0.25,
+            Unit::Piece | Unit::Counted(_) => to_half(self.amount).max(0.5),
+            Unit::Gram | Unit::Millilitre => to(match self.amount {
+                amount if amount < 5.0 => 0.5,
+                amount if amount < 10.0 => 1.0,
+                amount if amount < 100.0 => 5.0,
+                amount if amount < 1000.0 => 10.0,
+                _ => 50.0,
+            }),
+        };
+        Self { amount, ..self }
+    }
+
     /// How much of it can be bought: whole pieces and tens of grams. Spoons and
     /// pinches stay as they are.
     pub fn buyable(self) -> Self {
@@ -322,6 +356,10 @@ impl Quantity {
     /// The same in words. `None` for spoons and pinches.
     pub fn to_buy(self) -> Option<String> {
         (!self.is_spoons()).then(|| self.buyable().to_string())
+    }
+
+    fn is_pinch(&self) -> bool {
+        matches!(self.unit, Unit::Counted(counted) if counted.forms[0] == PINCH)
     }
 
     fn is_spoons(&self) -> bool {
@@ -434,6 +472,34 @@ mod tests {
         ];
         for (line, quantity, name) in cases {
             assert_eq!(show(line), (quantity.into(), name.into(), None), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_recipe_for_other_people_has_amounts_a_cook_can_measure() {
+        let cases = [
+            ("cibule 1 ks", 0.75, "1×"),
+            ("cibule 2 ks", 0.75, "1½×"),
+            ("cibule 1 ks", 0.5, "½×"),
+            ("cibule 1 ks", 0.1, "½×"),
+            ("vejce 3 ks", 0.75, "2×"),
+            ("vejce 2 ks", 0.75, "2×"),
+            ("vejce 1 ks", 0.25, "1×"),
+            ("máslo 50 g", 0.75, "40 g"),
+            ("máslo 51 g", 0.75, "40 g"),
+            ("mouka 250 g", 0.75, "190 g"),
+            ("sůl 1 g", 0.1, "0,5 g"),
+            ("maso 1,5 kg", 0.75, "1,15 kg"),
+            ("olej 1 lžíce", 0.75, "1 lžíce"),
+            ("kmín 1 lžička", 0.25, "¼ lžičky"),
+            ("sůl 1 špetka", 0.75, "1 špetka"),
+            ("česnek 3 stroužky", 0.75, "2 stroužky"),
+        ];
+        for (line, factor, expected) in cases {
+            let ingredient = parse_line(line).expect("an ingredient");
+            let scaled = ingredient.scaled(factor).measurable();
+            let quantity = scaled.quantity.expect("an amount").to_string();
+            assert_eq!(quantity, expected, "{line} × {factor}");
         }
     }
 

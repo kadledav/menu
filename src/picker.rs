@@ -4,18 +4,30 @@ use std::collections::HashSet;
 
 /// A meal does not come back within this many days when there is a choice.
 const REPEAT_GAP_DAYS: i32 = 7;
-/// After this many days a meal is as welcome as one never eaten.
-const FORGOTTEN_AFTER_DAYS: f64 = 28.0;
+/// How long an eaten meal rests, in days for each meal that suits the evening.
+/// A household that cooks five times a week would go through all of them in
+/// 1.4 days for each. Half of that leaves half of them to choose from. See
+/// `rest_days`.
+const REST_PER_MEAL: f64 = 0.7;
+/// The longest rest; with 60 meals or more there is no need to shorten it.
+pub const LONGEST_REST_DAYS: i32 = 42;
+/// What is left of the chance of a meal eaten a moment ago.
+const EATEN_JUST_NOW: f64 = 0.001;
 /// Meals of one group keep this many days between them. Not a must: with
 /// nothing else on the list one of them is still offered.
 const SIMILAR_GAP_DAYS: i32 = 14;
 const TOO_SIMILAR: f64 = 0.001;
-/// For the same base, and again for the same protein, as the day before or
-/// after.
-const MONOTONOUS: f64 = 0.35;
+/// For the same base as the day before or after: bread after bread.
+const SAME_BASE: f64 = 0.05;
+const SAME_PROTEIN: f64 = 0.2;
+/// For a protein that would come for the third time in five days.
+const PROTEIN_TOO_OFTEN: f64 = 0.02;
 /// How much of its chance a meal loses that was refused just now. The rest
 /// stays, so that no meal ever disappears.
 const REFUSED: f64 = 0.95;
+/// With a large choice a refusal counts so many times over, which keeps the
+/// meal away for about three weeks; less with a smaller choice.
+const REFUSED_POWER: f64 = 5.0;
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
@@ -31,6 +43,8 @@ pub struct Candidate {
     /// Has a dinner the day before or after the same base?
     pub same_base: bool,
     pub same_protein: bool,
+    /// Would it be the third dinner with this protein in five days?
+    pub protein_too_often: bool,
     /// How much it was refused lately, from 0 to 1.
     pub refused: f64,
     pub at_home: usize,
@@ -58,7 +72,9 @@ pub fn pick(candidates: &[Candidate], wish: &Wish, mut random: impl FnMut() -> f
         pool = fitting().collect();
     }
 
-    let weights: Vec<f64> = pool.iter().map(|c| weight(c, wish)).collect();
+    let suitable = candidates.iter().filter(|c| suits(c, wish)).count();
+    let rest_days = rest_days(suitable);
+    let weights: Vec<f64> = pool.iter().map(|c| weight(c, wish, rest_days)).collect();
     let mut left = random() * weights.iter().sum::<f64>();
     for (candidate, weight) in pool.iter().zip(&weights) {
         left -= weight;
@@ -95,8 +111,12 @@ fn is_fresh(candidate: &Candidate) -> bool {
 }
 
 fn fits(candidate: &Candidate, wish: &Wish) -> bool {
-    !wish.exclude.contains(&candidate.meal_id)
-        && (candidate.kids_eat || !wish.for_kids)
+    !wish.exclude.contains(&candidate.meal_id) && suits(candidate, wish)
+}
+
+/// The same for a meal that may be turned down already.
+fn suits(candidate: &Candidate, wish: &Wish) -> bool {
+    (candidate.kids_eat || !wish.for_kids)
         // A meal without a time is allowed (and says so in the app), otherwise
         // a list of bare names would never offer anything.
         && match (candidate.minutes, wish.max_minutes) {
@@ -105,21 +125,36 @@ fn fits(candidate: &Candidate, wish: &Wish) -> bool {
         }
 }
 
-fn weight(candidate: &Candidate, wish: &Wish) -> f64 {
+/// How many days an eaten meal rests when so many meals suit the evening: 0.7
+/// for each, from one week to six. So it is 14 days with 20 meals, three weeks
+/// with 30 and six with 60.
+fn rest_days(suitable: usize) -> f64 {
+    (REST_PER_MEAL * suitable as f64)
+        .clamp(f64::from(REPEAT_GAP_DAYS), f64::from(LONGEST_REST_DAYS))
+}
+
+fn weight(candidate: &Candidate, wish: &Wish, rest_days: f64) -> f64 {
+    // Whoever cooks from what is at home puts up with an earlier repeat.
+    let from_home = wish.prefer_at_home || wish.use_up;
+    // The end of the rest is not sharp: a half at 92 % of it, 2 % at 60 %.
+    let impatience = if from_home { 1 } else { 8 };
     let rest = candidate.nearest_days.map_or(1.0, |days| {
-        (f64::from(days) / FORGOTTEN_AFTER_DAYS).clamp(0.05, 1.0)
+        (f64::from(days) / rest_days)
+            .powi(impatience)
+            .clamp(EATEN_JUST_NOW, 1.0)
     });
     let is_similar = candidate
         .similar_days
         .is_some_and(|days| days < SIMILAR_GAP_DAYS);
     let similar = if is_similar { TOO_SIMILAR } else { 1.0 };
-    let base = if candidate.same_base { MONOTONOUS } else { 1.0 };
-    let protein = if candidate.same_protein {
-        MONOTONOUS
-    } else {
-        1.0
+    let base = if candidate.same_base { SAME_BASE } else { 1.0 };
+    let protein = match candidate {
+        c if c.protein_too_often => PROTEIN_TOO_OFTEN,
+        c if c.same_protein => SAME_PROTEIN,
+        _ => 1.0,
     };
-    let refused = 1.0 - REFUSED * candidate.refused;
+    let power = REFUSED_POWER * rest_days / f64::from(LONGEST_REST_DAYS);
+    let refused = (1.0 - REFUSED * candidate.refused).powf(power);
     let unknown_time = wish.max_minutes.is_some() && candidate.minutes.is_none();
     let time = if unknown_time { 0.5 } else { 1.0 };
     let at_home = if wish.prefer_at_home && candidate.ingredients > 0 {
@@ -133,7 +168,7 @@ fn weight(candidate: &Candidate, wish: &Wish) -> f64 {
     let use_up = match candidate.uses_up {
         _ if !wish.use_up => 1.0,
         // Still possible, once the others are turned down.
-        0 => 0.000_001,
+        0 => 1e-12,
         foods => (foods * foods) as f64,
     };
     rest * similar * base * protein * refused * time * at_home * use_up
@@ -152,6 +187,7 @@ mod tests {
             similar_days: None,
             same_base: false,
             same_protein: false,
+            protein_too_often: false,
             refused: 0.0,
             at_home: 0,
             ingredients: 4,
@@ -275,8 +311,8 @@ mod tests {
         assert_eq!(wins(&[later, meal(2)]), 500);
 
         let refused = |refused| Candidate { refused, ..meal(1) };
-        assert!((40..60).contains(&wins(&[refused(1.0), meal(2)])));
-        assert!((330..360).contains(&wins(&[refused(0.5), meal(2)])));
+        assert!((60..100).contains(&wins(&[refused(1.0), meal(2)])));
+        assert!((330..400).contains(&wins(&[refused(0.5), meal(2)])));
         assert_eq!(wins(&[refused(1.0)]), 1000);
 
         let monotonous = Candidate {
@@ -284,7 +320,52 @@ mod tests {
             same_protein: true,
             ..meal(1)
         };
-        assert!((100..120).contains(&wins(&[monotonous, meal(2)])));
+        assert!((5..15).contains(&wins(&[monotonous, meal(2)])));
+        let too_often = Candidate {
+            protein_too_often: true,
+            ..meal(1)
+        };
+        assert!((15..25).contains(&wins(&[too_often.clone(), meal(2)])));
+        assert_eq!(wins(&[too_often]), 1000);
+    }
+
+    #[test]
+    fn the_larger_the_choice_the_longer_a_meal_rests() {
+        assert_eq!(rest_days(0), 7.0);
+        assert_eq!(rest_days(10), 7.0);
+        assert!((rest_days(20) - 14.0).abs() < 1e-9);
+        assert!((rest_days(30) - 21.0).abs() < 1e-9);
+        assert_eq!(rest_days(60), 42.0);
+        assert_eq!(rest_days(1000), 42.0);
+
+        let eaten = |days| Candidate {
+            nearest_days: Some(days),
+            ..meal(1)
+        };
+        let refused_before = |days: i32| Candidate {
+            refused: (1.0 - f64::from(days) / 48.0).powi(2),
+            ..meal(1)
+        };
+        // Of its fair share, in percent.
+        let share = |candidate: Candidate, others: i64| {
+            let mut candidates = vec![candidate];
+            candidates.extend((2..=others).map(meal));
+            let wins = (0..20_000)
+                .filter(|step| {
+                    let random = || f64::from(*step) / 20_000.0;
+                    pick(&candidates, &Wish::default(), random) == Some(1)
+                })
+                .count();
+            wins as f64 * others as f64 / 200.0
+        };
+        assert!(share(eaten(15), 100) < 1.0);
+        assert!(share(eaten(28), 100) < 10.0);
+        assert!(share(eaten(42), 100) > 95.0);
+        assert!(share(eaten(15), 20) > 95.0);
+        assert!(share(refused_before(7), 100) < 2.0);
+        assert!(share(refused_before(14), 100) < 10.0);
+        assert!(share(refused_before(28), 100) > 30.0);
+        assert!(share(refused_before(14), 10) > 40.0);
     }
 
     #[test]

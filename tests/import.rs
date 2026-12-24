@@ -5,8 +5,9 @@ use std::process::Output;
 
 use jiff::tz::TimeZone;
 use menu::config::Config;
+use menu::http;
 use menu::server::{Limits, serve};
-use menu::{http, store::Store};
+use menu::store::{Editor, Store, Traits};
 use serde_json::{Value, json};
 
 const PASSWORD: &str = "testovaci heslo";
@@ -404,6 +405,67 @@ async fn tips_and_categories_come_from_their_own_files() {
     assert!(!ours[0].data.kids_eat);
     assert_eq!(base_of(&ours, "Rizoto").as_deref(), Some("barley"));
     assert_eq!(tips(&folder).len(), 1);
+}
+
+#[tokio::test]
+async fn a_category_taken_away_stays_away() {
+    let folder = Folder::new("import-withdrawn");
+    let server = start(&folder).await;
+    folder.write_meals(&json!([
+        meal("rizoto", "Rizoto", None),
+        meal("gulas", "Guláš", None),
+        meal("kari", "Kari", None),
+    ]));
+    let word = |group: Value| json!({ "group": group, "base": "rice" });
+    let mut categories = json!({ "rizoto": word(json!("a")), "gulas": { "group": "a" }, "kari": word(json!("a")), "preklep": {} });
+    folder.write("kategorie.json", categories.to_string().as_bytes());
+    let file = folder.0.join("kategorie.json").display().to_string();
+    let options = ["--categories", &file];
+    let (ok, said) = import(&folder.0, &server, &options).await;
+    assert!(ok, "{said}");
+    assert!(
+        said.contains("1 slugs of the categories match no meal: preklep"),
+        "{said}"
+    );
+
+    // In the app, as its page does it.
+    {
+        let store = Store::open(&folder.0.join("menu.sqlite")).expect("the database");
+        let meals = stored(&folder);
+        let stew = meals.iter().find(|meal| meal.data.name == "Guláš");
+        let stew = stew.expect("the stew");
+        store
+            .change_meal(stew.id, stew.revision, &stew.data, Editor::Person)
+            .expect("changed");
+        let nothing = Traits {
+            group: Some(String::new()),
+            ..Traits::default()
+        };
+        store
+            .set_traits(stew.id, &nothing, Editor::Person)
+            .expect("changed");
+    }
+    let group_of = |name: &str| {
+        let meals = stored(&folder);
+        let meal = meals.into_iter().find(|meal| meal.data.name == name);
+        meal.expect("the meal")
+            .traits
+            .group
+            .filter(|word| !word.is_empty())
+    };
+    // And in the file; what the file has no entry for is left alone.
+    categories["rizoto"] = word(Value::Null);
+    let entries = categories.as_object_mut().expect("an object");
+    entries.remove("kari");
+    folder.write("kategorie.json", categories.to_string().as_bytes());
+    for (update, risotto) in [(&[][..], Some("a")), (&["--update"], None)] {
+        let options = [&options[..], update].concat();
+        let (ok, said) = import(&folder.0, &server, &options).await;
+        assert!(ok, "{said}");
+        assert_eq!(group_of("Guláš"), None);
+        assert_eq!(group_of("Rizoto").as_deref(), risotto);
+        assert_eq!(group_of("Kari").as_deref(), Some("a"));
+    }
 }
 
 #[tokio::test]

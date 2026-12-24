@@ -1384,3 +1384,93 @@ async fn water_is_in_the_recipe_but_never_bought() {
     assert_eq!(items[0]["quantity"], "1×");
     assert_eq!(items[0]["need"], json!({ "ks": 0.5 }));
 }
+
+#[tokio::test]
+async fn shopping_opens_on_the_nearest_week_with_something_to_buy() {
+    let client = Client::with_big_eaters().await;
+    let next = next_monday();
+    let this = next - 7.days();
+    let opened = async || client.get("/api/shopping").await["monday"].clone();
+    assert_eq!(opened().await, json!(this));
+
+    let soup = client.add_meal("Polévka", true, "mrkev 2 ks").await;
+    client.plan_day(next + 2.days(), "family", soup).await;
+    assert_eq!(opened().await, json!(next));
+
+    let list = format!("/api/shopping/{next}");
+    let carrots = client.item(&list, "mrkev").await;
+    assert_eq!(client.tick(&list, &carrots).await, 204);
+    assert_eq!(opened().await, json!(this));
+
+    let rice = client.add_meal("Rizoto", true, "rýže 300 g").await;
+    client.plan_day(today(), "family", rice).await;
+    assert_eq!(opened().await, json!(this));
+}
+
+#[tokio::test]
+async fn staples_are_asked_about_once() {
+    let client = Client::with_big_eaters().await;
+    let monday = next_monday();
+    let ingredients = "sůl\npepř\nolej 2 lžíce\nhladká mouka 200 g\nmrkev 2 ks";
+    let soup = client.add_meal("Polévka", true, ingredients).await;
+    client.add_meal("Guláš", true, "kmín\nsůl").await;
+    client.plan_day(monday, "family", soup).await;
+    let list = format!("/api/shopping/{monday}");
+    let staples = client.get(&list).await["staples"].clone();
+    assert_eq!(staples, json!(["hladká mouka", "olej", "pepř", "sůl"]));
+    let all = json!(["hladká mouka", "kmín", "olej", "pepř", "sůl"]);
+    assert_eq!(client.get("/api/staples").await, all);
+
+    // Pepper was bought already; what is at home for good is not bought again.
+    let pepper = client.item(&list, "pepř").await;
+    client.tick(&list, &pepper).await;
+    let names = json!({ "names": ["sůl", "olej", "pepř"] });
+    assert_eq!(client.call("POST", "/api/staples", names).await.status, 204);
+    let shown = client.get(&list).await;
+    assert_eq!(shown["staples"], json!([]));
+    let to_buy: Vec<&str> = shown["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|item| item["at_home"] == false)
+        .filter_map(|item| item["name"].as_str())
+        .collect();
+    assert_eq!(to_buy, ["hladká mouka", "mrkev"]);
+    let pantry = client.pantry().await;
+    assert!(pantry.iter().all(|food| food["until"] == Value::Null));
+    let rest = json!(["hladká mouka", "kmín"]);
+    assert_eq!(client.get("/api/staples").await, rest);
+
+    // Whoever has none of it is not asked again either.
+    let other = Client::with_big_eaters().await;
+    let soup = other.add_meal("Polévka", true, ingredients).await;
+    other.plan_day(monday, "family", soup).await;
+    let none = json!({ "names": [] });
+    assert_eq!(other.call("POST", "/api/staples", none).await.status, 204);
+    assert_eq!(other.get(&list).await["staples"], json!([]));
+    assert!(other.pantry().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_recipe_says_what_it_is_like_and_forgets_it_for_good() {
+    let client = Client::logged_in().await;
+    let add = async |name: &str| {
+        let meal = json!({
+            "name": name, "servings": 4, "minutes": 30, "kids_eat": true, "ingredients": "",
+            "steps": "", "group": "x-7",
+        });
+        client.call("POST", "/api/meals", meal).await.body["id"].clone()
+    };
+    let (first, second) = (add("Guláš").await, add("Perkelt").await);
+    let path = format!("/api/meals/{first}");
+    let mut shown = client.get(&path).await;
+    assert_eq!(shown["alike"], json!(["Perkelt"]));
+
+    shown["group"] = json!("");
+    let answer = client.call("PUT", &path, shown).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let shown = client.get(&path).await;
+    assert_eq!((&shown["alike"], &shown["group"]), (&json!([]), &json!("")));
+    let other = client.get(&format!("/api/meals/{second}")).await;
+    assert_eq!(other["alike"], json!([]));
+}

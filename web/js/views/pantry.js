@@ -1,7 +1,8 @@
 import { Conflict, get, post, put, remove } from '../api.js';
 import { everyTap, h, icon, keptRows, notice } from '../dom.js';
-import { dayMonth, shortDay } from '../format.js';
+import { boughtFor } from '../format.js';
 import { keepFresh } from '../refresh.js';
+import { askStaples } from './staples.js';
 
 export async function pantry() {
   const list = h('ul', { class: 'stock' });
@@ -54,7 +55,7 @@ export async function pantry() {
       onclick: everyTap(() => set(item, (now) => ({ use_up: !now.use_up }))),
     }, h('span', {}, item.name),
     item.use_up && h('small', { class: 'use-up' }, 'spotřebovat'),
-    item.until && h('small', {}, `do ${shortDay(item.until)} ${dayMonth(item.until)}`)),
+    item.until && h('small', {}, boughtFor(item.dinners, item.until))),
     removal(item)));
   const drawGone = keptRows((item) => item.id, (item) => h('li', {},
     h('span', { class: 'food' }, item.name),
@@ -96,7 +97,9 @@ export async function pantry() {
     h('form', { class: 'inline', onsubmit: submit },
       h('label', { for: 'food' }, 'Suroviny oddělené čárkou'), input,
       h('button', { class: 'primary' }, 'Přidat')),
-    empty, hint, list, gone);
+    empty, hint, list, gone,
+    h('button', { class: 'plain', onclick: async () => { if (await askStaples()) draw(await get('/pantry')); } },
+      'Co máme doma vždycky'));
   const keep = keepFresh(content, () => get('/pantry'), draw);
   draw(await get('/pantry'));
   return content;

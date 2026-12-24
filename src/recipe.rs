@@ -14,6 +14,8 @@ pub struct Recipe {
     /// Portions `scaled` is counted for.
     pub portions: f64,
     pub scaled: Vec<Line>,
+    /// Names of the other meals of its group.
+    pub alike: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -25,7 +27,13 @@ pub struct Line {
 }
 
 /// `date` is the day of the dinner, for what is at home then.
-pub fn recipe(meal: Meal, portions: Option<f64>, stock: &Stock, date: Date) -> Recipe {
+pub fn recipe(
+    meal: Meal,
+    portions: Option<f64>,
+    alike: Vec<String>,
+    stock: &Stock,
+    date: Date,
+) -> Recipe {
     let portions = portions
         .filter(|portions| *portions > 0.0)
         .unwrap_or(f64::from(meal.data.servings));
@@ -36,7 +44,12 @@ pub fn recipe(meal: Meal, portions: Option<f64>, stock: &Stock, date: Date) -> R
             let at_home = ingredient
                 .food()
                 .is_some_and(|food| stock.covers(&food, date));
-            let ingredient = ingredient.scaled(factor);
+            // As it was written, unless it is for other people.
+            let ingredient = if factor == 1.0 {
+                ingredient
+            } else {
+                ingredient.scaled(factor).measurable()
+            };
             Line {
                 quantity: ingredient.quantity.map(|quantity| quantity.to_string()),
                 name: ingredient.name,
@@ -49,5 +62,6 @@ pub fn recipe(meal: Meal, portions: Option<f64>, stock: &Stock, date: Date) -> R
         meal,
         portions,
         scaled,
+        alike,
     }
 }

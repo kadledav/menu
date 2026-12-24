@@ -56,7 +56,8 @@ pub struct MealData {
     pub steps: String,
 }
 
-/// What makes meals alike. Free words, all optional.
+/// What makes meals alike. Free words, all optional; an empty one was taken
+/// away on purpose.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Traits {
     /// Meals of one group are nearly the same dinner.
@@ -316,6 +317,18 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
+    /// Names of the other meals in the group of this one.
+    pub fn names_alike(&self, id: i64) -> Result<Vec<String>, AppError> {
+        let group = |meal: &Meal| meal.traits.group.as_deref().map(fold);
+        let Some(wanted) = group(&self.meal(id)?).filter(|group| !group.is_empty()) else {
+            return Ok(Vec::new());
+        };
+        let mut meals = self.meals()?;
+        meals.extend(self.tips()?);
+        meals.retain(|meal| meal.id != id && group(meal).as_ref() == Some(&wanted));
+        Ok(meals.into_iter().map(|meal| meal.data.name).collect())
+    }
+
     /// Is the meal still there, that is not removed? A tip is, too.
     pub fn offers_meal(&self, id: i64) -> Result<bool, AppError> {
         Ok(self
@@ -407,7 +420,8 @@ impl Store {
     }
 
     /// Changes what is given; an empty word takes away the one that was there.
-    pub fn set_traits(&self, id: i64, traits: &Traits) -> Result<(), AppError> {
+    /// When a person does so, the empty one stays as a note for the imports.
+    pub fn set_traits(&self, id: i64, traits: &Traits, editor: Editor) -> Result<(), AppError> {
         let words = [&traits.group, &traits.base, &traits.protein]
             .map(|word| word.as_ref().map(|word| spaced(word)));
         if words
@@ -421,11 +435,11 @@ impl Store {
         }
         let [group, base, protein] = words;
         self.db.execute(
-            "UPDATE meal SET group_name = nullif(ifnull(?2, group_name), ''),
-                             base = nullif(ifnull(?3, base), ''),
-                             protein = nullif(ifnull(?4, protein), '')
+            "UPDATE meal SET group_name = iif(?2 = '' AND (?5 OR group_name IS NULL), NULL, ifnull(?2, group_name)),
+                             base = iif(?3 = '' AND (?5 OR base IS NULL), NULL, ifnull(?3, base)),
+                             protein = iif(?4 = '' AND (?5 OR protein IS NULL), NULL, ifnull(?4, protein))
              WHERE id = ?1",
-            params![id, group, base, protein],
+            params![id, group, base, protein, editor == Editor::Import],
         )?;
         Ok(())
     }

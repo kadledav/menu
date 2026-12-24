@@ -58,6 +58,18 @@ impl Store {
         })?)
     }
 
+    /// Did somebody say what they always have at home, or that they will not?
+    pub fn are_staples_known(&self) -> Result<bool, AppError> {
+        let sql = "SELECT staples_asked FROM settings";
+        Ok(self.db.query_row(sql, [], |row| row.get(0))?)
+    }
+
+    pub fn set_staples_known(&self) -> Result<(), AppError> {
+        self.db
+            .execute("UPDATE settings SET staples_asked = 1", [])?;
+        Ok(())
+    }
+
     pub fn set_settings(&self, settings: &Settings) -> Result<(), AppError> {
         if !(1..=MOST_PEOPLE).contains(&settings.adults) {
             return Err(AppError::invalid(format!(

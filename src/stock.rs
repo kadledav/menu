@@ -7,15 +7,15 @@
 //! dinners of its week. Which dinner takes what is worked out from the plan
 //! every time; `settle` writes down what is left when more is moved here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::Serialize;
 
 use crate::error::AppError;
-use crate::food::Food;
-use crate::ingredient::needed_foods;
+use crate::food::{Food, best_name};
+use crate::ingredient::{needed_foods, parse_lines};
 use crate::store::{BoughtFor, PantryItem, PlanDay, Store, Tick};
 use crate::text::fold;
 
@@ -35,6 +35,8 @@ pub struct StockedFood {
     /// The dinner that uses up what was moved from shopping. Not there when
     /// such a one is not planned.
     pub until: Option<Date>,
+    /// How many dinners from today on it is for.
+    pub dinners: usize,
     /// That dinner is over, or the food waited for one too long.
     pub likely_gone: bool,
     pub use_up: bool,
@@ -49,6 +51,7 @@ pub fn foods(store: &Store, today: Date) -> Result<Vec<StockedFood>, AppError> {
         .into_iter()
         .map(|stocked| StockedFood {
             until: stocked.last_use(),
+            dinners: stocked.uses.iter().filter(|used| **used >= today).count(),
             likely_gone: stocked.last_day() < today,
             id: stocked.item.id,
             revision: stocked.item.revision,
@@ -76,6 +79,30 @@ pub fn add<'a>(
         store.add_to_pantry(name, same.is_some_and(|left| left > 0))?;
     }
     Ok(())
+}
+
+/// Names of the staples the family's own meals need and that are not at home
+/// for good, by name.
+pub fn missing_staples(store: &Store) -> Result<Vec<String>, AppError> {
+    let stock = Stock::of(store)?;
+    let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for meal in store.meals()? {
+        for ingredient in parse_lines(&meal.data.ingredients) {
+            let is_missing = |food: Food| {
+                food.is_staple() && stock.lasts_until(&food).is_none_or(|day| day < Date::MAX)
+            };
+            if ingredient.food().is_some_and(is_missing) {
+                let same = names.entry(ingredient.key()).or_default();
+                same.push(ingredient.name);
+            }
+        }
+    }
+    let best = names
+        .values()
+        .filter_map(|same| best_name(same.iter().map(String::as_str)));
+    let mut found: Vec<String> = best.map(str::to_owned).collect();
+    found.sort_by_cached_key(|name| fold(name));
+    Ok(found)
 }
 
 /// Writes down a food moved here from shopping, for so many dinners more and

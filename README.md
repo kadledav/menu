@@ -90,12 +90,19 @@ po druhém. Do jídelníčku se nic nezapíše, dokud na konci neklepnete na „
 týden“. Rozdělané plánování si pamatuje telefon do konce dalšího dne, přežije tedy
 i zavření stránky nebo výpadek spojení.
 
-- Na co nebyla chuť, to se nabízí méně: po dvou týdnech platí odmítnutí z poloviny,
-  po sedmi vůbec. „Něco jiného“ na stránce Dnes platí polovičně.
+- Co jste měli, vrátí se obvykle až asi za šest týdnů, když je z čeho vybírat (aspoň
+  60 jídel, která se na daný den hodí). S menším výběrem se čekání plynule zkracuje:
+  se 30 jídly na tři týdny, s deseti na jeden.
+- Na co nebyla chuť, to se při velkém výběru asi tři týdny skoro nenabízí a po sedmi
+  týdnech je to zapomenuté. „Něco jiného“ na stránce Dnes platí polovičně.
+- Stejné maso se v pěti dnech objeví nejvýš dvakrát a stejná příloha ne dva dny po
+  sobě, pokud je jiná možnost. Aplikace to ví jen o jídlech z importu s `--categories`.
 - Jídla ze stejné skupiny (v úpravě jídla „Podobná jídla“) se nenabízejí dřív než po
   dvou týdnech, pokud je z čeho vybírat.
-- Tipy na nová jídla se nabídnou jen s volbou „Přidat i něco nového“, nejvýš dva do
-  týdne. Uložením týdne nebo tlačítkem „Přidat mezi naše“ se z tipu stane vaše jídlo.
+- Tipy na nová jídla se nabídnou jen s volbou „Přidat i něco nového“, nejvýš dva při
+  jednom plánování. Uložením týdne nebo tlačítkem „Přidat mezi naše“ se z tipu stane vaše jídlo.
+- Když stejný týden mezitím naplánuje někdo na druhém telefonu, nic se nepřepíše:
+  u každého takového dne vyberete, co platí.
 - Kolik je v domácnosti dospělých a dětí a kolik sní dítě, se zadává v nastavení.
 
 ## Co je doma
@@ -106,6 +113,8 @@ i zavření stránky nebo výpadek spojení.
 - Co se snědlo, se přesune do části „Asi už došlo“ a po 14 dnech samo zmizí.
   Tlačítkem „Ještě je“ zůstane natrvalo.
 - Co napíšete ručně, zůstane, dokud to neodeberete.
+- Na sůl, olej, mouku, koření a podobné se Nákup jednou zeptá. Co máte doma vždycky,
+  přejde do Doma natrvalo. Později to jde doplnit dole na stránce Doma.
 - Klepnutím označíte, co je potřeba spotřebovat. Výběr večeře to pak nabídne.
 - Různé tvary slova jsou jedna surovina (`mrkev`, `2 mrkve`). Místo obecné
   suroviny stačí doma její běžný druh (červená cibule místo cibule, hladká mouka
@@ -114,7 +123,8 @@ i zavření stránky nebo výpadek spojení.
 
 Nákupní seznam zaokrouhluje nahoru na to, co se dá koupit: kusy na celé, gramy
 a mililitry na desítky. Lžíce a špetky v něm množství nemají, vedle jiného množství
-je z nich „trochu“. Recept ukazuje množství přesně.
+je z nich „trochu“. Recept přepočtený na jiný počet porcí zaokrouhluje na to, co se
+dá odměřit (`38 g` na `40 g`, `¾ cibule` na celou). Uložený recept se nemění.
 
 Známé omezení: co se snědlo, se počítá z jídelníčku a receptů. Když recept upravíte
 až po večeři, změní se tím i to, co se podle aplikace snědlo.
@@ -156,7 +166,8 @@ Jídlo, které jste v aplikaci odebrali, přidá znovu.
 
 `--tips SOUBOR` přidá tipy na nová jídla ve stejném formátu jako `recipes.json`.
 `--categories SOUBOR` doplní, která jídla jsou si podobná a jakou mají přílohu
-a maso, aby se sousední večeře lišily.
+a maso, aby se sousední večeře lišily. Co z jeho záznamu o jídle zmizí, to
+`--update` odebere i v aplikaci. Skupinu zrušenou v aplikaci import nevrátí.
 
 Fotky ze souborů posílá tak, jak jsou, údaje o místě z nich odstraňte předem.
 Fotka má mít nejvýš 600 kB, náhled 40 kB.
@@ -178,6 +189,7 @@ Kontroly, které běží i v CI:
 cargo fmt --check
 cargo clippy --all-targets --locked -- -D warnings
 cargo test --locked
+node --test 'tests/web/*.test.mjs'
 python3 tools/dep-age.py            # nic mladšího než 5 dní
 python3 tools/licenses.py --check   # bez --check soubor přegeneruje
 docker build -t menu .              # s Podmanem přidejte --format docker

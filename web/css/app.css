@@ -116,6 +116,11 @@ button:active, .button:active { transform: translateY(1px); }
 .icon { width: 1.5rem; height: 1.5rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .icon-button { flex: none; width: 2.75rem; min-height: 2.75rem; padding: 0; border: 0; border-radius: 50%; }
 
+.chip[aria-pressed="true"] { border-color: var(--rim); background: var(--rim); color: var(--on-rim); }
+.quiet { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.75rem 0; }
+.quiet .button { flex: 1 1 9rem; min-height: 2.75rem; padding: 0.25rem 0.5rem; border-color: var(--line); font-size: 0.9rem; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+
 .actions { display: flex; flex-wrap: wrap; gap: 0.75rem; margin: 1.5rem 0 1rem; }
 .actions > * { flex: 1 1 9rem; padding-inline: 0.5rem; }
 
@@ -360,6 +365,11 @@ h2 + button { margin-top: 0.75rem; }
 .shopping .quantity { font-weight: 600; text-align: right; }
 .shopping li:has(:checked) .check > span { text-decoration: line-through; opacity: 0.6; }
 .shopping + button { width: 100%; margin-top: 1rem; }
+
+.staples { margin-bottom: 1.25rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--enamel); }
+.staples h2 { margin-top: 0; }
+.meta + .chips { margin-top: 0.75rem; }
+.staples .actions { margin-block: 1rem 0; }
 
 .stock > li { display: flex; align-items: center; justify-content: space-between; padding: 0.25rem 0.5rem 0.25rem 1rem; }
 /* The name of a food is a button over the whole row, without looking like one. */

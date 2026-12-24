@@ -40,11 +40,12 @@ pub async fn review(State(app): Shared, Json(review): Json<Review>) -> Answer<Ve
     Ok(Json(walk::review(&*app.store()?, &review, today)?))
 }
 
-pub async fn save(State(app): Shared, Json(agreed): Json<Agreed>) -> Result<StatusCode, AppError> {
+pub async fn save(State(app): Shared, Json(agreed): Json<Agreed>) -> Answer<Value> {
     let today = app.today();
-    app.store()?
+    let doubles = app
+        .store()?
         .atomically(|store| walk::save(store, &agreed, today))?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(json!({ "doubles": doubles })))
 }
 
 #[derive(Deserialize)]

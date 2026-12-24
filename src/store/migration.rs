@@ -58,12 +58,13 @@ impl Store {
                  id           INTEGER PRIMARY KEY CHECK (id = 1),
                  adults       INTEGER NOT NULL,
                  children     INTEGER NOT NULL,
-                 child_halves INTEGER NOT NULL
+                 child_halves INTEGER NOT NULL,
+                 staples_asked INTEGER NOT NULL DEFAULT 0
              ) STRICT;",
         )?;
         let (children, child_halves) = children_eating(family.saturating_sub(two));
         self.db.execute(
-            "INSERT INTO settings VALUES (1, ?1, ?2, ?3)",
+            "INSERT INTO settings (id, adults, children, child_halves) VALUES (1, ?1, ?2, ?3)",
             params![two, children, child_halves],
         )?;
         Ok(())

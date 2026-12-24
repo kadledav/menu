@@ -130,6 +130,13 @@ pub struct AgreedDay {
     pub revision: i64,
 }
 
+/// A meal planned for two days of one week.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Double {
+    pub name: String,
+    pub days: [Date; 2],
+}
+
 /// This week and the next one, and the one with `asked` when it comes later.
 pub fn setup(store: &Store, asked: Option<Date>, today: Date) -> Result<Setup, AppError> {
     let this = monday_of(today);
@@ -237,7 +244,11 @@ pub fn offer(
     let others = || question.days.iter().filter(|day| day.date != date);
     let is_open = |day: &&WalkDay| day.meal_id.is_none() && day.who != Who::Nobody;
     let stored = store.plan()?;
-    let before = find(&stored, date).and_then(|day| day.meal_id);
+    let planned: HashMap<Date, i64> = stored
+        .iter()
+        .filter_map(|day| Some((day.date, day.meal_id?)))
+        .collect();
+    let before = planned.get(&date);
     // The days of the walk are as they were agreed on, not as they are stored.
     let in_walk: HashSet<Date> = question.days.iter().map(|day| day.date).collect();
     let mut plan = stored;
@@ -261,10 +272,12 @@ pub fn offer(
     };
     let no: HashSet<i64> = &taken | &question.refused;
     // Left for another day when there is a choice: the only meal that suits it,
-    // and the one this day had when somebody wanted to change it.
+    // the one it has in the plan until somebody decides about it, and the one
+    // this day had when somebody wanted to change it.
     let mut spared = no.clone();
     spared.extend(before);
     for other in others().filter(is_open) {
+        spared.extend(planned.get(&other.date));
         let wish = wish(other, limit(other.date), no.clone());
         spared.extend(offers.only_fitting(other.date, &wish));
     }
@@ -323,10 +336,12 @@ pub fn review(store: &Store, review: &Review, today: Date) -> Result<Vec<Reviewe
         .collect()
 }
 
-/// Writes the agreed days into the plan, all or none. To be run atomically.
-pub fn save(store: &Store, agreed: &Agreed, today: Date) -> Result<(), AppError> {
+/// Writes the agreed days into the plan, all or none. Answers what is in the
+/// week twice now, once by this walk: two phones may have planned different
+/// days. To be run atomically.
+pub fn save(store: &Store, agreed: &Agreed, today: Date) -> Result<Vec<Double>, AppError> {
     let Some(first) = agreed.days.first() else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let days = &agreed.days;
     check_week(monday_of(first.date), days.iter().map(|day| day.date))?;
@@ -358,7 +373,32 @@ pub fn save(store: &Store, agreed: &Agreed, today: Date) -> Result<(), AppError>
             },
         )?;
     }
-    Ok(())
+    doubles(store, days)
+}
+
+fn doubles(store: &Store, saved: &[AgreedDay]) -> Result<Vec<Double>, AppError> {
+    let Some(monday) = saved.first().map(|day| monday_of(day.date)) else {
+        return Ok(Vec::new());
+    };
+    let mut others: HashMap<i64, Date> = HashMap::new();
+    for day in store.plan()? {
+        let is_ours = saved.iter().any(|saved| saved.date == day.date);
+        if let Some(id) = day.meal_id.filter(|_| !is_ours)
+            && monday_of(day.date) == monday
+        {
+            others.insert(id, day.date);
+        }
+    }
+    let mut doubles = Vec::new();
+    for day in saved.iter().filter(|day| day.who != Who::Nobody) {
+        if let Some((id, other)) = day.meal_id.and_then(|id| Some((id, *others.get(&id)?))) {
+            doubles.push(Double {
+                name: store.meal(id)?.data.name,
+                days: [day.date.min(other), day.date.max(other)],
+            });
+        }
+    }
+    Ok(doubles)
 }
 
 fn nobody_eats() -> AppError {

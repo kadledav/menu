@@ -15,7 +15,7 @@ export function weekHeader(title, address, monday, current) {
     h('div', {},
       h('h1', {}, title),
       h('p', { class: 'meta' }, `${dayMonth(monday)} – ${dayMonth(addDays(monday, 6))}`,
-        monday !== current && [' · ', h('a', { href: `#/${address}` }, 'Tento týden')])),
+        monday !== current && [' · ', h('a', { href: `#/${address}/${current}` }, 'Tento týden')])),
     arrow(-7, 'Předchozí týden', 'previous'),
     arrow(7, 'Další týden', 'next'));
 }

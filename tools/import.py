@@ -59,8 +59,9 @@ Two more files are optional; both may be given more than once:
 It is safe to run again. A meal is known by its slug or else, when it or the
 stored one has no slug, by its name; a known one is left alone, it only gets
 a photo when it has none, and categories when it has none. With --update it is
-overwritten with what the files say, its photo too; but one that somebody
-changed in the app is still left alone. A tip that somebody took stays among
+overwritten with what the files say, its photo too, and a category that its
+entry in the file has no more is taken away; but one that somebody changed in
+the app is still left alone. A category taken away in the app stays away. A tip that somebody took stays among
 the family's meals. A meal that was removed in the app is added again.
 
 Everything is read and checked before the first change. A meal whose photo is
@@ -208,7 +209,7 @@ def read_json(path, kind, what):
 
 
 def read_categories(paths):
-    """Words by slug, without those that are not known."""
+    """Words by slug, None for those that are not known."""
     categories = {}
     for path in paths:
         for slug, raw in read_json(path, dict, "an object").items():
@@ -218,12 +219,13 @@ def read_categories(paths):
                 words = {field: category(raw, field) for field in CATEGORIES}
             except Refused as problem:
                 raise Refused(f"{path.name}: {slug}: {problem}") from None
-            categories[slug] = {field: word for field, word in words.items() if word}
+            categories[slug] = words
     return categories
 
 
 def read(directory, tips, categories):
-    """All meals of the files, or Refused with everything that is wrong."""
+    """All meals of the files and the slugs of categories that are of none of
+    them, or Refused with everything that is wrong."""
     categories = read_categories(categories)
     raw = [
         (number, item, is_tip)
@@ -245,7 +247,8 @@ def read(directory, tips, categories):
             problems.append(f"{label}: {problem}")
     if problems:
         raise Refused("nothing was sent, fix this first:\n  " + "\n  ".join(problems))
-    return meals
+    unused = sorted(categories.keys() - {meal.slug for meal in meals})
+    return meals, unused
 
 
 def is_stored_meal(meal):
@@ -359,7 +362,8 @@ def send(server, meal, known, update):
                 raise
         return "added"
     if update and not known["edited"]:
-        server.change(known, meal.data | meal.categories)
+        # A word that is not in the file any more goes away; the app takes "" for it.
+        server.change(known, meal.data | {field: word or "" for field, word in meal.categories.items()})
         if meal.pictures:
             try:
                 server.put_photo(known["id"], meal, known["photo"])
@@ -367,7 +371,8 @@ def send(server, meal, known, update):
                 raise Refused(f"updated, but not its photo: {problem}") from None
         return "updated"
     given = []
-    if meal.categories and not any(known[field] for field in CATEGORIES):
+    # An empty word was taken away in the app, so it is known as well.
+    if any(meal.categories.values()) and all(known[field] is None for field in CATEGORIES):
         server.change(known, {field: known[field] for field in RECIPE} | meal.categories)
         given.append("categories")
     if meal.pictures and not known["photo"]:
@@ -379,7 +384,7 @@ def send(server, meal, known, update):
 
 
 def run(arguments):
-    meals = read(arguments.directory, arguments.tips, arguments.categories)
+    meals, unused = read(arguments.directory, arguments.tips, arguments.categories)
     server = Server(arguments.server)
     server.call("POST", "/login", {"password": ask_password()})
     stored = server.meals()
@@ -402,6 +407,8 @@ def run(arguments):
         except Refused as problem:
             problems.append(f"{meal.name}: {problem}")
     print(f"{len(meals)} meals:", ", ".join(f"{n} {what}" for what, n in sorted(counts.items())) or "0 done")
+    if unused:
+        print(f"{len(unused)} slugs of the categories match no meal:", ", ".join(unused))
     if small := [meal.name for meal in meals if meal.lacks_thumb]:
         print(f"{len(small)} photos not sent, they have no thumb:", ", ".join(small))
     if problems:

@@ -1,12 +1,13 @@
 //! The shopping list of a week: ingredients of the planned meals, added up,
 //! and what of it was already bought.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::Serialize;
 
+use crate::dates::monday_of;
 use crate::error::AppError;
 use crate::food::{Food, best_name};
 use crate::ingredient::{Ingredient, Quantity, Unit, parse_lines};
@@ -21,6 +22,9 @@ pub struct List {
     pub items: Vec<Item>,
     /// Meals planned from today on that have no ingredients written down.
     pub without_ingredients: Vec<MealName>,
+    /// Names of what is to be bought though most kitchens have it all the time.
+    /// Empty once somebody said what they have.
+    pub staples: Vec<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -112,10 +116,36 @@ pub fn list(store: &Store, monday: Date, today: Date) -> Result<List, AppError> 
         ..item(&tick.key, &tick.name, &[])
     }));
     items.sort_by_cached_key(|item| fold(&item.name));
+    let staples = if store.are_staples_known()? {
+        Vec::new()
+    } else {
+        items
+            .iter()
+            .filter(|item| !item.at_home && !item.bought)
+            .filter(|item| Food::from_key(&item.key).is_staple())
+            .map(|item| item.name.clone())
+            .collect()
+    };
     Ok(List {
+        staples,
         items,
         without_ingredients: without_ingredients(store, monday, today)?,
     })
+}
+
+/// Monday of the nearest week with something left to buy, or of this one when
+/// there is none.
+pub fn nearest_week(store: &Store, today: Date) -> Result<Date, AppError> {
+    let planned = store.plan()?.into_iter();
+    let planned = planned.filter(|day| day.date >= today && day.meal_id.is_some());
+    let weeks: BTreeSet<Date> = planned.map(|day| monday_of(day.date)).collect();
+    for monday in weeks {
+        let items = list(store, monday, today)?.items;
+        if items.iter().any(|item| !item.at_home && !item.bought) {
+            return Ok(monday);
+        }
+    }
+    Ok(monday_of(today))
 }
 
 /// An item for these dinners, neither bought nor at home.

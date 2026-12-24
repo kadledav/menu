@@ -1,0 +1,147 @@
+// The planning of a week when the plan changes under it: node --test tests/web/
+
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  agreed, isClash, newWalk, question, review, whatChanged, withChange, withDay, withOpened, withOurs, withTheirs,
+} from '../../web/js/walk.js';
+
+const DAYS = ['2027-01-04', '2027-01-05', '2027-01-06'];
+const SOUP = { id: 1, name: 'Polévka' };
+const RICE = { id: 2, name: 'Rizoto' };
+const STEW = { id: 3, name: 'Guláš' };
+
+/** The day `at` in the plan. */
+const planned = (at, { who = 'two', meal = null, revision = 0 } = {}) => ({ date: DAYS[at], who, meal, revision });
+
+/** A walk through days of which nothing is planned yet. */
+const walkOf = (...days) => newWalk({
+  monday: DAYS[0], days: days.map((day) => ({ day, who: 'two' })), options: { new_dishes: false },
+});
+const take = (walk, at, meal) => ({ ...withChange({ ...walk, at }, { state: 'meal', offer: { meal } }), at: walk.at });
+
+/** What a review of the walk says when the plan is `now`. */
+async function reviewed(walk, now, { gone = [], past = [] } = {}) {
+  globalThis.fetch = async (path, { body }) => {
+    assert.equal(path, '/api/planning/review');
+    const answer = JSON.parse(body).days.map(({ date, meal_id: id }) => ({
+      now: now.find((day) => day.date === date),
+      past: past.includes(date),
+      meal: [SOUP, RICE, STEW].find((meal) => meal.id === id && !gone.includes(meal)) ?? null,
+    }));
+    return new Response(JSON.stringify(answer), { status: 200 });
+  };
+  return review(walk);
+}
+
+test('a week saved on the other phone is not overwritten after a reload', async () => {
+  const plan = [planned(0, { meal: RICE, revision: 1 }), planned(1, { who: 'nobody', revision: 1 }), planned(2)];
+  const found = await reviewed(walkOf(planned(0), planned(1), planned(2)), plan);
+  assert.deepEqual(found.taken, [DAYS[0], DAYS[1]]);
+  assert.match(whatChanged(found), /Někdo jiný mezitím naplánoval/);
+  assert.equal(found.isSaved, true, 'nothing was decided here');
+
+  // The days are decided after that, and only then it matters whose they are.
+  let walk = take(found.walk, 0, SOUP);
+  assert.deepEqual(walk.days.map(isClash), [true, false, false]);
+  assert.equal(agreed(walk)[0].revision, 1);
+  // Another reload keeps the clash, without telling it again.
+  const again = await reviewed(walk, plan);
+  assert.deepEqual(again.taken, []);
+  assert.deepEqual(again.walk.days.map(isClash), [true, false, false]);
+  assert.equal(again.walk.days[0].revision, 0);
+  walk = withOurs(again.walk, DAYS[0]);
+  assert.deepEqual(walk.days.map(isClash), [false, false, false]);
+  assert.deepEqual(agreed(walk), [{ date: DAYS[0], who: 'two', meal_id: SOUP.id, revision: 1 }]);
+});
+
+test('a decided day that somebody changed waits for a decision', async () => {
+  const walk = take(take(walkOf(planned(0), planned(1)), 0, SOUP), 1, RICE);
+  const { walk: next, isSaved } = await reviewed(walk, [planned(0, { meal: STEW, revision: 4 }), planned(1)]);
+  assert.equal(isSaved, false);
+  assert.deepEqual(next.days.map(isClash), [true, false]);
+  assert.equal(next.days[1].revision, 0);
+});
+
+test('a change that agrees with us or leaves the day empty is taken over', async () => {
+  let walk = take(walkOf(planned(0), planned(1), planned(2)), 0, SOUP);
+  walk = withChange({ ...walk, at: 1 }, { state: 'nobody' });
+  const plan = [
+    planned(0, { meal: SOUP, revision: 1 }), planned(1, { who: 'nobody', revision: 1 }), planned(2, { revision: 2 }),
+  ];
+  const { walk: next, isSaved, taken } = await reviewed(walk, plan);
+  assert.equal(isSaved, true);
+  assert.deepEqual(taken, []);
+  assert.deepEqual(next.days.map((day) => day.revision), [1, 1, 2]);
+  assert.ok(next.days.every((day) => day.theirs === null));
+});
+
+test('a day decided the same way as theirs is nothing to settle', async () => {
+  const { walk } = await reviewed(walkOf(planned(0)), [planned(0, { meal: SOUP, revision: 3 })]);
+  const same = take(walk, 0, SOUP);
+  assert.equal(isClash(same.days[0]), false);
+  assert.equal(agreed(same)[0].revision, 3);
+});
+
+test('a day left as it is stays whatever it becomes', async () => {
+  const walk = withChange(walkOf(planned(0)), { state: 'left' });
+  const { walk: next, taken } = await reviewed(walk, [planned(0, { meal: SOUP, revision: 1 })]);
+  assert.deepEqual(taken, []);
+  assert.equal(next.days[0].theirs, null);
+  assert.deepEqual(agreed(next), []);
+});
+
+test('leaving theirs opens our other day with the same meal', async () => {
+  const walk = { ...take(take(walkOf(planned(0), planned(1)), 0, SOUP), 1, RICE), at: null };
+  const found = await reviewed(walk, [planned(0, { meal: RICE, revision: 1 }), planned(1)]);
+  const { walk: next, again } = withTheirs(found.walk, DAYS[0]);
+  assert.equal(again.date, DAYS[1]);
+  assert.deepEqual(next.days.map((day) => day.state), ['left', 'open']);
+  assert.equal(next.at, 1);
+  assert.equal(next.single, true);
+  assert.equal(next.days[0].revision, 1);
+
+  const other = await reviewed(walk, [planned(0, { meal: STEW, revision: 1 }), planned(1)]);
+  const kept = withTheirs(other.walk, DAYS[0]);
+  assert.equal(kept.again, null);
+  assert.equal(kept.walk.at, null);
+  assert.deepEqual(kept.walk.days.map((day) => day.state), ['left', 'meal']);
+});
+
+test('whoever opens a day from the overview has seen what is planned there', async () => {
+  const { walk } = await reviewed({ ...walkOf(planned(0)), at: null }, [planned(0, { meal: RICE, revision: 1 })]);
+  const opened = take(withOpened(walk, 0), 0, SOUP);
+  assert.equal(isClash(opened.days[0]), false);
+  assert.equal(agreed(opened)[0].revision, 1);
+  // A decided day is settled by the buttons, not by looking at it.
+  const decided = withOpened(take(walk, 0, SOUP), 0);
+  assert.equal(isClash(decided.days[0]), true);
+});
+
+test('past days and removed meals drop out', async () => {
+  const walk = { ...take(take(walkOf(planned(0), planned(1), planned(2)), 0, SOUP), 1, RICE), at: 2 };
+  const found = await reviewed(walk, DAYS.map((_, at) => planned(at)), { gone: [RICE], past: [DAYS[0]] });
+  assert.equal(found.over, 1);
+  assert.deepEqual(found.lost, ['Rizoto']);
+  assert.equal(found.walk.at, 1);
+  assert.deepEqual(found.walk.days.map((day) => day.state), ['open', 'open']);
+  assert.equal(found.isSaved, false);
+});
+
+test('leaving an empty day is not the same as leaving a planned one', async () => {
+  const walk = walkOf(planned(0), planned(1, { meal: SOUP, revision: 1 }));
+  assert.deepEqual(walk.days.map((day) => day.planned), [false, true]);
+  const { walk: next } = await reviewed(walk, [planned(0), planned(1, { revision: 2 })]);
+  assert.deepEqual(next.days.map((day) => day.planned), [false, false]);
+});
+
+test('the question tells what was agreed on, without the day asked about', () => {
+  let walk = take(walkOf(planned(0), planned(1)), 0, SOUP);
+  walk = withDay(walk, planned(2), 'family');
+  assert.equal(walk.at, 2);
+  assert.deepEqual(question(walk, DAYS[2]).days, [
+    { date: DAYS[0], who: 'two', meal_id: SOUP.id },
+    { date: DAYS[1], who: 'two', meal_id: null },
+    { date: DAYS[2], who: 'family', meal_id: null },
+  ]);
+});

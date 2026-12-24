@@ -133,6 +133,8 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/day/{date}", put(set_day))
         .route("/pantry", get(pantry).post(add_to_pantry))
         .route("/pantry/{id}", put(change_food).delete(remove_from_pantry))
+        .route("/staples", get(staples).post(set_staples))
+        .route("/shopping", get(nearest_shopping))
         .route("/shopping/{monday}", get(shopping_list).put(set_bought))
         .route("/shopping/{monday}/stock", post(stock_bought))
         .route_layer(from_fn_with_state(app.clone(), require_login));
@@ -302,6 +304,7 @@ async fn show_meal(
     Ok(Json(recipe(
         store.meal(id)?,
         portions,
+        store.names_alike(id)?,
         &Stock::of(&store)?,
         dinner.date.map_or(today, |date| date.max(today)),
     )))
@@ -351,7 +354,7 @@ async fn add_meal(State(app): Shared, Json(new): Json<NewMeal>) -> Answer<Value>
         if let Some(slug) = &new.slug {
             store.set_slug(id, slug)?;
         }
-        store.set_traits(id, &new.traits)?;
+        store.set_traits(id, &new.traits, Editor::Import)?;
         if new.tip {
             store.make_tip(id)?;
         }
@@ -434,7 +437,7 @@ async fn change_meal(
             Editor::Person
         };
         store.change_meal(id, change.revision, &change.data, editor)?;
-        store.set_traits(id, &change.traits)?;
+        store.set_traits(id, &change.traits, editor)?;
         if let Some(slug) = &change.slug {
             store.set_slug(id, slug)?;
         }
@@ -587,7 +590,38 @@ async fn remove_from_pantry(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn staples(State(app): Shared) -> Answer<Vec<String>> {
+    Ok(Json(stock::missing_staples(&*app.store()?)?))
+}
+
+#[derive(Deserialize)]
+struct Staples {
+    /// None when there is nothing they always have.
+    names: Vec<String>,
+}
+
+/// Writes down what is always at home, and that it was asked about.
+async fn set_staples(
+    State(app): Shared,
+    Json(staples): Json<Staples>,
+) -> Result<StatusCode, AppError> {
+    let today = app.today();
+    app.store()?.atomically(|store| {
+        stock::add(store, staples.names.iter().map(String::as_str), today)?;
+        shopping::forget_stocked(store)?;
+        store.set_staples_known()
+    })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 // ── shopping ───────────────────────────────────────────────────────────────
+
+/// Which week to open when nobody chose one.
+async fn nearest_shopping(State(app): Shared) -> Answer<Value> {
+    let today = app.today();
+    let monday = shopping::nearest_week(&*app.store()?, today)?;
+    Ok(Json(json!({ "monday": monday })))
+}
 
 async fn shopping_list(State(app): Shared, Path(monday): Path<Date>) -> Answer<shopping::List> {
     let today = app.today();

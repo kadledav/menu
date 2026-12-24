@@ -1,6 +1,6 @@
 // Planning a week: what to plan, then one day after another, then the overview.
 
-import { get, post } from '../api.js';
+import { Conflict, get, post } from '../api.js';
 import { choices, h, notice, redraw } from '../dom.js';
 import { EATERS, TIME_LIMITS, addDays, dayMonth, shortDay, tied, weekday } from '../format.js';
 import { dropWalk, keepWalk, newWalk, openWalk, review, whatChanged } from '../walk.js';
@@ -106,11 +106,17 @@ function setupForm({ monday: first, weeks, has_tips: hasTips }, earlier, begin) 
   };
   const planAtOnce = async () => {
     await remember();
-    await post(`/week/${monday}`, {
-      days: chosen().map(({ day, who }) => ({ date: day.date, who, revision: day.revision })),
-      ...options(), replan: true,
-    });
-    dropWalk();
+    try {
+      await post(`/week/${monday}`, {
+        days: chosen().map(({ day, who }) => ({ date: day.date, who, revision: day.revision })),
+        ...options(), replan: true,
+      });
+      dropWalk();
+    } catch (error) {
+      if (!(error instanceof Conflict)) throw error;
+      // Maybe it was this very request, and only its answer got lost before.
+      notice('Jídelníček se mezitím změnil. Takhle vypadá teď.');
+    }
     location.hash = `#/tyden/${monday}`;
   };
 

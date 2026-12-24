@@ -129,6 +129,43 @@ const KINDS: &[(&str, &[&str])] = &[
     ("vyvar", &["drubez", "hovez", "kurec", "masov", "zeleninov"]),
     ("zel", &["bil", "hlavkov"]),
 ];
+/// What most kitchens have all the time and nobody thinks of when shopping:
+/// salt, oil, sugar, flour and dried spices. Closed as the kinds are. Herbs
+/// that are mostly fresh are not here, "sušená bazalka" is.
+const STAPLES: &[&str] = &[
+    "sůl",
+    "pepř",
+    "bílý pepř",
+    "olej",
+    "olivový olej",
+    "cukr",
+    "moučkový cukr",
+    "mouka",
+    "hrubá mouka",
+    "bobkový list",
+    "chilli",
+    "garam masala",
+    "kari",
+    "kmín",
+    "kurkuma",
+    "majoránka",
+    "mletá paprika",
+    "mletý zázvor",
+    "mletý koriandr",
+    "muškátový oříšek",
+    "nové koření",
+    "oregano",
+    "provensálské koření",
+    "rozmarýn",
+    "římský kmín",
+    "skořice",
+    "sušená bazalka",
+    "sušený česnek",
+    "sušený kopr",
+    "tymián",
+    "uzená paprika",
+];
+
 /// Stands between two foods on one line: "sůl a pepř".
 const AND: &str = "a";
 const PREPOSITIONS: &[&str] = &[
@@ -237,6 +274,19 @@ impl Food {
             .into_iter()
             .map(|word| Self { words: vec![word] })
             .collect()
+    }
+
+    /// Half an egg is no use to anybody.
+    pub fn is_never_halved(&self) -> bool {
+        self.words == ["vejce"]
+    }
+
+    /// Is it among what most kitchens have all the time?
+    pub fn is_staple(&self) -> bool {
+        self.parts().iter().all(|part| {
+            let mut staples = STAPLES.iter().filter_map(|name| Self::named(name));
+            staples.any(|staple| part.does_for(&staple))
+        })
     }
 
     fn is_kind_of(&self, needed: &Self) -> bool {
@@ -381,6 +431,43 @@ mod tests {
 
     fn food(name: &str) -> Food {
         Food::named(name).expect("a name with a word")
+    }
+
+    #[test]
+    fn staples_are_what_most_kitchens_have() {
+        for staple in [
+            "sůl",
+            "sůl a pepř",
+            "Černý pepř",
+            "olivový olej",
+            "slunečnicový olej",
+            "hladká mouka",
+            "krupicový cukr",
+            "kmín",
+            "mletá paprika",
+            "bobkový list",
+        ] {
+            assert!(food(staple).is_staple(), "{staple}");
+        }
+        for other in [
+            "paprika",
+            "červená paprika",
+            "máslo",
+            "česnek",
+            "zázvor",
+            "koriandr",
+            "bazalka",
+            "vejce",
+            "rýže",
+            "ocet",
+            "mléko",
+            "sůl a máslo",
+            "vanilkový cukr",
+            "kari pasta",
+            "sezamový olej",
+        ] {
+            assert!(!food(other).is_staple(), "{other}");
+        }
     }
 
     #[test]
