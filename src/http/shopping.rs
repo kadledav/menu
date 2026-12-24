@@ -29,6 +29,8 @@ pub struct Page {
     current: Date,
     /// Monday of the week the list is for.
     monday: Date,
+    /// Monday of the list that somebody opened from the plan today.
+    opened: Option<Date>,
     /// The number of the last change that is in it.
     stamp: i64,
     departments: &'static [Titled],
@@ -54,6 +56,7 @@ fn page(store: &Store, monday: Date, today: Date) -> Result<Page, AppError> {
         today,
         current: monday_of(today),
         monday,
+        opened: store.opened_list(today)?,
         stamp: store.last_change()?,
         departments: DEPARTMENTS,
         offered: store.own_names(OFFERED)?.into_iter().map(offered).collect(),

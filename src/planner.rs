@@ -81,20 +81,15 @@ pub fn week(store: &Store, monday: Date) -> Result<Vec<DayView>, AppError> {
         .collect()
 }
 
-/// A day not planned yet expects the same people as the same day of the last
-/// few weeks. One evening without cooking is no habit, so it is passed over.
+/// A day not planned yet expects the people who usually eat then.
 pub fn view(store: &Store, plan: &[PlanDay], date: Date) -> Result<DayView, AppError> {
     let day = find(plan, date);
-    let usual = || {
-        (1..=USUAL_WEEKS)
-            .filter_map(|weeks| find(plan, date.saturating_sub((7 * weeks).days())))
-            .map(|day| day.who)
-            .find(|who| *who != Who::Nobody)
-            .unwrap_or(Who::Two)
-    };
     Ok(DayView {
         date,
-        who: day.map_or_else(usual, |day| day.who),
+        who: match day {
+            Some(day) => day.who,
+            None => usual_eaters(store, plan, date)?,
+        },
         meal: match day.and_then(|day| day.meal_id) {
             Some(id) => Some(brief(&store.meal(id)?)),
             None => None,
@@ -102,6 +97,23 @@ pub fn view(store: &Store, plan: &[PlanDay], date: Date) -> Result<DayView, AppE
         revision: revision(day),
         portions: day.and_then(|day| day.portions),
     })
+}
+
+/// Who eats on such a day of the week: those the household decided about when it
+/// planned a whole week, else the same as in the last few weeks. One evening without
+/// cooking is no habit, so it is passed over.
+pub fn usual_eaters(store: &Store, plan: &[PlanDay], date: Date) -> Result<Who, AppError> {
+    let weekday = date.weekday().to_monday_zero_offset();
+    let habits = store.habits()?;
+    if let Some(habit) = habits.iter().find(|habit| habit.weekday == weekday) {
+        return Ok(habit.who);
+    }
+    let same_days = (1..=USUAL_WEEKS).map(|weeks| date.saturating_sub((7 * weeks).days()));
+    let who = same_days
+        .filter_map(|date| find(plan, date))
+        .map(|day| day.who)
+        .find(|who| *who != Who::Nobody);
+    Ok(who.unwrap_or(Who::Two))
 }
 
 pub fn find(plan: &[PlanDay], date: Date) -> Option<&PlanDay> {
@@ -306,7 +318,7 @@ pub fn is_workday(date: Date) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::MealData;
+    use crate::store::{HabitDay, MealData};
 
     /// Plans a week with one day for the family, who eat only the last of the
     /// meals; returns the meals by day.
@@ -426,5 +438,17 @@ mod tests {
         assert_eq!(expected(1), [Who::Nobody, Who::Two, Who::Two]);
         assert_eq!(expected(2), [Who::Family, Who::Two, Who::Two]);
         assert_eq!(expected(5), [Who::Two; 3]);
+        // What was decided when a week was planned comes before.
+        for (weekday, who) in [(0, Who::Two), (1, Who::Family)] {
+            let chosen = true;
+            let habit = HabitDay {
+                weekday,
+                chosen,
+                who,
+            };
+            store.set_habit(&habit).expect("set");
+        }
+        assert_eq!(expected(1), [Who::Nobody, Who::Family, Who::Two]);
+        assert_eq!(expected(2), [Who::Two, Who::Family, Who::Two]);
     }
 }

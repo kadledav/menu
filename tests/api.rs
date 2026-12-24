@@ -152,7 +152,12 @@ impl Client {
     /// Everything on a shopping list.
     async fn items(&self, list: &str) -> Vec<Value> {
         let list = self.get(list).await;
-        list["items"].as_array().expect("a list").clone()
+        let mut items = list["items"].as_array().expect("a list").clone();
+        // What a phone sends with a tick.
+        for item in &mut items {
+            item["stamp"] = list["stamp"].clone();
+        }
+        items
     }
 
     async fn item(&self, list: &str, name: &str) -> Value {
@@ -608,6 +613,7 @@ async fn a_tick_that_comes_late_buys_nothing_twice() {
     }
 
     // The dinner is called off while somebody has the rice in the basket.
+    let rice = client.item(&list, "rýže").await;
     let day = client.day(monday).await;
     client.set_day(&day, "nobody", None).await;
     assert_eq!(client.items(&list).await, [json!(null); 0]);
@@ -1250,6 +1256,56 @@ async fn food_moved_from_shopping_lasts_for_its_dinners_only() {
 }
 
 #[tokio::test]
+async fn the_kitchen_holds_as_much_as_was_bought() {
+    let client = Client::with_big_eaters().await;
+    let risotto = client.add_meal("Rizoto", true, "320 g rýže").await;
+    let monday = next_monday();
+    let list = format!("/api/shopping/{monday}");
+    client.plan_day(monday, "two", risotto).await;
+    let recipe = format!("/api/meals/{risotto}?who=two&date={monday}");
+    let rice = async |list: &str| {
+        let items = client.items(list).await;
+        let of = |at_home: bool| {
+            let item = items.iter().find(|item| item["at_home"] == at_home);
+            item.map(|item| item["quantity"].as_str().unwrap_or_default().to_owned())
+        };
+        let recipe = client.get(&recipe).await;
+        let is_at_home = recipe["scaled"][0]["at_home"] == true;
+        (of(false), of(true), is_at_home)
+    };
+    let amount = |amount: &str| Some(amount.to_owned());
+    let shown = client.item(&list, "rýže").await;
+    client.tick(&list, &shown).await;
+    assert_eq!(client.stock(&list, &["rýže"]).await.status, 200);
+    assert_eq!(rice(&list).await, (None, amount("160 g"), true));
+
+    // Three adults, then twice as much rice in the recipe.
+    let settings = json!({ "adults": 3, "children": 2, "child_eats_whole": true });
+    client.call("PUT", "/api/settings", settings).await;
+    let partly = (amount("80 g"), amount("160 g"), false);
+    assert_eq!(rice(&list).await, partly);
+    let path = format!("/api/meals/{risotto}");
+    let mut meal = client.get(&path).await;
+    meal["ingredients"] = json!("640 g rýže");
+    client.call("PUT", &path, meal).await;
+    let partly = (amount("320 g"), amount("160 g"), false);
+    assert_eq!(rice(&list).await, partly);
+
+    // They have the rest, whatever it becomes.
+    let items = client.items(&list).await;
+    let shown = items.iter().find(|item| item["at_home"] == false);
+    let mut had = shown.expect("the rest").clone();
+    had["had"] = json!(true);
+    client.tick(&list, &had).await;
+    let settings = json!({ "adults": 4, "children": 2, "child_eats_whole": true });
+    client.call("PUT", "/api/settings", settings).await;
+    assert_eq!(client.get(&recipe).await["scaled"][0]["at_home"], true);
+    let items = client.items(&list).await;
+    let to_buy = |item: &&Value| item["at_home"] == false && item["bought"] == false;
+    assert_eq!(items.iter().filter(to_buy).count(), 0);
+}
+
+#[tokio::test]
 async fn two_phones_at_the_shopping_list() {
     let client = Client::logged_in().await;
     let risotto = client
@@ -1448,8 +1504,9 @@ async fn shopping_opens_where_there_is_something_to_do() {
     let rice = client.add_meal("Rizoto", true, "rýže 300 g").await;
     client.plan_day(today(), "family", rice).await;
     assert_eq!(opened().await, json!(this));
-    let this_list = client.get(&format!("/api/shopping/{this}")).await;
-    assert_eq!(this_list["not_put_away"], json!([]));
+    let this_list = format!("/api/shopping/{this}");
+    let shown = client.get(&this_list).await;
+    assert_eq!(shown["not_put_away"], json!([]));
     let later = client
         .get(&format!("/api/shopping/{}", next + 7.days()))
         .await;
@@ -1461,11 +1518,15 @@ async fn shopping_opens_where_there_is_something_to_do() {
         .await;
     assert_eq!(later["not_put_away"], json!([]));
 
-    // Somebody opens the list of the new week from the plan: for the rest of the
-    // day everybody gets that one.
+    // Somebody opens the list of the new week from the plan. The other phone stays in
+    // this week as long as that lacks something, and hears of the other list.
     client
         .change(&list, json!({ "kind": "open", "day": today() }))
         .await;
+    assert_eq!(opened().await, json!(this));
+    assert_eq!(client.get("/api/shopping").await["opened"], json!(next));
+    let rice = client.item(&this_list, "rýže").await;
+    client.tick(&this_list, &rice).await;
     assert_eq!(opened().await, json!(next));
 }
 

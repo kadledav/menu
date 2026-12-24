@@ -36,6 +36,7 @@ test('what the dinners of a week still need is counted with what waits in the ph
 
 test('a tick, and a tick taken back', () => {
   const now = page(item('rýže'), item('cukr'));
+  assert.equal(tickOf(now.items[0], now).stamp, now.stamp, 'the server counts nothing twice');
   const ticked = entry('t', tickOf(now.items[0], now), now.items[0]);
   assert.deepEqual(split(linesOf(now, [ticked])), [['cukr'], ['rýže']]);
   const back = entry('u', { kind: 'untick', key: 'rýže', marks: ['t'] });
@@ -209,7 +210,7 @@ test('at home here and bought by the other phone is in the basket', () => {
   // Of what is partly in the basket the rest is at home.
   const rest = page(item('rýže', { bought: true, marks: ['a'] }), item('rýže', { already: { marks: ['a'], amounts: {}, dinners: 1 } }));
   const after = ofPage(rest, [entry('c', hadOf(rest.items[1], rest), rest.items[1])]);
-  assert.deepEqual([after.left, after.bought], [0, 1]);
+  assert.deepEqual([after.left, after.bought, names(after.home)], [0, 1, ['rýže']]);
 });
 
 test('what they always have is at home, and back on the list when that is taken back', () => {

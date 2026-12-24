@@ -57,13 +57,18 @@ CREATE TABLE pantry (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     name     TEXT NOT NULL,
     name_key TEXT NOT NULL UNIQUE,
-    -- From this day on it does for so many dinners, and the last one it was
-    -- bought for was planned for `until`. With no dinners left it is the day
-    -- the last of it was eaten. Without these the food is there until somebody
-    -- removes it.
+    -- From the day `since` on there is this much of it, and the last dinner it
+    -- was bought for was planned for `until`. When nothing is left that is the
+    -- day the last of it was eaten. Without these the food is there until
+    -- somebody removes it.
     since    TEXT,
-    dinners  INTEGER,
     until    TEXT,
+    -- It does for so many dinners, whatever they need of it, and on top of that
+    -- there are the bought amounts, as in `bought`, for so many `measured`
+    -- dinners. See supply.rs.
+    dinners  INTEGER,
+    amounts  TEXT,
+    measured INTEGER,
     -- To be used up soon.
     use_up   INTEGER NOT NULL DEFAULT 0,
     -- Grows with every change, so that a stale page cannot remove food that
@@ -78,8 +83,10 @@ CREATE TABLE always_home (
     food      INTEGER NOT NULL,
     was_there INTEGER NOT NULL,
     since     TEXT,
+    until     TEXT,
     dinners   INTEGER,
-    until     TEXT
+    amounts   TEXT,
+    measured  INTEGER
 ) STRICT;
 
 -- What was ticked in the shopping list of a week.
@@ -108,14 +115,36 @@ CREATE TABLE purchase (
     mark     TEXT NOT NULL,
     -- The line as the phone showed it, JSON; not known for older ticks.
     seen     TEXT,
-    -- It was not bought: somebody said that this time they have it.
-    had      INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (week, item_key, mark),
     FOREIGN KEY (week, item_key) REFERENCES bought (week, item_key) ON DELETE CASCADE
 ) STRICT;
 
--- The list somebody opened from the plan the last time. That day it opens
--- under the tab on all phones.
+-- Somebody said, by the change `mark`, that this time they have a food at home.
+-- It holds for these dinners, a JSON array, whatever they need of it, and goes
+-- with them when they move.
+CREATE TABLE had (
+    mark     TEXT NOT NULL,
+    week     TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    dinners  TEXT NOT NULL,
+    PRIMARY KEY (mark, week, item_key)
+) STRICT;
+
+-- What of `bought` is at home already: how much, for which days and made by which
+-- changes, JSON arrays. Another phone may tell later that it bought the very same.
+CREATE TABLE brought (
+    week     TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    amounts  TEXT NOT NULL,
+    days     TEXT NOT NULL,
+    marks    TEXT NOT NULL,
+    -- The day it was put away, and the number of the last change by then.
+    day      TEXT NOT NULL,
+    number   INTEGER NOT NULL
+) STRICT;
+
+-- The list somebody opened from the plan the last time. That day the other phone
+-- opens it too, once this week needs nothing more.
 CREATE TABLE opened_list (
     id   INTEGER PRIMARY KEY CHECK (id = 1),
     day  TEXT NOT NULL,

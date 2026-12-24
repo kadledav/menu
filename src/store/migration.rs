@@ -100,20 +100,41 @@ impl Store {
         Ok(())
     }
 
-    /// From version 0.4. A dinner may be for another number of people, a tick may
-    /// say that the thing is at home, and phones may say what always is.
+    /// From version 0.4. A dinner may be for another number of people, food at home
+    /// has amounts, and phones may say what is at home, this time or always. How
+    /// much there is of the food put away before, nobody knows.
     pub(super) fn migrate_from_5(&self) -> Result<(), AppError> {
         self.db.execute_batch(
             "ALTER TABLE plan ADD COLUMN portions INTEGER;
-             ALTER TABLE purchase ADD COLUMN had INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE pantry ADD COLUMN amounts TEXT;
+             ALTER TABLE pantry ADD COLUMN measured INTEGER;
+             UPDATE pantry SET amounts = '{}', measured = 0 WHERE until IS NOT NULL;
+             CREATE TABLE had (
+                 mark     TEXT NOT NULL,
+                 week     TEXT NOT NULL,
+                 item_key TEXT NOT NULL,
+                 dinners  TEXT NOT NULL,
+                 PRIMARY KEY (mark, week, item_key)
+             ) STRICT;
+             CREATE TABLE brought (
+                 week     TEXT NOT NULL,
+                 item_key TEXT NOT NULL,
+                 amounts  TEXT NOT NULL,
+                 days     TEXT NOT NULL,
+                 marks    TEXT NOT NULL,
+                 day      TEXT NOT NULL,
+                 number   INTEGER NOT NULL
+             ) STRICT;
              ALTER TABLE own_purchase ADD COLUMN had INTEGER NOT NULL DEFAULT 0;
              CREATE TABLE always_home (
                  mark      TEXT PRIMARY KEY,
                  food      INTEGER NOT NULL,
                  was_there INTEGER NOT NULL,
                  since     TEXT,
+                 until     TEXT,
                  dinners   INTEGER,
-                 until     TEXT
+                 amounts   TEXT,
+                 measured  INTEGER
              ) STRICT;",
         )?;
         Ok(())
@@ -320,7 +341,7 @@ mod tests {
         assert_eq!(names, ["mrkve", "rýže", "hladká mouka"]);
         for food in &foods {
             assert_eq!(
-                (food.bought_for, food.use_up, food.revision),
+                (food.bought_for.clone(), food.use_up, food.revision),
                 (None, false, 1)
             );
             assert_eq!(Food::named(&food.name).as_ref(), Some(&food.food));
@@ -531,9 +552,13 @@ mod tests {
         let tomatoes = pantry
             .iter()
             .find(|item| Some(&item.food) == Food::named("rajče").as_ref());
-        let bought_for = tomatoes.expect("tomatoes").bought_for.expect("a date");
+        let bought_for = tomatoes
+            .expect("tomatoes")
+            .bought_for
+            .as_ref()
+            .expect("a date");
         assert_eq!(
-            (bought_for.dinners, bought_for.until),
+            (bought_for.supply.measured, bought_for.until),
             (2, date("2026-12-29"))
         );
     }

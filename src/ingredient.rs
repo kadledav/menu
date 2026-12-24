@@ -8,7 +8,7 @@ use crate::text::fold;
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Counted {
     forms: [&'static str; 4],
-    /// A spoon or a pinch: nobody buys food by it.
+    /// See `Unit::is_spoon`.
     spoon: bool,
 }
 
@@ -88,6 +88,11 @@ impl Unit {
             "ml" => Some(Self::Millilitre),
             _ => counted().map(Self::Counted),
         }
+    }
+
+    /// A spoon or a pinch: nobody buys food by it.
+    pub fn is_spoon(self) -> bool {
+        matches!(self, Self::Counted(Counted { spoon: true, .. }))
     }
 }
 
@@ -415,7 +420,16 @@ impl Quantity {
     }
 
     fn is_spoons(&self) -> bool {
-        matches!(self.unit, Unit::Counted(Counted { spoon: true, .. }))
+        self.unit.is_spoon()
+    }
+
+    /// Is it less than the least that `buyable` can have rounded up by?
+    pub fn is_scrap(&self) -> bool {
+        self.amount
+            < match self.unit {
+                Unit::Piece | Unit::Counted(_) => 1.0,
+                Unit::Gram | Unit::Millilitre => 10.0,
+            }
     }
 }
 

@@ -10,8 +10,8 @@ const WEEK = '2026-12-28';
 
 /** A server that remembers what it was sent. `lose` drops that many answers. */
 function serverOf() {
-  const server = { made: [], asked: [], problem: null, lose: 0, nearest: WEEK };
-  const page = (week) => ({ monday: week ?? server.nearest, today: '2026-12-24', stamp: server.made.length, items: [], offered: [], departments: [], not_put_away: [], without_ingredients: [] });
+  const server = { made: [], asked: [], problem: null, lose: 0, nearest: WEEK, opened: null, items: {} };
+  const page = (week) => ({ monday: week ?? server.nearest, today: '2026-12-24', opened: server.opened, stamp: server.made.length, items: server.items[week ?? server.nearest] ?? [], offered: [], departments: [], not_put_away: [], without_ingredients: [] });
   const answer = async (make) => {
     await null;
     if (server.problem) throw server.problem;
@@ -232,6 +232,62 @@ test('a list opened from the plan is under the tab also when this phone never sa
   await shop.sync();
   assert.equal(shop.known().monday, WEEK);
   assert.equal(shop.passedBy(shop.known()).monday, '2026-12-21');
+});
+
+const THIS = '2026-12-21';
+/** Something a dinner needs. */
+const rice = {
+  key: 'rýže', name: 'rýže', quantity: '300 g', department: 'pantry', need: { g: 300 }, days: ['2026-12-25'], meals: ['Rizoto'],
+  for_dinners: true, own: [], already: null, marks: [], at_home: false, bought: false,
+};
+
+test('the phone that opened the later list stays with it for the day', async () => {
+  const server = serverOf();
+  Object.assign(server, { nearest: THIS, items: { [THIS]: [rice] } });
+  const storage = storageOf();
+  const shop = phoneOn('2026-12-24', server, storage);
+  await shop.sync();
+  shop.open(WEEK, '2026-12-24');
+  shop.watch(WEEK, silent);
+  await shop.sync();
+  // The tab again, though the server would open this week, which lacks rice.
+  shop.watch(undefined, silent);
+  await shop.sync();
+  assert.equal(shop.known().monday, WEEK);
+  assert.equal(shop.passedBy(shop.known()).monday, THIS);
+  shop.change({ kind: 'add', text: 'mléko' });
+  await shop.sync();
+  assert.equal(shop.known().monday, WEEK);
+  // Closed and opened without a signal, and on the next day.
+  server.problem = new Unreachable();
+  assert.equal(phoneOn('2026-12-24', server, storage).known().monday, WEEK);
+  assert.equal(phoneOn('2026-12-25', server, storage).known().monday, THIS);
+});
+
+test('the other phone stays with this week as long as that lacks something', async () => {
+  const server = serverOf();
+  Object.assign(server, { nearest: THIS, opened: WEEK, items: { [THIS]: [rice] } });
+  const storage = storageOf();
+  const shop = phoneOn('2026-12-24', server, storage);
+  await shop.sync();
+  // It has the later list, too.
+  shop.watch(WEEK, silent);
+  await shop.sync();
+  shop.watch(undefined, silent);
+  await shop.sync();
+  server.problem = new Unreachable();
+  const again = phoneOn('2026-12-24', server, storage);
+  assert.equal(again.known().monday, THIS);
+  assert.equal(again.laterOpened(again.known()), WEEK);
+  assert.equal(again.laterOpened(again.known(WEEK)), null);
+  // The last thing is ticked there: it follows, and comes back with the next one.
+  const id = again.change({ kind: 'tick', key: 'rýže', week: THIS, name: 'rýže', need: rice.need, days: rice.days });
+  assert.ok(id);
+  assert.equal(again.known().monday, WEEK);
+  again.change({ kind: 'untick', key: 'rýže', week: THIS, marks: [id] });
+  assert.equal(again.known().monday, THIS);
+  // What was opened yesterday does not count.
+  assert.equal(phoneOn('2026-12-25', server, storage).laterOpened(again.known()), null);
 });
 
 test('another week that is only looked at says nothing about this one', async () => {

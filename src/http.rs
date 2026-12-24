@@ -26,9 +26,10 @@ use crate::config::Config;
 use crate::dates::monday_of;
 use crate::error::AppError;
 use crate::moving::{Move, move_dinner};
+use crate::need::needs_of;
 use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest};
-use crate::recipe::{Recipe, recipe};
-use crate::shopping::forget_stocked;
+use crate::recipe::{Kitchen, Recipe, recipe};
+use crate::shopping::{forget_stocked, note_eaten};
 use crate::stock::{self, Stock, StockedFood};
 use crate::store::{Editor, MealData, Settings, Store, Traits, Who};
 use crate::{assets, text};
@@ -307,7 +308,11 @@ async fn set_settings(
     State(app): Shared,
     Json(settings): Json<Settings>,
 ) -> Result<StatusCode, AppError> {
-    app.store()?.set_settings(&settings)?;
+    let today = app.today();
+    app.store()?.atomically(|store| {
+        note_eaten(store, today)?;
+        store.set_settings(&settings)
+    })?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -338,16 +343,23 @@ async fn show_meal(
     let settings = store.settings()?;
     let date = dinner.date.unwrap_or(today);
     let plan = store.plan()?;
+    let planned = planner::find(&plan, date).filter(|day| day.meal_id == Some(id));
     let portions = dinner.who.map(|who| {
-        let planned = planner::find(&plan, date).filter(|day| day.meal_id == Some(id));
         planner::portions_kept(planned, who).map_or_else(|| settings.portions(who), f64::from)
     });
+    // What a dinner of the past was cooked from does not matter.
+    let ahead = planned.filter(|day| day.date >= today);
+    let kitchen = Kitchen {
+        stock: &Stock::of(&store)?,
+        date: date.max(today),
+        needs: &needs_of(&store, ahead.into_iter())?,
+        is_as_planned: portions == ahead.map(|day| settings.portions_on(day)),
+    };
     Ok(Json(recipe(
         store.meal(id)?,
         portions,
         store.names_alike(id)?,
-        &Stock::of(&store)?,
-        date.max(today),
+        &kitchen,
     )))
 }
 
@@ -471,7 +483,9 @@ async fn change_meal(
     Path(id): Path<i64>,
     Json(change): Json<MealChange>,
 ) -> Answer<Value> {
+    let today = app.today();
     app.store()?.atomically(|store| {
+        note_eaten(store, today)?;
         let editor = if change.imported {
             Editor::Import
         } else {

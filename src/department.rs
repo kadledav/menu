@@ -668,6 +668,8 @@ const THINGS: &[(Department, &[&str])] = &[
             "kobliha",
             "loupák",
             "muffin",
+            // Bacon is "anglická", too.
+            "anglický muffin",
             "pečivo",
             "pita",
             "raženka",
@@ -1213,6 +1215,7 @@ mod tests {
                     "ciabatta",
                     "ciabatty",
                     "lívance",
+                    "anglické muffiny",
                 ],
             ),
             (
@@ -1231,6 +1234,7 @@ mod tests {
             (
                 Deli,
                 &[
+                    "anglická",
                     "šunka",
                     "kuřecí šunka",
                     "uzené maso",

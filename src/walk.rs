@@ -13,8 +13,8 @@ use crate::error::AppError;
 use crate::offers::{MealBrief, NewDishes, Offers, Suggestion, brief};
 use crate::picker::Wish;
 use crate::planner::{
-    DayView, check_week, find, is_workday, portions_kept, refuse_past, revision, settle_day, view,
-    week,
+    DayView, check_week, find, is_workday, portions_kept, refuse_past, revision, settle_day,
+    usual_eaters, view, week,
 };
 use crate::store::{HabitDay, PlanDay, Store, Who};
 
@@ -167,29 +167,28 @@ fn setup_week(
     monday: Date,
     today: Date,
 ) -> Result<SetupWeek, AppError> {
-    let day = |now: DayView| {
+    let plan = store.plan()?;
+    let day = |now: DayView| -> Result<SetupDay, AppError> {
         let weekday = now.date.weekday().to_monday_zero_offset();
         let habit = habits.get(&weekday);
-        let usual = match now.who {
-            Who::Nobody => Who::Two,
-            who => who,
-        };
         // Whoever is written down for the day comes before the habit.
         let is_stored = now.revision > 0 && now.who != Who::Nobody;
         let mut day = SetupDay {
             past: now.date < today,
             chosen: habit.map_or(FIRST_CHOSEN.contains(&weekday), |habit| habit.chosen),
-            eaters: habit
-                .filter(|_| !is_stored)
-                .map_or(usual, |habit| habit.who),
+            eaters: match is_stored {
+                true => now.who,
+                false => usual_eaters(store, &plan, now.date)?,
+            },
             now,
         };
         day.chosen &= day.is_open();
-        day
+        Ok(day)
     };
+    let days = week(store, monday)?.into_iter().map(day);
     Ok(SetupWeek {
         monday,
-        days: week(store, monday)?.into_iter().map(day).collect(),
+        days: days.collect::<Result<_, _>>()?,
     })
 }
 

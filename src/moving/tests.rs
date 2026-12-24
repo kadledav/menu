@@ -4,6 +4,7 @@ use jiff::ToSpan;
 
 use super::*;
 use crate::changes;
+use crate::dates::monday_of;
 use crate::offers::Offers;
 use crate::shopping::{list, stock_bought};
 use crate::store::MealData;

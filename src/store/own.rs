@@ -227,9 +227,7 @@ impl Store {
             "DELETE FROM sent_change WHERE day < ?1",
             "DELETE FROM own_item WHERE removed < ?1",
             "DELETE FROM put_away WHERE day < ?1",
-            "DELETE FROM bought WHERE week < ?1 AND
-                 (SELECT min(had) FROM purchase p
-                  WHERE p.week = bought.week AND p.item_key = bought.item_key)",
+            "DELETE FROM brought WHERE day < ?1",
         ] {
             self.db.execute(sql, [date.to_string()])?;
         }
@@ -238,6 +236,7 @@ impl Store {
             "DELETE FROM own_item WHERE
                  (SELECT min(had AND NOT EXISTS (SELECT 1 FROM sent_change WHERE id = mark))
                   FROM own_purchase WHERE own_id = own_item.id)",
+            "DELETE FROM had WHERE NOT EXISTS (SELECT 1 FROM sent_change WHERE id = mark)",
             "DELETE FROM always_home WHERE NOT EXISTS (SELECT 1 FROM sent_change WHERE id = mark)",
         ] {
             self.db.execute(sql, [])?;

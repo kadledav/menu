@@ -312,7 +312,9 @@ mod tests {
         fn shown(&self, name: &str) -> Value {
             let items = self.items().into_iter().filter(|item| !item.at_home);
             let mut found: Vec<Item> = items.filter(|item| item.name == name).collect();
-            json!(found.remove(0))
+            let mut shown = json!(found.remove(0));
+            shown["stamp"] = json!(self.store.last_change().expect("a number"));
+            shown
         }
 
         fn send(&self, change: Value) {
@@ -343,7 +345,7 @@ mod tests {
         json!({
             "id": id, "kind": "tick", "week": "2026-12-21", "key": shown["key"],
             "name": shown["name"], "need": shown["need"], "days": shown["days"],
-            "own": shown["own"], "already": shown["already"],
+            "own": shown["own"], "already": shown["already"], "stamp": shown["stamp"].as_i64().unwrap_or_default(),
         })
     }
 
@@ -479,10 +481,11 @@ mod tests {
         home.plan(1, Some("300 g rýže"));
         let shown = home.shown("rýže");
         home.send(had("a", &shown));
-        // The other phone bought it meanwhile: it is in the basket.
+        // The other phone bought it meanwhile: it is in the basket too.
         home.send(tick("b", &shown));
-        assert_eq!(home.shown("rýže")["had"], false);
-        assert_eq!(home.shown("rýže")["marks"], json!(["b"]));
+        let states: Vec<_> = home.items().into_iter().map(|item| item.had).collect();
+        assert_eq!(states, [true, false]);
+        assert_eq!(home.lines(), lines(&[], &["rýže 300 g", "rýže"]));
         home.send(untick("c", &shown, &["b"]));
         assert_eq!(home.shown("rýže")["had"], true);
         home.send(untick("d", &shown, &["a"]));
@@ -510,7 +513,7 @@ mod tests {
         // Some of it was at home for a dinner: so it is again.
         home.send(tick("f", &home.shown("kmín")));
         home.put_away(&["kmin"]);
-        let before = home.store.pantry().expect("a pantry")[0].bought_for;
+        let before = home.store.pantry().expect("a pantry")[0].bought_for.clone();
         assert!(before.is_some());
         home.monday = home.day(7);
         let mut shown = home.shown("kmín");
@@ -816,16 +819,18 @@ mod tests {
         home.put_away(&["mouk"]);
         assert_eq!(home.lines(), lines(&[], &[]));
 
-        // Not enough for a single dinner: it waits for the rest.
+        // Not enough for a single dinner: only the rest of it is missing.
         home.plan(4, Some("2 cibule"));
         let shown = home.shown("cibule");
         home.plan(4, Some("3 cibule"));
         home.send(tick("d", &shown));
         assert_eq!(home.lines(), lines(&["cibule 1×"], &["cibule 2×"]));
         home.put_away(&["cibul"]);
-        assert_eq!(home.lines(), lines(&["cibule 1×"], &["cibule 2×"]));
+        assert_eq!(home.lines(), lines(&["cibule 1×"], &[]));
         home.send(tick("e", &home.shown("cibule")));
-        assert_eq!(home.lines(), lines(&[], &["cibule 3×"]));
+        assert_eq!(home.lines(), lines(&[], &["cibule 1×"]));
+        home.put_away(&["cibul"]);
+        assert_eq!(home.lines(), lines(&[], &[]));
     }
 
     #[test]
@@ -933,7 +938,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_opened_from_the_plan_is_that_of_everybody_for_the_day() {
+    fn the_other_phone_follows_once_this_week_lacks_nothing() {
         let mut home = Home::new();
         let nearest = |home: &Home| shopping::nearest_week(&home.store, home.today).expect("one");
         let open = |home: &Home, id: &str, week: Date, day: Date| {
@@ -943,16 +948,25 @@ mod tests {
         home.today = home.day(6);
         home.plan(6, Some("1 pórek"));
         home.plan(8, Some("2 mrkve"));
+        home.plan(15, Some("1 zelí"));
         assert_eq!(nearest(&home), home.monday);
-        open(&home, "a", home.day(7), home.today);
-        assert_eq!(nearest(&home), home.day(7));
+        open(&home, "a", home.day(14), home.today);
+        assert_eq!(nearest(&home), home.monday);
+        // What was added by hand is on every list.
+        home.add("b", "mléko");
+        home.send(tick("c", &home.shown("pórek")));
+        assert_eq!(nearest(&home), home.day(14));
         // The last one that was opened, but not one that is over, or that
         // somebody opened on another day.
-        open(&home, "b", home.monday, home.today);
-        open(&home, "c", home.day(-7), home.today);
-        open(&home, "d", home.day(7), home.day(5));
+        open(&home, "d", home.monday, home.today);
+        open(&home, "e", home.day(-7), home.today);
+        open(&home, "f", home.day(14), home.day(5));
         assert_eq!(nearest(&home), home.monday);
-        open(&home, "e", home.day(14), home.today);
+        // For more people the dinner lacks something again.
+        open(&home, "g", home.day(14), home.today);
+        home.plan(6, Some("2 pórky"));
+        assert_eq!(nearest(&home), home.monday);
+        home.plan(6, None);
         assert_eq!(nearest(&home), home.day(14));
         home.today = home.day(7);
         assert_eq!(nearest(&home), home.day(7));

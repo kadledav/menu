@@ -2,12 +2,12 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{BoughtFor, Store, read_bought_for};
+use super::{BoughtFor, Store, read_bought_for, written};
 use crate::error::AppError;
 use crate::food::Food;
 
 /// What was known of a food at home.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Known {
     /// Nothing: it was not at home.
     Nothing,
@@ -26,22 +26,27 @@ impl Store {
         food: &Food,
         before: Known,
     ) -> Result<(), AppError> {
-        let is_there = matches!(before, Known::For(left) if left.dinners > 0);
+        let is_there = matches!(&before, Known::For(left) if !left.supply.is_used_up());
         self.keep_in_pantry(name, food, is_there)?;
+        let was_there = before != Known::Nothing;
         let bought_for = match before {
             Known::For(bought_for) => Some(bought_for),
             Known::Nothing | Known::Always => None,
         };
+        let supply = bought_for.as_ref().map(|bought_for| &bought_for.supply);
         self.db.execute(
-            "INSERT OR REPLACE INTO always_home (mark, food, was_there, since, dinners, until)
-             SELECT ?1, id, ?3, ?4, ?5, ?6 FROM pantry WHERE name_key = ?2",
+            "INSERT OR REPLACE INTO always_home
+                 (mark, food, was_there, since, until, dinners, amounts, measured)
+             SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8 FROM pantry WHERE name_key = ?2",
             params![
                 mark,
                 food.key(),
-                before != Known::Nothing,
-                bought_for.map(|bought_for| bought_for.since.to_string()),
-                bought_for.map(|bought_for| bought_for.dinners),
-                bought_for.map(|bought_for| bought_for.until.to_string()),
+                was_there,
+                bought_for.as_ref().map(|left| left.since.to_string()),
+                bought_for.as_ref().map(|left| left.until.to_string()),
+                supply.map(|supply| supply.dinners),
+                supply.map(|supply| written(&supply.amounts)).transpose()?,
+                supply.map(|supply| supply.measured),
             ],
         )?;
         Ok(())
@@ -54,8 +59,8 @@ impl Store {
         let said = self
             .db
             .prepare_cached(
-                "SELECT rowid, food, was_there, since, dinners, until FROM always_home
-                 WHERE mark = ?1",
+                "SELECT rowid, food, was_there, since, until, dinners, amounts, measured
+                 FROM always_home WHERE mark = ?1",
             )?
             .query_row([mark], |row| {
                 let known = match (row.get(2)?, read_bought_for(row, 3)?) {
@@ -77,8 +82,9 @@ impl Store {
             // Whoever said it first knew what was there before.
             (Some(next), _) if next > number => {
                 self.db.execute(
-                    "UPDATE always_home SET (was_there, since, dinners, until) =
-                         (SELECT was_there, since, dinners, until FROM always_home WHERE rowid = ?2)
+                    "UPDATE always_home SET (was_there, since, until, dinners, amounts, measured) =
+                         (SELECT was_there, since, until, dinners, amounts, measured
+                          FROM always_home WHERE rowid = ?2)
                      WHERE rowid = ?1",
                     [next, number],
                 )?;
@@ -91,13 +97,16 @@ impl Store {
             }
             (None, Known::For(bought_for)) => {
                 self.db.execute(
-                    "UPDATE pantry SET since = ?2, dinners = ?3, until = ?4, revision = revision + 1
+                    "UPDATE pantry SET since = ?2, until = ?3, dinners = ?4, amounts = ?5,
+                                       measured = ?6, revision = revision + 1
                      WHERE id = ?1 AND until IS NULL",
                     params![
                         food,
                         bought_for.since.to_string(),
-                        bought_for.dinners,
-                        bought_for.until.to_string()
+                        bought_for.until.to_string(),
+                        bought_for.supply.dinners,
+                        written(&bought_for.supply.amounts)?,
+                        bought_for.supply.measured
                     ],
                 )?;
             }

@@ -1,6 +1,8 @@
 //! Everything the app remembers, in one SQLite file. The only module with SQL.
 
 mod always;
+mod brought;
+mod had;
 mod household;
 mod migration;
 mod own;
@@ -14,15 +16,19 @@ use std::time::Duration;
 use jiff::civil::Date;
 use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::amounts::Amounts;
 use crate::error::AppError;
 use crate::food::Food;
+use crate::supply::Supply;
 use crate::text::fold;
 
 pub use self::always::Known;
+pub use self::brought::Brought;
+pub use self::had::{Had, HadDinner};
 pub use self::household::{HabitDay, Settings};
 pub use self::own::{OwnItem, OwnPurchase};
 pub use self::refusals::Refusal;
@@ -149,17 +155,15 @@ pub struct Purchase {
     pub mark: String,
     /// The line as the phone showed it; not known for older ticks.
     pub seen: Option<Value>,
-    /// It was not bought: somebody said that this time they have it.
-    pub had: bool,
 }
 
-/// The dinners a food at home was bought for, as they were planned then.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How much there is of a food that was brought home for some dinners.
+#[derive(Debug, Clone, PartialEq)]
 pub struct BoughtFor {
     /// It is at home for the dinners from this day on.
     pub since: Date,
-    pub dinners: u32,
-    /// The day of the last one.
+    pub supply: Supply,
+    /// The day of the last dinner it was bought for, as it was planned then.
     pub until: Date,
 }
 
@@ -615,7 +619,8 @@ impl Store {
         Ok(self
             .db
             .prepare_cached(
-                "SELECT id, revision, name, name_key, use_up, since, dinners, until FROM pantry",
+                "SELECT id, revision, name, name_key, use_up,
+                        since, until, dinners, amounts, measured FROM pantry",
             )?
             .query_map([], |row| {
                 let key: String = row.get(3)?;
@@ -652,8 +657,10 @@ impl Store {
             "INSERT INTO pantry (name, name_key) VALUES (?1, ?2)
              ON CONFLICT (name_key) DO UPDATE
              SET since = NULL,
-                 dinners = NULL,
                  until = NULL,
+                 dinners = NULL,
+                 amounts = NULL,
+                 measured = NULL,
                  use_up = use_up AND ?3,
                  revision = revision + 1
              WHERE until IS NOT NULL",
@@ -670,25 +677,29 @@ impl Store {
         &self,
         name: &str,
         food: &Food,
-        bought_for: BoughtFor,
+        bought_for: &BoughtFor,
         same: bool,
     ) -> Result<(), AppError> {
         self.db.execute(
-            "INSERT INTO pantry (name, name_key, since, dinners, until)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO pantry (name, name_key, since, until, dinners, amounts, measured)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (name_key) DO UPDATE
              SET since = excluded.since,
-                 dinners = excluded.dinners,
                  until = excluded.until,
-                 use_up = use_up AND ?6,
+                 dinners = excluded.dinners,
+                 amounts = excluded.amounts,
+                 measured = excluded.measured,
+                 use_up = use_up AND ?8,
                  revision = revision + 1
              WHERE until IS NOT NULL",
             params![
                 name,
                 food.key(),
                 bought_for.since.to_string(),
-                bought_for.dinners,
                 bought_for.until.to_string(),
+                bought_for.supply.dinners,
+                written(&bought_for.supply.amounts)?,
+                bought_for.supply.measured,
                 same
             ],
         )?;
@@ -697,49 +708,41 @@ impl Store {
 
     /// Writes down how much is left of a food. Nothing changes for the pages,
     /// so the revision stays.
-    pub fn settle_pantry(&self, id: i64, left: BoughtFor) -> Result<(), AppError> {
+    pub fn settle_pantry(&self, id: i64, left: &BoughtFor) -> Result<(), AppError> {
         self.db.execute(
-            "UPDATE pantry SET since = ?2, dinners = ?3, until = ?4 WHERE id = ?1",
+            "UPDATE pantry SET since = ?2, until = ?3, dinners = ?4, amounts = ?5, measured = ?6
+             WHERE id = ?1",
             params![
                 id,
                 left.since.to_string(),
-                left.dinners,
-                left.until.to_string()
+                left.until.to_string(),
+                left.supply.dinners,
+                written(&left.supply.amounts)?,
+                left.supply.measured
             ],
         )?;
         Ok(())
     }
 
     /// Changes whether a food is to be used up and how much of it is left, when
-    /// given. Fails when it is no longer at `revision`, the one the change was
-    /// made from.
+    /// given. To be run atomically. Fails when it is no longer at `revision`, the
+    /// one the change was made from.
     pub fn change_pantry(
         &self,
         id: i64,
         revision: i64,
         use_up: Option<bool>,
-        left: Option<BoughtFor>,
+        left: Option<&BoughtFor>,
     ) -> Result<(), AppError> {
         let changed = self.db.execute(
-            "UPDATE pantry SET use_up = ifnull(?3, use_up),
-                               since = ifnull(?4, since),
-                               dinners = ifnull(?5, dinners),
-                               until = ifnull(?6, until),
-                               revision = revision + 1
+            "UPDATE pantry SET use_up = ifnull(?3, use_up), revision = revision + 1
              WHERE id = ?1 AND revision = ?2",
-            params![
-                id,
-                revision,
-                use_up,
-                left.map(|left| left.since.to_string()),
-                left.map(|left| left.dinners),
-                left.map(|left| left.until.to_string())
-            ],
+            params![id, revision, use_up],
         )?;
         if changed == 0 {
             return Err(pantry_changed());
         }
-        Ok(())
+        left.map_or(Ok(()), |left| self.settle_pantry(id, left))
     }
 
     /// Fails when the food is no longer at `revision`, the one the page showed.
@@ -826,7 +829,7 @@ impl Store {
     pub fn purchases(&self) -> Result<Vec<Purchase>, AppError> {
         Ok(self
             .db
-            .prepare_cached("SELECT week, item_key, mark, seen, had FROM purchase ORDER BY rowid")?
+            .prepare_cached("SELECT week, item_key, mark, seen FROM purchase ORDER BY rowid")?
             .query_map([], |row| {
                 let seen: Option<String> = row.get(3)?;
                 let seen = seen.map(|seen| serde_json::from_str(&seen));
@@ -837,7 +840,6 @@ impl Store {
                     seen: seen
                         .transpose()
                         .map_err(|error| unreadable(3, Box::new(error)))?,
-                    had: row.get(4)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
@@ -846,14 +848,13 @@ impl Store {
     /// Adds it to those of a tick that is there.
     pub fn add_purchase(&self, purchase: &Purchase) -> Result<(), AppError> {
         self.db.execute(
-            "INSERT OR REPLACE INTO purchase (week, item_key, mark, seen, had)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO purchase (week, item_key, mark, seen)
+             VALUES (?1, ?2, ?3, ?4)",
             params![
                 purchase.week.to_string(),
                 purchase.key,
                 purchase.mark,
-                purchase.seen.as_ref().map(Value::to_string),
-                purchase.had
+                purchase.seen.as_ref().map(Value::to_string)
             ],
         )?;
         Ok(())
@@ -977,28 +978,40 @@ fn read_optional_date(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<D
     }
 }
 
-/// From three columns, the first of them at `column`; none when the last one is
-/// empty.
+/// From five columns, the first of them at `column`; none when the food is there
+/// until somebody removes it.
 fn read_bought_for(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<BoughtFor>> {
-    let until = read_optional_date(row, column + 2)?;
+    let until = read_optional_date(row, column + 1)?;
     until
         .map(|until| {
             Ok(BoughtFor {
                 since: read_date(row, column)?,
-                dinners: row.get(column + 1)?,
                 until,
+                supply: Supply {
+                    dinners: row.get(column + 2)?,
+                    amounts: read_amounts(row, column + 3)?,
+                    measured: row.get(column + 4)?,
+                },
             })
         })
         .transpose()
 }
 
 fn read_amounts(row: &Row<'_>, column: usize) -> rusqlite::Result<Amounts> {
+    read_json(row, column)
+}
+
+fn written(amounts: &Amounts) -> Result<String, AppError> {
+    written_json(amounts)
+}
+
+fn read_json<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> rusqlite::Result<T> {
     let text: String = row.get(column)?;
     serde_json::from_str(&text).map_err(|error| unreadable(column, Box::new(error)))
 }
 
-fn written(amounts: &Amounts) -> Result<String, AppError> {
-    serde_json::to_string(amounts).map_err(|error| AppError::Internal(error.to_string()))
+fn written_json(value: &impl Serialize) -> Result<String, AppError> {
+    serde_json::to_string(value).map_err(|error| AppError::Internal(error.to_string()))
 }
 
 fn pantry_changed() -> AppError {

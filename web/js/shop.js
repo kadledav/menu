@@ -6,6 +6,7 @@
 import { ApiError, LoginNeeded, Outdated, Unreachable, get, post } from './api.js';
 import { queueIn } from './changes.js';
 import { addDays, mondayOf, todayHere } from './format.js';
+import { leftForDinners, linesOf } from './lines.js';
 
 const PAGES = 'menu-shopping';
 /** Written for a moment, so that other tabs hear of a logout. */
@@ -28,7 +29,7 @@ const PROBLEMS = [[Unreachable, 'offline'], [LoginNeeded, 'login'], [Outdated, '
 const isList = (page) => typeof page?.monday === 'string' && typeof page.stamp === 'number'
   && ['items', 'offered', 'departments', 'not_put_away', 'without_ingredients'].every((part) => Array.isArray(page[part]));
 
-const NOTHING = { main: null, lists: [], landed: [], tonight: null };
+const NOTHING = { main: null, lists: [], landed: [], tonight: null, chosen: null };
 
 /** Random also on a page that is not from https, where randomUUID is missing. */
 const randomId = () => [...crypto.getRandomValues(new Uint8Array(12))]
@@ -41,7 +42,8 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
    * The kept lists, the newest first, Monday of the one that opens under the tab,
    * and the last changes the server got with the number of the list they are in:
    * a list from before them is shown together with them. `tonight` is the day for
-   * which only the shopping for tonight is shown.
+   * which only the shopping for tonight is shown. `chosen` is the week whose list was
+   * opened from the plan here, and the day: this phone stays with it that day.
    */
   let pages = readPages();
   /** The week just opened from the plan, until its list is on the screen. */
@@ -65,7 +67,8 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
     try {
       const kept = JSON.parse(storage.getItem(PAGES));
       if (kept?.shape === SHAPE && kept.lists.every(isList)) {
-        return { main: kept.main, lists: kept.lists, landed: kept.landed, tonight: kept.tonight ?? null };
+        const { main, lists, landed, tonight = null, chosen = null } = kept;
+        return { main, lists, landed, tonight, chosen };
       }
     } catch { /* nothing, or something broken */ }
     return NOTHING;
@@ -85,6 +88,15 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
   const listOf = (week) => pages.lists.find((page) => page.monday === week) ?? null;
   const isOver = (week) => addDays(week, 7) <= today();
   const thisWeek = () => mondayOf(today());
+  const chosen = () => (pages.chosen?.day === today() ? pages.chosen.week : null);
+  /** Where the list that opens under the tab is. */
+  const underTab = () => (chosen() ? `/shopping/${chosen()}` : '/shopping');
+  const entriesOf = (page) => [
+    ...pages.landed.filter(({ stamp }) => stamp > page.stamp).map(({ entry }) => entry), ...queue.all(),
+  ];
+  /** The later list that was opened from the plan today, on whichever phone. */
+  const laterOpened = ({ monday, today: day, opened: week }) => (
+    week > monday && day === today() && monday === thisWeek() ? week : null);
   /** Is it worth keeping: under the tab, or of this week or the next one? */
   const isKept = (week, main) => week === main || (!isOver(week) && week <= addDays(today(), 7));
 
@@ -138,7 +150,7 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
         continue;
       }
       // Without an answer it is tried again after the next one.
-      const page = await ask(api.get(isMain ? '/shopping' : `/shopping/${week}`, TIMEOUT_MS)).catch(() => null);
+      const page = await ask(api.get(isMain ? underTab() : `/shopping/${week}`, TIMEOUT_MS)).catch(() => null);
       if (!page || logouts !== before) return;
       due.delete(page.monday);
       // Another one may open under the tab now. This one is asked for by its week then.
@@ -156,7 +168,7 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
       const before = queue.settled();
       const changes = queue.take(AT_ONCE);
       const asked = { view, week: view?.week ?? null, slot: view?.slot ?? 'main' };
-      const { week } = asked;
+      const week = asked.week ?? chosen();
       const timer = setTimeout(() => {
         isSlow = changes.length > 0;
         if (isSlow) tell();
@@ -165,7 +177,7 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
       try {
         answer = await ask(changes.length
           ? api.post('/shopping/changes', { week, changes }, TIMEOUT_MS)
-          : api.get(week ? `/shopping/${week}` : '/shopping', TIMEOUT_MS));
+          : api.get(week ? `/shopping/${week}` : underTab(), TIMEOUT_MS));
       } catch (error) {
         if (logouts === started) failed(error);
         return;
@@ -232,24 +244,33 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
     sync,
     status,
     /** Changes that are not in this list, which may not be the latest one. */
-    entries: (page) => [
-      ...pages.landed.filter(({ stamp }) => stamp > page.stamp).map(({ entry }) => entry), ...queue.all(),
-    ],
+    entries: entriesOf,
     isWaiting: () => queue.all().length > 0,
     isWatched: () => view !== null,
 
-    /** The last known list: of a week, or the one that opens under the tab. */
+    /**
+     * The last known list: of a week, or the one that opens under the tab. The server
+     * chooses that one the same way, but it may not be heard: a later list opens when
+     * it was opened from the plan here, or when this week lacks nothing.
+     */
     known(week) {
       if (week) return listOf(week);
+      if (chosen() && listOf(chosen())) return listOf(chosen());
       const main = listOf(pages.main);
+      const current = listOf(thisWeek());
+      if (current && (!main || isOver(main.monday) || main.monday > current.monday)
+        && leftForDinners(linesOf(current, entriesOf(current)))) return current;
       // A new week began and the server could not say so.
-      const current = main && isOver(main.monday)
-        && pages.lists.find(({ monday }) => monday <= today() && !isOver(monday));
-      return current || (main ?? pages.lists[0] ?? null);
+      const one = (main && isOver(main.monday) && current) || (main ?? pages.lists[0] ?? null);
+      const later = one && laterOpened(one);
+      if (later && listOf(later) && !leftForDinners(linesOf(one, entriesOf(one)))) return listOf(later);
+      return one;
     },
 
     /** The list of this week, when this later one is under the tab in its place. */
     passedBy: ({ monday }) => (thisWeek() < monday && pages.main === monday ? listOf(thisWeek()) : null),
+
+    laterOpened,
 
     /** Is only the shopping for tonight to be shown? Tomorrow it is not any more. */
     isOnlyTonight: () => pages.tonight === today(),
@@ -260,13 +281,11 @@ export function shopWith({ storage, api, newId = randomId, today = todayHere }) 
       keepPages();
     },
 
-    /** The list of a week is opened from the plan: for today it is under the tab. */
+    /** The list of a week is opened from the plan: for today it is under the tab here. */
     open(week, day) {
       if (isClosed) return;
-      if (listOf(week)) {
-        pages = { ...pages, main: week };
-        keepPages();
-      }
+      pages = { ...pages, main: listOf(week) ? week : pages.main, chosen: { week, day: today() } };
+      keepPages();
       opened = week;
       queue.add({ kind: 'open', week, day });
     },

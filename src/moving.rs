@@ -4,7 +4,6 @@
 use jiff::civil::Date;
 use serde::Deserialize;
 
-use crate::dates::monday_of;
 use crate::error::AppError;
 use crate::planner::{find, refuse_past, revision};
 use crate::shopping;
@@ -53,10 +52,7 @@ pub fn move_dinner(store: &Store, wish: &Move, today: Date) -> Result<(), AppErr
         return Err(AppError::invalid("Ten den už je naplánovaná jiná večeře."));
     }
 
-    if monday_of(from.date) != monday_of(to.date) {
-        shopping::take_along(store, from.date, today)?;
-        shopping::take_along(store, to.date, today)?;
-    }
+    shopping::take_along(store, from.date, to.date, today)?;
     let evening = target.filter(|day| day.who != Who::Nobody);
     let people = evening.unwrap_or(source);
     store.set_day(&PlanDay {

@@ -37,6 +37,8 @@ export const tickOf = (line, page) => ({
   kind: 'tick',
   week: page.monday,
   since: page.today,
+  // What was put away since then the server does not count twice.
+  stamp: page.stamp,
   key: line.key,
   name: line.name,
   need: line.need,
@@ -119,9 +121,8 @@ const MAKE = {
     const basket = same.find(isInBasket);
     if (change.had) {
       if (!line) return lines;
-      // Of what is in the basket too there is enough now. What was only added by
-      // hand is of no interest any more.
-      if (basket || !line.for_dinners) return lines.filter((other) => other !== line);
+      // What was only added by hand is of no interest any more.
+      if (!line.for_dinners) return lines.filter((other) => other !== line);
       Object.assign(line, ticked, { own: [] });
     } else if (line) {
       if (shown?.isPart && line.tonight?.rest) lines.push(Object.assign(partOf(line, shown, id), ticked));

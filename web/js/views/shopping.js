@@ -279,21 +279,24 @@ export async function shopping(_, asked) {
   };
 
   let reminded = '';
-  /** One line about another week: what is to be bought sooner, or else what was not put away. */
+  /**
+   * One line about another week: what is to be bought sooner, or the later list that
+   * was opened from the plan, or else what was not put away.
+   */
   const drawReminder = () => {
     const sooner = shop.passedBy(page);
     const left = sooner ? leftForDinners(linesOf(sooner, shop.entries(sooner))) : 0;
+    const later = shop.laterOpened(page);
     const older = page.not_put_away.at(-1);
-    reminder.hidden = !left && !older;
-    const now = left ? `${sooner.monday} ${left}` : older ?? '';
+    const link = (week, text) => h('a', { href: `#/nakup/${week}` }, text);
+    const [now, ...content] = left ? [`${sooner.monday} ${left}`, link(sooner.monday, `Na tento týden ještě zbývá koupit ${left}`)]
+      : later ? [`later ${later}`, link(later, `Dnes se nakupuje i na týden od ${dayMonth(later)}`)]
+        : older ? [older, `Nákup z\u00a0týdne od ${dayMonth(older)} ještě není uklizený. `, link(older, 'Uklidit')]
+          : [''];
+    reminder.hidden = !now;
     if (now === reminded) return;
     reminded = now;
-    if (left) {
-      reminder.replaceChildren(h('a', { href: `#/nakup/${sooner.monday}` }, `Na tento týden ještě zbývá koupit ${left}`));
-    } else if (older) {
-      reminder.replaceChildren(`Nákup z\u00a0týdne od ${dayMonth(older)} ještě není uklizený. `,
-        h('a', { href: `#/nakup/${older}` }, 'Uklidit'));
-    }
+    reminder.replaceChildren(...content);
   };
 
   /** When the row with the focus leaves, the next one gets it. */

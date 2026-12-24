@@ -119,8 +119,9 @@ i zavření stránky nebo výpadek spojení.
 nejbližší dny. Na volný den se večeře přesune, s obsazeným se prohodí. „Dnes nevaříme“
 ji dá na nejbližší volný den a dnešek nechá bez vaření. Kdo ten večer jí a kolik porcí se
 vaří, zůstane u dne; volný den to převezme od večeře. Co je koupené, zůstane koupené,
-i když se večeře přesune do jiného týdne: v tom případě přejde do Doma. Když jídelníček
-mezitím změnil druhý telefon, nic se nepřesune a ukáže se, co platí.
+i když se večeře přesune do jiného týdne: v tom případě přejde do Doma. Co na ni ještě
+chybí, je v seznamu toho týdne, kam patří. Když jídelníček mezitím změnil druhý telefon,
+nic se nepřesune a ukáže se, co platí.
 
 ## Nákup
 
@@ -128,20 +129,23 @@ mezitím změnil druhý telefon, nic se nepřesune a ukáže se, co platí.
   papírové utěrky`. Vidí to oba telefony a zůstane to v seznamu, dokud se to nekoupí
   a neuklidí, ať je otevřený kterýkoli týden. Co jste přidali dřív, to se při psaní nabízí.
   Čárka v závorce věci neodděluje: `jogurt (bílý, řecký)`.
-- Nákup se otevře na nejbližším týdnu, na který je ještě co koupit. Když někdo ten den
-  klepne v Týdnu na „Nákupní seznam“, otevírá se do půlnoci na všech telefonech ten.
-  Když je to až příští týden a na tento ještě něco zbývá, je to nad seznamem napsané
-  a klepnutím se dostanete na tento.
+- Nákup se otevře na nejbližším týdnu, na který je ještě co koupit. Kdo v Týdnu klepne na
+  „Nákupní seznam“, tomu se do půlnoci otevírá ten. Druhému telefonu taky, ale na pozdější
+  týden přejde, až když na večeře tohoto týdne nic nechybí. Dokud chybí, je na obou
+  telefonech nad seznamem odkaz na ten druhý.
 - Když stejnou surovinu potřebuje i večeře, je v seznamu jednou. Množství se sečtou
   a zaokrouhlí nahoru na to, co se dá koupit (`2 l` a `150 ml` je `2,5 l`). Kolik je na večeře
   a co se přidalo, ukáže „…“.
 - „Jen na dnešek“ nad seznamem nechá jen to, co je potřeba na dnešní večeři, a věci, které
   jste přidali sami: ty žádný den nemají a čekají na nejbližší nákup. Kolik je toho na jindy,
   je napsané hned pod tím. Druhý den je zase vidět všechno.
+- Když se na večeři začne vařit víc (víc porcí, jiní jedlíci, upravený recept), rozdíl
+  přibude v seznamu, i když už je nákup v košíku nebo v Doma. Když míň, nic se nemění.
 - Co už doma je, se nemusí zaškrtávat jako koupené. Pod „…“ je „Tentokrát máme“, které platí
-  jen na večeře z tohoto seznamu a do Doma nic nezapíše, a „Máme vždycky“, po kterém se
-  surovina přestane kupovat. Obojí jde hned vrátit. „Tentokrát máme“ jde zrušit i později,
-  dole v „Doma už je“ tlačítkem „Přece koupit“.
+  jen na večeře z tohoto seznamu, ať se pak vaří jakkoli moc a třeba i v jiném týdnu,
+  a do Doma nic nezapíše. Když se na ten den naplánuje jiné jídlo, platit přestane.
+  Vedle něj je „Máme vždycky“, po kterém se surovina přestane kupovat. Obojí jde hned
+  vrátit. „Tentokrát máme“ jde zrušit i později, dole v „Doma už je“ tlačítkem „Přece koupit“.
 - Řádky jsou podle oddělení v pořadí běžného supermarketu, mražené až na konci. Tlačítkem
   „…“ se ukáže, na které večeře věc je, a jde tam změnit oddělení. Aplikace si ho pamatuje.
 - Zaškrtnuté zmizí z oddělení a čeká dole v řádku „V košíku“. Klepnutím se rozbalí
@@ -175,12 +179,15 @@ odhlásit se a používat ostatní stránky (Dnes, Týden, Doma, Jídla, Nastave
 
 ## Co je doma
 
-- Nakoupené suroviny vystačí na tolik večeří, na kolik se kupovaly, na další se koupí
-  znovu. Když se večeře prohodí nebo zruší, co se nesnědlo, počká na další večeři,
-  nejdéle 14 dní po té původní nebo po přesunutí do Doma.
+- Aplikace si pamatuje, kolik se na večeře koupilo, a sama to z nich odečítá; vy žádná
+  množství nezadáváte. Co v receptu množství nemá nebo se nedá porovnat (`2 hrnky` a `300 g`),
+  vystačí na tolik večeří, na kolik se kupovalo.
+- Když se večeře prohodí nebo zruší, co se nesnědlo, počká na další večeři, nejdéle 14 dní
+  po té původní nebo po přesunutí do Doma.
 - Co se snědlo, zmizí. Jen trvanlivé, koření a nápoje se přesunou do sbalené části „Asi už
-  došlo“ a zmizí po 14 dnech. „Ještě je“ platí na jednu další večeři, nejdéle 14 dní.
-- Co napíšete ručně, zůstane, dokud to neodeberete.
+  došlo“ a zmizí po 14 dnech. „Ještě je“ platí na jednu další večeři, ať je na ni potřeba kolik chce,
+  nejdéle 14 dní.
+- Co napíšete ručně, zůstane, dokud to neodeberete, a počítá se, že toho je dost.
 - Na sůl, olej, mouku, koření a podobné se Nákup jednou zeptá. Co máte doma vždycky,
   přejde do Doma natrvalo. Později to jde doplnit i odebrat dole na stránce Doma.
 - Klepnutím označíte, co je potřeba spotřebovat. Výběr večeře to pak nabídne.
