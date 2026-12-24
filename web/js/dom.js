@@ -127,6 +127,7 @@ const ICONS = {
   next: 'M9.5 5.5 16 12l-6.5 6.5',
   edit: 'M5 19l.8-3.8L15.5 5.5l3 3L8.8 18.2zM13.5 7.5l3 3',
   close: 'M6 6l12 12M18 6 6 18',
+  more: 'M6 12h.01M12 12h.01M18 12h.01',
 };
 
 /** A line icon; decorative, the control it is in carries the label. */

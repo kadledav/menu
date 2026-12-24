@@ -11,7 +11,9 @@ Co k večeři? Malá aplikace pro jednu domácnost, která běží na vlastním 
 - Umí počítat s tím, kdo jí (dva nebo rodina), s časem na vaření, s tím, co je doma,
   a s tím, co je potřeba spotřebovat.
 - Sestaví nákupní seznam a ukáže recept přepočtený na počet porcí.
+- Do nákupu jde připsat cokoli dalšího a seznam je seřazený podle oddělení v obchodě.
 - Nákup a Doma se na všech telefonech samy obnovují, takže nakupovat můžou dva najednou.
+- Nákupní seznam funguje i v obchodě bez signálu.
 - Ke každému jídlu může mít fotku. Zmenší ji už telefon a údaje o místě z ní odstraní.
 - Ovládá se z mobilu; přihlašuje se jedním společným heslem.
 
@@ -82,6 +84,10 @@ Verze 0.2.0 databázi z 0.1 převede při prvním spuštění, zpátky na 0.1 se
 jen ze zálohy. Zámky dnů v jídelníčku zmizí, plánování naplánované dny samo nemění.
 Verze 0.3.0 databázi převede znovu, z 0.1 i z 0.2. Množství v receptech a nákupu
 zůstanou stejná.
+Verze 0.4.0 ji převede z kterékoli starší, co je zaškrtnuté v nákupu, zůstane.
+
+Aplikace je uložená v telefonu, proto se po aktualizaci serveru na chvíli ukáže stará
+verze a pak se sama načte nová. Co má někdo zrovna rozepsané, nechá dopsat.
 
 ## Plánování týdne
 
@@ -104,6 +110,38 @@ i zavření stránky nebo výpadek spojení.
 - Když stejný týden mezitím naplánuje někdo na druhém telefonu, nic se nepřepíše:
   u každého takového dne vyberete, co platí.
 - Kolik je v domácnosti dospělých a dětí a kolik sní dítě, se zadává v nastavení.
+
+## Nákup
+
+- Do pole „Přidat“ napište cokoli, klidně víc věcí s čárkou mezi nimi: `mléko 2 l,
+  papírové utěrky`. Vidí to oba telefony a zůstane to v seznamu, dokud se to nekoupí
+  a neuklidí, ať je otevřený kterýkoli týden. Co jste přidali dřív, to se při psaní nabízí.
+- Když stejnou surovinu potřebuje i večeře, je v seznamu jednou a množství se sečtou.
+- Řádky jsou podle oddělení v pořadí běžného supermarketu, mražené až na konci. Tlačítkem
+  „…“ se ukáže, na které večeře věc je, a jde tam změnit oddělení. Aplikace si ho pamatuje.
+- Zaškrtnuté zmizí z oddělení a čeká dole „V košíku“, klepnutím se vrátí.
+- „Koupené přesunout do Doma“ zapíše do Doma to, co je potřeba na večeře. Co jste přidali
+  sami, jen zmizí ze seznamu, i když je to jídlo: aplikace neví, kdy ho sníte, a na další
+  večeře by ho pak neprávem nenapsala.
+
+### Bez signálu
+
+Seznam, který telefon naposledy viděl, se otevře i bez spojení se serverem, také po
+novém spuštění z plochy. Zaškrtávat, přidávat, upravovat i měnit oddělení jde dál;
+změny počkají v telefonu a odešlou se, jakmile je spojení, každá právě jednou.
+
+Když jeden seznam mění dva telefony, co někdo koupil, je koupené a zaškrtnutí zruší jen
+ten, kdo ho viděl; co přibylo mezitím, zůstane v seznamu jako zbytek. Text přidané
+věci a oddělení platí podle toho, čí změna dorazila na server poslední.
+
+Bez spojení nejde uklidit nákup do Doma, otevřít týden, který v telefonu ještě nebyl,
+odhlásit se a používat ostatní stránky (Dnes, Týden, Doma, Jídla, Nastavení). Řeknou to.
+
+- Otevřít aplikaci bez spojení jde jen přes HTTPS, jinak to prohlížeče nedovolí.
+- Na iPhonu si ji přidejte na plochu. Stránkám v Safari systém po týdnu bez použití
+  uložená data maže. Ikona na ploše má vlastní přihlášení i vlastní uložený seznam.
+- Po odhlášení v telefonu ze seznamu nic nezůstane. Dokud něco čeká na odeslání,
+  odhlásit se nejde.
 
 ## Co je doma
 
@@ -182,6 +220,11 @@ MENU_DB=dev-data/menu.sqlite MENU_PASSWORD=lokalni-vyvoj MENU_LISTEN=127.0.0.1:8
 ```
 
 Frontend v `web/` je součástí binárky, po jeho změně je potřeba nový build.
+
+Stránka uložená v telefonu může být starší než server. Když změna API znamená, že by
+se stará stránka se serverem nedomluvila, zvedněte `API_VERSION` v `src/http.rs`
+i v `web/js/api.js`. Server pak starou stránku odmítne a ta se načte znovu. Každá
+odpověď nese hlavičku `Menu-Version`, proxy před aplikací ji musí propustit.
 
 Kontroly, které běží i v CI:
 

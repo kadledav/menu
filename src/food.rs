@@ -261,6 +261,13 @@ impl Food {
         self == needed || self.parts().iter().any(|part| part.is_kind_of(needed))
     }
 
+    /// How many words this name has, when all of them are in the name of
+    /// `other` as well.
+    pub fn words_within(&self, other: &Self) -> Option<usize> {
+        let is_there = |word| other.words.contains(word);
+        self.words.iter().all(is_there).then_some(self.words.len())
+    }
+
     /// The foods written together as one, "sůl a pepř", or just this one. Only
     /// with a single word for each: the words are not in order here, and
     /// "mletá paprika a sůl" is no paprika.

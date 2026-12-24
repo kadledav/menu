@@ -360,11 +360,74 @@ h2 + button { margin-top: 0.75rem; }
 .meals small { font-weight: 400; }
 .meals .empty { padding: 1rem; }
 
-.shopping .check { padding: 0.6rem 1rem; }
-.shopping .check > span:nth-of-type(1) { flex: 1; min-width: 0; display: grid; }
-.shopping .quantity { font-weight: 600; text-align: right; }
-.shopping li:has(:checked) .check > span { text-decoration: line-through; opacity: 0.6; }
-.shopping + button { width: 100%; margin-top: 1rem; }
+/* ── shopping ─────────────────────────────────────────────────────────── */
+
+/* What sticks in it stays under the tab bar. */
+.shop { isolation: isolate; --bar: 5.5rem; --stick: env(safe-area-inset-top); }
+.shop .week-header { margin-bottom: 0.25rem; }
+/* The field stays at hand, and so does what is left. Of one height, so that the
+   titles of the departments can stick right under it. */
+.bar { position: sticky; z-index: 4; top: var(--stick); height: var(--bar); margin-inline: -0.5rem; padding: 0.35rem 0.5rem 0; background: var(--ground); }
+.adding { position: relative; display: flex; gap: 0.5rem; margin: 0; }
+.adding input { flex: 1; min-width: 0; }
+/* Read in bright light. */
+.adding ::placeholder { opacity: 1; }
+.adding .primary { flex: none; padding-inline: 1rem; }
+.status { margin: 0.25rem 0 0; overflow: hidden; color: var(--ink); font-size: 0.95rem; font-weight: 600; line-height: 1.5rem; text-overflow: ellipsis; white-space: nowrap; }
+.offered { position: absolute; inset: calc(100% + 0.25rem) 0 auto; padding: 0.6rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--ground); box-shadow: 0 0.5rem 1.5rem rgb(8 14 30 / 25%); }
+.reminder { margin: 0.5rem 0; padding: 0.35rem 0.85rem; border-left: 6px solid var(--mustard); background: var(--enamel); }
+.nothing { margin-top: 1rem; }
+
+.department h2 { position: sticky; z-index: 3; top: calc(var(--stick) + var(--bar)); margin: 0 -0.5rem; padding: 0.6rem 0.5rem 0.3rem; background: var(--ground); font-size: 1.05rem; color: var(--rim); }
+/* Nothing sticks inside of what cuts its content off. */
+.shopping { overflow: visible; }
+.shopping > li { display: flex; align-items: stretch; background: var(--enamel); }
+.shopping > li:has(.check:active) { background: var(--ground); }
+.shopping > li:first-child { border-radius: 1rem 1rem 0 0; }
+.shopping > li:last-child { border-radius: 0 0 1rem 1rem; }
+.shopping > li:only-child { border-radius: 1rem; }
+.shopping .check { flex: 1; min-width: 0; min-height: 3.25rem; padding: 0.4rem 0 0.4rem 0.9rem; line-height: 1.25; touch-action: manipulation; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
+.shopping .check:last-child { padding-right: 1rem; }
+.thing { flex: 1; min-width: 0; font-size: 1.05rem; }
+.shopping .quantity { flex: none; max-width: 45%; font-size: 1.05rem; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.shopping .icon-button { align-self: center; width: 3rem; min-height: 3rem; color: var(--muted); }
+.shopping .icon-button .icon { stroke-width: 3; }
+.bought .thing, .bought .quantity { color: var(--muted); font-weight: 400; text-decoration: line-through; }
+.basket { margin-top: 1.25rem; }
+.basket .shopping { border-color: var(--line); }
+.basket > button { width: 100%; margin-top: 0.75rem; }
+.shop > .plain { width: 100%; }
+
+/* The way back from a wrong tap. */
+.undo { position: fixed; z-index: 5; inset: auto var(--side-right) calc(4.75rem + env(safe-area-inset-bottom)) var(--side-left); display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; max-width: 36rem; margin: 0 auto; padding: 0.25rem 0.25rem 0.25rem 1.1rem; border-radius: 1.75rem; background: var(--ink); color: var(--ground); }
+.undo span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.undo button { flex: none; border: 0; background: var(--ground); color: var(--rim); }
+
+.line-sheet { display: grid; gap: 1rem; margin-top: 0.5rem; }
+/* Safari draws its own one lower than a finger needs. */
+.line-sheet select {
+  appearance: none;
+  padding-right: 2.75rem;
+  background-image: linear-gradient(45deg, transparent 50%, var(--rim) 50%), linear-gradient(-45deg, transparent 50%, var(--rim) 50%);
+  background-position: right 1.45rem center, right 1rem center;
+  background-repeat: no-repeat;
+  background-size: 0.5rem 0.5rem;
+}
+.line-sheet h3 { margin: 0 0 -0.6rem; font: 700 1rem/1.3 var(--round); }
+.line-sheet .meta { margin: 0; }
+.wish { grid-template-columns: 1fr auto auto; gap: 0.5rem; margin: 0; }
+.wish button { padding-inline: 0.85rem; }
+@media (max-width: 359px) {
+  .wish { grid-template-columns: 1fr 1fr; }
+  .wish input { grid-column: 1 / -1; }
+}
+/* Lying on its side there is no room for two rows that stay. */
+@media (max-height: 480px) {
+  .shop { --bar: 4rem; }
+  .bar { display: flex; align-items: start; gap: 1rem; }
+  .bar .adding { flex: 1; }
+  .status { max-width: 45%; margin-top: 0.75rem; }
+}
 
 .staples { margin-bottom: 1.25rem; padding: 1rem; border: 1px solid var(--line); border-radius: 1rem; background: var(--enamel); }
 .staples h2 { margin-top: 0; }
@@ -428,5 +491,5 @@ span.food { min-height: 0; color: var(--muted); }
   visibility: hidden;
 }
 /* It must not lie over the buttons it is about. */
-body:has(.offer, .dock) #notice { inset-block: calc(0.75rem + env(safe-area-inset-top)) auto; z-index: 3; }
+body:has(.offer, .dock, .undo:not([hidden])) #notice { inset-block: calc(0.75rem + env(safe-area-inset-top)) auto; z-index: 3; }
 #notice.shown { visibility: visible; }

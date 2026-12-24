@@ -1,6 +1,7 @@
-import { get, post, put } from '../api.js';
+import { Unreachable, get, post, put } from '../api.js';
 import { choices, h, notice } from '../dom.js';
 import { portions } from '../format.js';
+import { shop } from '../shop.js';
 import { dropWalk } from '../walk.js';
 
 export function settings({ settings: saved, portions: counted }) {
@@ -24,8 +25,16 @@ export function settings({ settings: saved, portions: counted }) {
     notice('Uloženo.');
   };
   const logout = async () => {
+    try {
+      await shop.finish();
+    } catch (error) {
+      if (!(error instanceof Unreachable)) throw error;
+      notice('Teď to nejde. Část nákupu ještě čeká na odeslání.');
+      return;
+    }
     await post('/logout');
     dropWalk();
+    shop.forget();
     location.hash = '#/';
   };
   return h('section', {},

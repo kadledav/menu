@@ -22,8 +22,45 @@ impl Store {
              ALTER TABLE bought ADD COLUMN last_dinner TEXT;
              ALTER TABLE bought ADD COLUMN dinners INTEGER;",
         )?;
+        Ok(())
+    }
+
+    /// Also from version 0.1, once the tables are as they are now.
+    pub(super) fn rename_keys(&self) -> Result<(), AppError> {
         self.rename_pantry_keys()?;
         self.rename_tick_keys()
+    }
+
+    /// From version 0.3. The shopping has things added by hand, departments
+    /// and changes sent by phones.
+    pub(super) fn migrate_from_3(&self) -> Result<(), AppError> {
+        self.db.execute_batch(
+            "ALTER TABLE bought ADD COLUMN mark TEXT NOT NULL DEFAULT '';
+             CREATE TABLE own_item (
+                 id       TEXT PRIMARY KEY,
+                 item_key TEXT NOT NULL,
+                 name     TEXT NOT NULL,
+                 amounts  TEXT NOT NULL,
+                 mark     TEXT,
+                 removed  TEXT
+             ) STRICT;
+             CREATE TABLE own_name (
+                 item_key TEXT PRIMARY KEY,
+                 name     TEXT NOT NULL,
+                 times    INTEGER NOT NULL,
+                 last     TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE placement (
+                 item_key   TEXT PRIMARY KEY,
+                 department TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE sent_change (
+                 number INTEGER PRIMARY KEY AUTOINCREMENT,
+                 id     TEXT NOT NULL UNIQUE,
+                 day    TEXT NOT NULL
+             ) STRICT;",
+        )?;
+        Ok(())
     }
 
     /// From version 0.2. There are tips, meals that are alike and refusals, and
@@ -142,6 +179,7 @@ mod tests {
 
     const OLD: &str = include_str!("../../tests/v0.1.0.sql");
     const OLD_2: &str = include_str!("../../tests/v0.2.0.sql");
+    const OLD_3: &str = include_str!("../../tests/v0.3.0.sql");
 
     fn old(dump: &str) -> Connection {
         let db = Connection::open_in_memory().expect("in-memory database");
@@ -275,6 +313,39 @@ mod tests {
     }
 
     #[test]
+    fn a_household_of_version_0_3_moves_with_everything() {
+        let store = Store::prepare(old(OLD_3)).expect("migrated");
+        assert_sound(&store);
+        assert_eq!(store.meals().expect("meals").len(), 4);
+        assert_eq!(store.tips().expect("tips").len(), 1);
+        assert_eq!(store.refusals().expect("refusals").len(), 1);
+        assert!(store.are_staples_known().expect("asked"));
+        assert_eq!(store.pantry().expect("a pantry").len(), 4);
+        assert!(store.own_items().expect("own items").is_empty());
+
+        // What was ticked stays so, and can be unticked.
+        let (monday, today) = (date("2026-12-28"), date("2026-12-24"));
+        let bought = || {
+            let items = shopping::list(&store, monday, today).expect("a list").items;
+            let bought = items.into_iter().filter(|item| item.bought);
+            bought
+                .map(|item| (item.name, item.marks))
+                .collect::<Vec<_>>()
+        };
+        let no_mark = vec![String::new()];
+        assert_eq!(
+            bought(),
+            [
+                ("rýže".to_owned(), no_mark.clone()),
+                ("těstoviny".to_owned(), no_mark.clone())
+            ]
+        );
+        let marks = no_mark.into_iter().collect();
+        shopping::untick(&store, monday, today, "ryz", &marks).expect("unticked");
+        assert_eq!(bought().len(), 1);
+    }
+
+    #[test]
     fn a_family_keeps_its_portions() {
         for two in 1..=20 {
             for family in two..=20 {
@@ -301,9 +372,10 @@ mod tests {
         let bought: Vec<_> = list.items.iter().filter(|item| item.bought).collect();
         let names: Vec<&str> = bought.iter().map(|item| item.name.as_str()).collect();
         // Tomatoes were two items, both ticked. Of the meat only one was, so
-        // there is not enough. Nobody buys water.
-        assert_eq!(names, ["cibule", "rajčata"]);
-        assert!(list.items.iter().any(|item| item.name == "mleté maso"));
+        // the rest is still to be bought. Nobody buys water.
+        assert_eq!(names, ["cibule", "mleté maso", "rajčata"]);
+        let is_rest = |item: &shopping::Item| item.name == "mleté maso" && !item.bought;
+        assert!(list.items.iter().any(is_rest));
         assert_eq!(list.without_ingredients[0].name, "Ovocný salát");
 
         let keys = bought.iter().map(|item| item.key.clone()).collect();
@@ -339,7 +411,7 @@ mod tests {
         // One fails in the last step, the other comes from a newer version.
         for (change, is_newer) in [
             ("UPDATE bought SET since = 'nikdy'", false),
-            ("PRAGMA user_version = 4", true),
+            ("PRAGMA user_version = 5", true),
         ] {
             let db = Connection::open(&file).expect("a file");
             db.execute_batch(OLD).expect("the old database");

@@ -79,6 +79,16 @@ impl Unit {
             Self::Counted(counted) => counted.forms[0],
         }
     }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        let counted = || COUNTED.iter().find(|counted| counted.forms[0] == code);
+        match code {
+            "ks" => Some(Self::Piece),
+            "g" => Some(Self::Gram),
+            "ml" => Some(Self::Millilitre),
+            _ => counted().map(Self::Counted),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,7 +202,9 @@ fn trailing_quantity(text: &str) -> Option<(Quantity, String)> {
 fn leading_quantity(words: &[&str]) -> Option<(Quantity, usize)> {
     let first = words.first()?;
     // "500g": the number ends where the letters start.
-    let split = first.find(char::is_alphabetic).unwrap_or(first.len());
+    let split = first
+        .find(|c: char| c.is_alphabetic() || c == '×')
+        .unwrap_or(first.len());
     let mut amount = number(&first[..split])?;
     if split < first.len() {
         let (unit, factor) = unit(&first[split..])?;
@@ -266,7 +278,7 @@ fn unit(word: &str) -> Option<(Unit, f64)> {
         "cl" => (Unit::Millilitre, 10.0),
         "dl" => (Unit::Millilitre, 100.0),
         "l" | "litr" | "litry" | "litru" => (Unit::Millilitre, 1000.0),
-        "ks" | "kus" | "kusy" | "kusu" => (Unit::Piece, 1.0),
+        "ks" | "kus" | "kusy" | "kusu" | "x" | "×" => (Unit::Piece, 1.0),
         "lzici" | "pl" => (Unit::Counted(&COUNTED[0]), 1.0),
         "lzicku" => (Unit::Counted(&COUNTED[1]), 1.0),
         "bal" => (Unit::Counted(&COUNTED[6]), 1.0),
@@ -362,6 +374,20 @@ impl Quantity {
             Unit::Gram | Unit::Millilitre => up_to(10.0),
         };
         Self { amount, ..self }
+    }
+
+    /// As somebody would write it, to be read again from that.
+    pub fn typed(self) -> String {
+        match self.unit {
+            Unit::Piece => format!("{} ks", decimal(self.amount)),
+            // With a decimal number: "1½ hrnku" is not read back.
+            Unit::Counted(_) => {
+                let shown = self.to_string();
+                let unit = shown.split_once(' ').map_or("", |(_, unit)| unit);
+                format!("{} {unit}", decimal(self.amount))
+            }
+            Unit::Gram | Unit::Millilitre => self.to_string(),
+        }
     }
 
     /// The same in words. `None` for spoons and pinches.

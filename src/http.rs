@@ -3,12 +3,12 @@
 mod added;
 mod photos;
 mod planning;
+mod shopping;
 
-use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -27,9 +27,9 @@ use crate::dates::monday_of;
 use crate::error::AppError;
 use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest};
 use crate::recipe::{Recipe, recipe};
-use crate::shopping;
+use crate::shopping::forget_stocked;
 use crate::stock::{self, Stock, StockedFood};
-use crate::store::{Amounts, Editor, MealData, Settings, Store, Traits, Who};
+use crate::store::{Editor, MealData, Settings, Store, Traits, Who};
 use crate::{assets, text};
 
 const COOKIE: &str = "menu_session";
@@ -37,6 +37,13 @@ const MAX_BODY_BYTES: usize = 256 * 1024;
 /// The only body read from somebody who is not logged in.
 const MAX_LOGIN_BYTES: usize = 4 * 1024;
 const MAX_FORM_KEY_BYTES: usize = 64;
+/// Which version of the frontend this server has. By this a page also knows
+/// that it was this app that answered, not a proxy in front of it.
+const VERSION_HEADER: HeaderName = HeaderName::from_static("menu-version");
+/// Sent by the pages. To be raised here and in `web/js/api.js` with every change
+/// after which an older page would no longer work.
+const API_HEADER: HeaderName = HeaderName::from_static("menu-api");
+pub const API_VERSION: &str = "4";
 
 struct App {
     /// Queries take well under a millisecond, so handlers run them directly
@@ -134,9 +141,10 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/pantry", get(pantry).post(add_to_pantry))
         .route("/pantry/{id}", put(change_food).delete(remove_from_pantry))
         .route("/staples", get(staples).post(set_staples))
-        .route("/shopping", get(nearest_shopping))
-        .route("/shopping/{monday}", get(shopping_list).put(set_bought))
-        .route("/shopping/{monday}/stock", post(stock_bought))
+        .route("/shopping", get(shopping::nearest))
+        .route("/shopping/changes", post(shopping::change))
+        .route("/shopping/{monday}", get(shopping::week))
+        .route("/shopping/{monday}/stock", post(shopping::put_away))
         .route_layer(from_fn_with_state(app.clone(), require_login));
     Router::new()
         .nest("/api", private.route("/login", login))
@@ -148,7 +156,8 @@ pub fn router(config: Config, store: Store) -> Router {
         .with_state(app)
 }
 
-/// Refuses foreign hosts and cross-site writes; adds the security headers.
+/// Refuses foreign hosts, cross-site writes and pages of another version of the
+/// API; adds the security headers.
 async fn check_request(State(app): Shared, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let text = |name| {
@@ -170,13 +179,20 @@ async fn check_request(State(app): Shared, request: Request, next: Next) -> Resp
     {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let mut response = next.run(request).await;
+    let is_outdated = text(API_HEADER).is_some_and(|version| version != API_VERSION);
+    let mut response = if is_outdated {
+        outdated()
+    } else {
+        next.run(request).await
+    };
     let headers = response.headers_mut();
+    headers.insert(VERSION_HEADER, assets::version().clone());
     for (name, value) in [
         (
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
-             connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; \
+             connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'self'; \
+             base-uri 'none'; \
              frame-ancestors 'none'",
         ),
         (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
@@ -188,6 +204,17 @@ async fn check_request(State(app): Shared, request: Request, next: Next) -> Resp
         .entry(header::CACHE_CONTROL)
         .or_insert(HeaderValue::from_static("no-cache"));
     response
+}
+
+/// A page kept in a phone from before an update, or from after one that was
+/// taken back. It loads the right one and sends what it has again.
+fn outdated() -> Response {
+    let message = "Aplikace je na serveru v jiné verzi. Načti stránku znovu.";
+    (
+        StatusCode::UPGRADE_REQUIRED,
+        Json(json!({ "message": message })),
+    )
+        .into_response()
 }
 
 async fn require_login(State(app): Shared, request: Request, next: Next) -> Response {
@@ -239,11 +266,13 @@ async fn logout(State(app): Shared, headers: HeaderMap) -> Result<Response, AppE
     if let Some(token) = session_token(&headers) {
         app.auth.logout(&*app.store()?, token)?;
     }
-    Ok((
-        [(header::SET_COOKIE, app.cookie("", 0)?)],
-        StatusCode::NO_CONTENT,
-    )
-        .into_response())
+    // Photos would stay in the phone otherwise.
+    let nothing_kept = HeaderValue::from_static("\"cache\"");
+    let headers = [
+        (header::SET_COOKIE, app.cookie("", 0)?),
+        (HeaderName::from_static("clear-site-data"), nothing_kept),
+    ];
+    Ok((headers, StatusCode::NO_CONTENT).into_response())
 }
 
 // ── start and settings ─────────────────────────────────────────────────────
@@ -542,7 +571,7 @@ async fn add_to_pantry(State(app): Shared, Json(food): Json<Food>) -> Answer<Vec
         stock::forget_gone(store, today)?;
         let names = food.names.split([',', '\n']);
         stock::add(store, names.filter(|name| !name.trim().is_empty()), today)?;
-        shopping::forget_stocked(store)?;
+        forget_stocked(store)?;
         stock::foods(store, today)
     })?;
     Ok(Json(items))
@@ -567,7 +596,7 @@ async fn change_food(
     let items = app.store()?.atomically(|store| {
         store.change_pantry(id, change.revision, change.use_up, change.still_there)?;
         if change.still_there {
-            shopping::forget_stocked(store)?;
+            forget_stocked(store)?;
         }
         stock::foods(store, today)
     })?;
@@ -608,72 +637,8 @@ async fn set_staples(
     let today = app.today();
     app.store()?.atomically(|store| {
         stock::add(store, staples.names.iter().map(String::as_str), today)?;
-        shopping::forget_stocked(store)?;
+        forget_stocked(store)?;
         store.set_staples_known()
     })?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-// ── shopping ───────────────────────────────────────────────────────────────
-
-/// Which week to open when nobody chose one.
-async fn nearest_shopping(State(app): Shared) -> Answer<Value> {
-    let today = app.today();
-    let monday = shopping::nearest_week(&*app.store()?, today)?;
-    Ok(Json(json!({ "monday": monday })))
-}
-
-async fn shopping_list(State(app): Shared, Path(monday): Path<Date>) -> Answer<shopping::List> {
-    let today = app.today();
-    Ok(Json(shopping::list(
-        &*app.store()?,
-        monday_of(monday),
-        today,
-    )?))
-}
-
-#[derive(Deserialize)]
-struct Bought {
-    key: String,
-    bought: bool,
-    /// With a tick: the need of the item as the page showed it.
-    #[serde(default)]
-    need: Amounts,
-}
-
-async fn set_bought(
-    State(app): Shared,
-    Path(monday): Path<Date>,
-    Json(item): Json<Bought>,
-) -> Result<StatusCode, AppError> {
-    let today = app.today();
-    let monday = monday_of(monday);
-    app.store()?.atomically(|store| {
-        if item.bought {
-            shopping::tick(store, monday, today, &item.key, &item.need)
-        } else {
-            shopping::untick(store, monday, today, &item.key)
-        }
-    })?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Deserialize)]
-struct Ticked {
-    /// The ticked items as the page showed them.
-    keys: HashSet<String>,
-}
-
-async fn stock_bought(
-    State(app): Shared,
-    Path(monday): Path<Date>,
-    Json(ticked): Json<Ticked>,
-) -> Answer<shopping::List> {
-    let today = app.today();
-    let monday = monday_of(monday);
-    let list = app.store()?.atomically(|store| {
-        shopping::stock_bought(store, monday, today, &ticked.keys)?;
-        shopping::list(store, monday, today)
-    })?;
-    Ok(Json(list))
 }

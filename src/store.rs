@@ -2,10 +2,11 @@
 
 mod household;
 mod migration;
+mod own;
 mod photos;
 mod refusals;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,14 +15,16 @@ use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
+use crate::amounts::Amounts;
 use crate::error::AppError;
 use crate::food::Food;
 use crate::text::fold;
 
 pub use self::household::{HabitDay, Settings};
+pub use self::own::OwnItem;
 pub use self::refusals::Refusal;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 /// How long to wait for another process that has the database locked. Short,
 /// because the only thread waits with it.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
@@ -113,9 +116,6 @@ pub struct PlanDay {
     pub revision: i64,
 }
 
-/// Amount by the short name of its unit.
-pub type Amounts = BTreeMap<String, f64>;
-
 /// A ticked item of the shopping list.
 #[derive(Debug)]
 pub struct Tick {
@@ -131,6 +131,8 @@ pub struct Tick {
     pub last_dinner: Option<Date>,
     /// How many there are; not known for ticks from version 0.1.
     pub dinners: Option<u32>,
+    /// The change that made it; empty for ticks from before version 0.4.
+    pub mark: String,
 }
 
 /// The dinners a food at home was bought for, as they were planned then.
@@ -234,11 +236,17 @@ impl Store {
                 "{} PRAGMA user_version = {SCHEMA_VERSION};",
                 include_str!("schema.sql")
             ))?),
-            1 | 2 => {
+            1..SCHEMA_VERSION => {
                 if version == 1 {
                     self.migrate_from_1()?;
                 }
-                self.migrate_from_2()?;
+                if version <= 2 {
+                    self.migrate_from_2()?;
+                }
+                self.migrate_from_3()?;
+                if version == 1 {
+                    self.rename_keys()?;
+                }
                 Ok(self
                     .db
                     .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?)
@@ -734,39 +742,37 @@ impl Store {
         Ok(self
             .db
             .prepare_cached(
-                "SELECT week, item_key, name, amounts, since, last_dinner, dinners FROM bought",
+                "SELECT week, item_key, name, amounts, since, last_dinner, dinners, mark FROM bought",
             )?
             .query_map([], |row| {
-                let amounts: String = row.get(3)?;
                 Ok(Tick {
                     week: read_date(row, 0)?,
                     key: row.get(1)?,
                     name: row.get(2)?,
-                    amounts: serde_json::from_str(&amounts)
-                        .map_err(|error| unreadable(3, Box::new(error)))?,
+                    amounts: read_amounts(row, 3)?,
                     since: read_date(row, 4)?,
                     last_dinner: read_optional_date(row, 5)?,
                     dinners: row.get(6)?,
+                    mark: row.get(7)?,
                 })
             })?
             .collect::<Result<_, _>>()?)
     }
 
     pub fn set_tick(&self, tick: &Tick) -> Result<(), AppError> {
-        let amounts = serde_json::to_string(&tick.amounts)
-            .map_err(|error| AppError::Internal(error.to_string()))?;
         self.db.execute(
             "INSERT OR REPLACE INTO bought
-                 (week, item_key, name, amounts, since, last_dinner, dinners)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                 (week, item_key, name, amounts, since, last_dinner, dinners, mark)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 tick.week.to_string(),
                 tick.key,
                 tick.name,
-                amounts,
+                written(&tick.amounts)?,
                 tick.since.to_string(),
                 tick.last_dinner.map(|date| date.to_string()),
-                tick.dinners
+                tick.dinners,
+                tick.mark
             ],
         )?;
         Ok(())
@@ -861,6 +867,15 @@ fn read_optional_date(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<D
         ValueRef::Null => Ok(None),
         _ => read_date(row, column).map(Some),
     }
+}
+
+fn read_amounts(row: &Row<'_>, column: usize) -> rusqlite::Result<Amounts> {
+    let text: String = row.get(column)?;
+    serde_json::from_str(&text).map_err(|error| unreadable(column, Box::new(error)))
+}
+
+fn written(amounts: &Amounts) -> Result<String, AppError> {
+    serde_json::to_string(amounts).map_err(|error| AppError::Internal(error.to_string()))
 }
 
 fn pantry_changed() -> AppError {

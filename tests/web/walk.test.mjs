@@ -30,7 +30,7 @@ async function reviewed(walk, now, { gone = [], past = [] } = {}) {
       past: past.includes(date),
       meal: [SOUP, RICE, STEW].find((meal) => meal.id === id && !gone.includes(meal)) ?? null,
     }));
-    return new Response(JSON.stringify(answer), { status: 200 });
+    return Response.json(answer, { headers: { 'Menu-Version': '1' } });
   };
   return review(walk);
 }

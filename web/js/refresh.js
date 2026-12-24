@@ -4,17 +4,37 @@ import { LoginNeeded } from './api.js';
 
 const EVERY_MS = 15_000;
 
+const top = (row) => row.getBoundingClientRect().top;
+
 /**
  * Draws so that the rows in view stay where they are, also when some above them
  * come or go. Safari does not do that by itself.
  */
-function inPlace(element, draw) {
-  const top = (row) => row.getBoundingClientRect().top;
+export function inPlace(element, draw) {
   const rows = scrollY > 0 ? [...element.querySelectorAll('li')].filter((row) => top(row) > 0) : [];
   const before = rows.map((row) => [row, top(row)]);
   draw();
   const [row, y] = before.find(([kept]) => kept.isConnected) ?? [];
   if (row) scrollBy({ top: top(row) - y, behavior: 'instant' });
+}
+
+const isStill = matchMedia('(prefers-reduced-motion: reduce)');
+const SLIDE_MS = 180;
+
+/** The same, and rows that have to move slide there. Returns those. */
+export function sliding(element, draw) {
+  const isInView = (y) => y > -100 && y < innerHeight;
+  const before = new Map([...element.querySelectorAll('li')].map((row) => [row, top(row)]));
+  inPlace(element, draw);
+  const moved = new Set();
+  const after = [...before].filter(([row]) => row.isConnected).map(([row, y]) => [row, y, top(row)]);
+  for (const [row, from, to] of after) {
+    if (Math.abs(from - to) < 1 || !(isInView(from) || isInView(to))) continue;
+    moved.add(row);
+    if (isStill.matches) continue;
+    row.animate([{ transform: `translateY(${from - to}px)` }, {}], { duration: SLIDE_MS, easing: 'ease-out' });
+  }
+  return moved;
 }
 
 /**

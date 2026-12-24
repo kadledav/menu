@@ -82,7 +82,48 @@ CREATE TABLE bought (
     last_dinner TEXT,
     -- How many of them there were; not known for such ticks either.
     dinners  INTEGER,
+    -- The change that made the tick, so that only who saw it takes it back.
+    -- Empty for ticks from before version 0.4.
+    mark     TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (week, item_key)
+) STRICT;
+
+-- What somebody added to the shopping by hand. It belongs to no week.
+CREATE TABLE own_item (
+    -- Given by the phone it was written on.
+    id       TEXT PRIMARY KEY,
+    item_key TEXT NOT NULL,
+    name     TEXT NOT NULL,
+    -- As in `bought`; empty when none was written.
+    amounts  TEXT NOT NULL,
+    -- The change that ticked it. Without one it is to be bought.
+    mark     TEXT,
+    -- The day somebody took it off the list. It is kept for a while: another
+    -- phone without a connection may have bought it before that.
+    removed  TEXT
+) STRICT;
+
+-- What was added by hand before, to be offered while typing.
+CREATE TABLE own_name (
+    item_key TEXT PRIMARY KEY,
+    name     TEXT NOT NULL,
+    times    INTEGER NOT NULL,
+    last     TEXT NOT NULL
+) STRICT;
+
+-- Where the household looks for a thing in the shop, when it is not where the
+-- app would. See department.rs.
+CREATE TABLE placement (
+    item_key   TEXT PRIMARY KEY,
+    department TEXT NOT NULL
+) STRICT;
+
+-- Changes of the shopping that phones sent lately, in the order they came.
+-- One that is sent again, because its answer got lost, is not made twice.
+CREATE TABLE sent_change (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    id     TEXT NOT NULL UNIQUE,
+    day    TEXT NOT NULL
 ) STRICT;
 
 -- Meals somebody did not feel like. See refusal.rs for how long they count.

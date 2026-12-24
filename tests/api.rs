@@ -1,6 +1,7 @@
 //! The API as the browser sees it, on an in-memory database.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::Router;
 use axum::body::Body;
@@ -184,10 +185,45 @@ impl Client {
         self.call("DELETE", &path, Value::Null).await.status
     }
 
-    async fn tick(&self, list: &str, shown: &Value) -> StatusCode {
-        let body = json!({ "key": shown["key"], "bought": true, "need": shown["need"] });
-        self.call("PUT", list, body).await.status
+    /// Sends one change of the shopping, as a phone does. Returns the list.
+    async fn change(&self, list: &str, mut change: Value) -> Value {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let week = list.rsplit('/').next();
+        if change["id"].is_null() {
+            change["id"] = json!(format!("c{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+        }
+        change["week"] = json!(week);
+        let sent = json!({ "week": week, "changes": [change] });
+        let answer = self.call("POST", "/api/shopping/changes", sent).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        assert_eq!(answer.body["refused"], json!([]));
+        answer.body
     }
+
+    async fn tick(&self, list: &str, shown: &Value) -> Value {
+        let mut tick = shown.clone();
+        tick["kind"] = json!("tick");
+        tick["since"] = json!(today());
+        self.change(list, tick).await
+    }
+
+    async fn untick(&self, list: &str, shown: &Value) -> Value {
+        let untick = json!({ "kind": "untick", "key": shown["key"], "marks": shown["marks"] });
+        self.change(list, untick).await
+    }
+}
+
+/// Lines of a list that are to be bought, or those in the basket.
+fn lines(list: &Value, bought: bool) -> Vec<String> {
+    let items = list["items"].as_array().expect("a list").iter();
+    items
+        .filter(|item| item["at_home"] == false && item["bought"] == bought)
+        .map(|item| {
+            let words = [&item["name"], &item["quantity"]];
+            let words = words.iter().filter_map(|word| word.as_str());
+            words.collect::<Vec<_>>().join(" ")
+        })
+        .collect()
 }
 
 fn today() -> Date {
@@ -347,7 +383,7 @@ async fn adds_up_the_shopping_for_the_people_who_eat() {
     assert_eq!(item("mrkev")["quantity"], "300 g");
     assert_eq!(item("sůl")["at_home"], true);
 
-    assert_eq!(client.tick(&path, &item("cibule")).await, 204);
+    client.tick(&path, &item("cibule")).await;
     let after = client.stock(&path, &["cibule"]).await.body;
     let onion = after["items"]
         .as_array()
@@ -501,7 +537,7 @@ async fn a_recipe_changed_by_somebody_else_is_not_overwritten() {
 }
 
 #[tokio::test]
-async fn a_tick_counts_while_enough_was_bought() {
+async fn what_was_bought_counts_and_the_rest_is_still_to_be_bought() {
     let client = Client::with_big_eaters().await;
     let pancakes = client.add_meal("Palačinky", true, "300 g mouka").await;
     let buns = client.add_meal("Buchty", true, "500 g mouka").await;
@@ -509,20 +545,21 @@ async fn a_tick_counts_while_enough_was_bought() {
     let list = format!("/api/shopping/{monday}");
     client.plan_day(monday, "family", pancakes).await;
     let shown = client.item(&list, "mouka").await;
-    assert_eq!(client.tick(&list, &shown).await, 204);
-    assert_eq!(client.item(&list, "mouka").await["bought"], true);
+    let bought = client.tick(&list, &shown).await;
+    assert_eq!(lines(&bought, true), ["mouka 300 g"]);
 
     // Somebody plans one more dinner: 300 g is not enough for both.
     let thursday = monday + 3.days();
     client.plan_day(thursday, "family", buns).await;
-    let more = client.item(&list, "mouka").await;
-    assert_eq!(
-        (&more["quantity"], &more["bought"]),
-        (&json!("800 g"), &json!(false))
+    let split = (
+        vec!["mouka 500 g".to_owned()],
+        vec!["mouka 300 g".to_owned()],
     );
-    // A page that still shows 300 g cannot tick 800 g.
-    assert_eq!(client.tick(&list, &shown).await, 409);
-    assert_eq!(client.item(&list, "mouka").await["bought"], false);
+    let now = client.get(&list).await;
+    assert_eq!((lines(&now, false), lines(&now, true)), split);
+    // A phone that still shows 300 g ticks no more than that.
+    let now = client.tick(&list, &shown).await;
+    assert_eq!((lines(&now, false), lines(&now, true)), split);
     // Without that dinner what was bought is enough again.
     let day = client.day(thursday).await;
     client.set_day(&day, "nobody", None).await;
@@ -537,7 +574,7 @@ async fn a_tick_counts_while_enough_was_bought() {
 }
 
 #[tokio::test]
-async fn a_late_tick_has_no_lasting_effect() {
+async fn a_tick_that_comes_late_buys_nothing_twice() {
     let client = Client::logged_in().await;
     let risotto = client.add_meal("Rizoto", true, "300 g rýže\nsůl").await;
     let monday = next_monday();
@@ -546,13 +583,14 @@ async fn a_late_tick_has_no_lasting_effect() {
     let rice = client.item(&list, "rýže").await;
 
     // One phone buys the rice and puts it away, another ticks it only then.
-    assert_eq!(client.tick(&list, &rice).await, 204);
+    client.tick(&list, &rice).await;
     assert_eq!(client.stock(&list, &["rýže"]).await.status, 200);
-    assert_eq!(client.tick(&list, &rice).await, 409);
+    let late = client.tick(&list, &rice).await;
+    assert_eq!(lines(&late, true), [""; 0]);
 
     // The salt is ticked and also written down at home by hand.
     let salt = client.item(&list, "sůl").await;
-    assert_eq!(client.tick(&list, &salt).await, 204);
+    client.tick(&list, &salt).await;
     client
         .call("POST", "/api/pantry", json!({ "names": "sůl" }))
         .await;
@@ -569,11 +607,12 @@ async fn a_late_tick_has_no_lasting_effect() {
         );
     }
 
-    // And what is not on the list any more cannot be ticked.
+    // The dinner is called off while somebody has the rice in the basket.
     let day = client.day(monday).await;
     client.set_day(&day, "nobody", None).await;
-    assert_eq!(client.tick(&list, &rice).await, 409);
     assert_eq!(client.items(&list).await, [json!(null); 0]);
+    let late = client.tick(&list, &rice).await;
+    assert_eq!(lines(&late, true).len(), 1);
 }
 
 #[tokio::test]
@@ -586,10 +625,15 @@ async fn only_what_the_page_showed_as_bought_moves_to_the_pantry() {
     client.plan_day(monday, "family", first).await;
     for name in ["rýže", "sůl"] {
         let item = client.item(&list, name).await;
-        assert_eq!(client.tick(&list, &item).await, 204);
+        client.tick(&list, &item).await;
     }
-    // One more dinner: the rice bought is not enough, but the page shows it so.
+    // Somebody takes the rice back, but the page still shows it as bought.
     client.plan_day(monday + 1.day(), "family", second).await;
+    let shown = client.items(&list).await;
+    let rice = shown
+        .iter()
+        .find(|item| item["name"] == "rýže" && item["bought"] == true);
+    client.untick(&list, rice.expect("the rice bought")).await;
     let refused = client.stock(&list, &["rýže", "sůl"]).await;
     assert_eq!(refused.status, StatusCode::CONFLICT);
     assert_eq!(client.get("/api/pantry").await, json!([]));
@@ -597,17 +641,19 @@ async fn only_what_the_page_showed_as_bought_moves_to_the_pantry() {
 
     // What another phone ticked meanwhile stays where it is.
     let rice = client.item(&list, "rýže").await;
-    assert_eq!(client.tick(&list, &rice).await, 204);
+    client.tick(&list, &rice).await;
     assert_eq!(client.stock(&list, &["sůl"]).await.status, 200);
     assert_eq!(client.item(&list, "rýže").await["bought"], true);
     assert_eq!(client.item(&list, "sůl").await["at_home"], true);
     // And what it has moved already cannot be moved or unticked again.
-    let salt = client.item(&list, "sůl").await;
+    let mut salt = client.item(&list, "sůl").await;
     assert_eq!(client.stock(&list, &["sůl"]).await.status, 409);
-    let untick = json!({ "key": salt["key"], "bought": false });
-    assert_eq!(client.call("PUT", &list, untick).await.status, 409);
-    let untick = json!({ "key": rice["key"], "bought": false });
-    assert_eq!(client.call("PUT", &list, untick).await.status, 204);
+    salt["marks"] = json!(["c0", "c1", "c2", ""]);
+    let after = client.untick(&list, &salt).await;
+    assert_eq!(lines(&after, false), [""; 0]);
+    let rice = client.item(&list, "rýže").await;
+    let after = client.untick(&list, &rice).await;
+    assert_eq!(lines(&after, false).len(), 1);
 }
 
 #[tokio::test]
@@ -640,7 +686,7 @@ async fn strange_names_do_not_stop_the_move_to_the_pantry() {
     let shown = client.items(&list).await;
     assert_eq!(shown.len(), 5);
     for item in &shown {
-        assert_eq!(client.tick(&list, item).await, 204, "{item}");
+        client.tick(&list, item).await;
     }
     let names: Vec<&str> = shown.iter().filter_map(|i| i["name"].as_str()).collect();
     let answer = client.stock(&list, &names).await;
@@ -671,7 +717,7 @@ async fn food_in_two_units_is_listed_and_ticked_with_both() {
     client.plan_day(monday + 1.day(), "family", sauce).await;
     let flour = client.item(&list, "hladká mouka").await;
     assert_eq!(flour["quantity"], "500 g + trochu");
-    assert_eq!(client.tick(&list, &flour).await, 204);
+    client.tick(&list, &flour).await;
     assert_eq!(client.item(&list, "hladká mouka").await["bought"], true);
 
     // More of one unit is not made up for by the other one.
@@ -679,7 +725,7 @@ async fn food_in_two_units_is_listed_and_ticked_with_both() {
     let more = client.item(&list, "hladká mouka").await;
     assert_eq!(more["need"], json!({ "g": 500.0, "lžíce": 4.0 }));
     assert_eq!(more["bought"], false);
-    assert_eq!(client.tick(&list, &more).await, 204);
+    client.tick(&list, &more).await;
     // Less is enough, also without one of the units.
     let day = client.day(monday).await;
     client.set_day(&day, "nobody", None).await;
@@ -1152,7 +1198,7 @@ async fn food_moved_from_shopping_lasts_for_its_dinners_only() {
     let list = format!("/api/shopping/{monday}");
     client.plan_day(tuesday, "family", gratin).await;
     let broccoli = client.item(&list, "brokolice").await;
-    assert_eq!(client.tick(&list, &broccoli).await, 204);
+    client.tick(&list, &broccoli).await;
     assert_eq!(client.stock(&list, &["brokolice"]).await.status, 200);
     let food = &client.pantry().await[0];
     assert_eq!(
@@ -1214,8 +1260,8 @@ async fn two_phones_at_the_shopping_list() {
     client.plan_day(monday, "family", risotto).await;
     let rice = client.item(&list, "rýže").await;
     // Both tick the same: no harm.
-    let both = tokio::join!(client.tick(&list, &rice), client.tick(&list, &rice));
-    assert_eq!(both, (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT));
+    tokio::join!(client.tick(&list, &rice), client.tick(&list, &rice));
+    assert_eq!(client.item(&list, "rýže").await["bought"], true);
 
     // Both move it: once is enough, and the second one learns about it.
     let keys = json!({ "keys": [rice["key"]] });
@@ -1232,19 +1278,13 @@ async fn two_phones_at_the_shopping_list() {
 
     // One moves the onion while the other unticks it.
     let onion = client.item(&list, "cibule").await;
-    assert_eq!(client.tick(&list, &onion).await, 204);
-    let (untick, moved) = tokio::join!(
-        client.call(
-            "PUT",
-            &list,
-            json!({ "key": onion["key"], "bought": false })
-        ),
+    client.tick(&list, &onion).await;
+    let onion = client.item(&list, "cibule").await;
+    let (_, moved) = tokio::join!(
+        client.untick(&list, &onion),
         client.stock(&list, &["cibule"]),
     );
-    assert_eq!(
-        (untick.status, moved.status),
-        (StatusCode::NO_CONTENT, StatusCode::CONFLICT)
-    );
+    assert_eq!(moved.status, StatusCode::CONFLICT);
     assert_eq!(client.pantry().await.len(), 1);
 }
 
@@ -1257,7 +1297,7 @@ async fn a_stale_page_does_not_remove_food_bought_again() {
     let buy = async |date: Date| {
         client.plan_day(date, "two", soup).await;
         let leek = client.item(&list, "pórek").await;
-        assert_eq!(client.tick(&list, &leek).await, 204);
+        client.tick(&list, &leek).await;
         assert_eq!(client.stock(&list, &["pórek"]).await.status, 200);
         client.pantry().await[0].clone()
     };
@@ -1386,7 +1426,7 @@ async fn water_is_in_the_recipe_but_never_bought() {
 }
 
 #[tokio::test]
-async fn shopping_opens_on_the_nearest_week_with_something_to_buy() {
+async fn shopping_opens_where_there_is_something_to_do() {
     let client = Client::with_big_eaters().await;
     let next = next_monday();
     let this = next - 7.days();
@@ -1397,14 +1437,107 @@ async fn shopping_opens_on_the_nearest_week_with_something_to_buy() {
     client.plan_day(next + 2.days(), "family", soup).await;
     assert_eq!(opened().await, json!(next));
 
+    // Everything is bought: it is to be put away.
     let list = format!("/api/shopping/{next}");
     let carrots = client.item(&list, "mrkev").await;
-    assert_eq!(client.tick(&list, &carrots).await, 204);
-    assert_eq!(opened().await, json!(this));
+    client.tick(&list, &carrots).await;
+    assert_eq!(opened().await, json!(next));
 
+    // More to buy goes first, and the list of that week tells of the other one
+    // only when it is an older one.
     let rice = client.add_meal("Rizoto", true, "rýže 300 g").await;
     client.plan_day(today(), "family", rice).await;
     assert_eq!(opened().await, json!(this));
+    let this_list = client.get(&format!("/api/shopping/{this}")).await;
+    assert_eq!(this_list["not_put_away"], json!([]));
+    let later = client
+        .get(&format!("/api/shopping/{}", next + 7.days()))
+        .await;
+    assert_eq!(later["not_put_away"], json!([next]));
+
+    client.stock(&list, &["mrkev"]).await;
+    let later = client
+        .get(&format!("/api/shopping/{}", next + 7.days()))
+        .await;
+    assert_eq!(later["not_put_away"], json!([]));
+}
+
+#[tokio::test]
+async fn own_things_are_on_the_list_of_every_week_until_they_are_put_away() {
+    let client = Client::with_big_eaters().await;
+    let next = next_monday();
+    let this = next - 7.days();
+    let soup = client.add_meal("Polévka", true, "mléko 500 ml").await;
+    client.plan_day(next, "family", soup).await;
+    let (list, other) = (
+        format!("/api/shopping/{next}"),
+        format!("/api/shopping/{this}"),
+    );
+    for text in ["mléko 2 l", "Papírové utěrky"] {
+        client
+            .change(&list, json!({ "kind": "add", "text": text }))
+            .await;
+    }
+    let shown = client.get(&list).await;
+    assert_eq!(lines(&shown, false), ["mléko 2,5 l", "Papírové utěrky"]);
+    assert_eq!(
+        client.item(&list, "Papírové utěrky").await["department"],
+        "household"
+    );
+    let elsewhere = client.get(&other).await;
+    assert_eq!(lines(&elsewhere, false), ["mléko 2 l", "Papírové utěrky"]);
+
+    for item in shown["items"].as_array().expect("items") {
+        client.tick(&list, item).await;
+    }
+    let shown = client.get(&list).await;
+    assert_eq!(lines(&shown, false), [""; 0]);
+    let items = shown["items"].as_array().expect("items").iter();
+    let own: Vec<&Value> = items
+        .flat_map(|item| item["own"].as_array().expect("wishes"))
+        .flat_map(|wish| wish["ids"].as_array().expect("ids"))
+        .collect();
+    let keys: Vec<&Value> = shown["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .filter(|item| item["for_dinners"] == true)
+        .map(|item| &item["key"])
+        .collect();
+    assert_eq!((own.len(), keys.len()), (2, 1));
+    let path = format!("{list}/stock");
+    let answer = client
+        .call("POST", &path, json!({ "keys": keys, "own": own }))
+        .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(lines(&answer.body, true), [""; 0]);
+    let foods = client.pantry().await;
+    let names: Vec<&Value> = foods.iter().map(|food| &food["name"]).collect();
+    assert_eq!(names, ["mléko"]);
+    // Both are offered next time.
+    let offered = answer.body["offered"].as_array().map(Vec::len);
+    assert_eq!(offered, Some(2));
+}
+
+#[tokio::test]
+async fn a_change_that_comes_twice_is_made_once() {
+    let client = Client::logged_in().await;
+    let list = format!("/api/shopping/{}", next_monday());
+    let add = json!({ "id": "from a phone", "kind": "add", "text": "mléko" });
+    let first = client.change(&list, add.clone()).await;
+    let second = client.change(&list, add).await;
+    assert_eq!(lines(&second, false), ["mléko"]);
+    assert_eq!(first["stamp"], second["stamp"]);
+
+    let nonsense = json!({ "changes": [{ "id": "x", "kind": "dance" }] });
+    let answer = client.call("POST", "/api/shopping/changes", nonsense).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.body["refused"][0]["id"], "x");
+    let flood: Vec<Value> = (0..300).map(|n| json!({ "id": n.to_string() })).collect();
+    let answer = client
+        .call("POST", "/api/shopping/changes", json!({ "changes": flood }))
+        .await;
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]
@@ -1473,4 +1606,46 @@ async fn a_recipe_says_what_it_is_like_and_forgets_it_for_good() {
     assert_eq!((&shown["alike"], &shown["group"]), (&json!([]), &json!("")));
     let other = client.get(&format!("/api/meals/{second}")).await;
     assert_eq!(other["alike"], json!([]));
+}
+
+#[tokio::test]
+async fn pages_and_the_server_know_each_others_version() {
+    let client = Client::logged_in().await;
+    let ask = async |method: &str, path: &str, api: Option<&str>| {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, HOST)
+            .header(header::COOKIE, &client.cookie);
+        if let Some(api) = api {
+            request = request.header("menu-api", api);
+        }
+        let request = request.body(Body::empty()).expect("a request");
+        client
+            .app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("infallible")
+    };
+    // Every answer says it, errors too: that is how pages know them from those
+    // of a proxy.
+    let version = ask("GET", "/", None).await.headers()["menu-version"].clone();
+    for path in [
+        "/js/main.js",
+        "/sw.js",
+        "/api/start",
+        "/api/nothing",
+        "/nothing",
+    ] {
+        let answer = ask("GET", path, None).await;
+        assert_eq!(answer.headers()["menu-version"], version, "{path}");
+    }
+    let current = ask("GET", "/api/shopping", Some(http::API_VERSION)).await;
+    assert_eq!(current.status(), StatusCode::OK);
+    let older = ask("GET", "/api/shopping", Some("3")).await;
+    assert_eq!(older.status(), StatusCode::UPGRADE_REQUIRED);
+
+    let logout = ask("POST", "/api/logout", None).await;
+    assert_eq!(logout.headers()["clear-site-data"], "\"cache\"");
 }

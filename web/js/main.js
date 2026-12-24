@@ -1,7 +1,9 @@
 // Routes, the tab bar and what happens when a screen fails to load.
 
-import { ApiError, Conflict, LoginNeeded, get } from './api.js';
+import { ApiError, Conflict, LoginNeeded, Unreachable, get } from './api.js';
 import { closeSheets, h, hasUnsavedInput, icon, notice, sheet } from './dom.js';
+import { keepShopping, shop } from './shop.js';
+import { keepUpdated } from './update.js';
 import { login, loginAgain } from './views/login.js';
 import { mealForm, meals, namesForm, tips } from './views/meals.js';
 import { pantry } from './views/pantry.js';
@@ -22,11 +24,12 @@ const TABS = [
 
 // Pattern of the address, the tab it belongs to and its screen. A screen gets
 // what the pattern caught and returns its content.
+const SHOPPING = 'nakup';
 const ROUTES = [
   [/^$/, '', tonight],
   [/^tyden(?:\/([\d-]+))?$/, 'tyden', week],
   [/^planovani(?:\/([\d-]+))?$/, 'tyden', planning],
-  [/^nakup(?:\/([\d-]+))?$/, 'nakup', shopping],
+  [/^nakup(?:\/([\d-]+))?$/, SHOPPING, shopping],
   [/^doma$/, 'doma', pantry],
   [/^jidla$/, 'jidla', meals],
   [/^jidla\/nove$/, 'jidla', mealForm],
@@ -40,8 +43,14 @@ const ROUTES = [
 const screen = document.getElementById('screen');
 const tabs = document.getElementById('tabs');
 let latest = 0;
+/** What everything starts with is small; without it there is nothing to wait for. */
+const START_TIMEOUT_MS = 6000;
+/** After this the page says that it waits. */
+const SLOW_MS = 1500;
 /** The day the screen was drawn for. */
 let shownDay = null;
+/** Is it only a message that the screen could not be loaded? */
+let isFailed = false;
 
 /** Draws the screen of the address; `gently` leaves it when something is being typed. */
 async function show({ gently = false } = {}) {
@@ -51,16 +60,39 @@ async function show({ gently = false } = {}) {
   const [pattern, tab, view] = route;
   let content;
   let day = null;
+  let error = null;
+  const slow = setTimeout(() => {
+    if (turn === latest && !gently) put(waitingScreen(tab), tab);
+  }, SLOW_MS);
   try {
-    const start = await get('/start');
-    day = start.today;
+    // The shopping list has all it needs and works without a connection.
+    const start = tab === SHOPPING ? null : await get('/start', START_TIMEOUT_MS);
+    day = start?.today ?? null;
     content = await view(start, ...(address.match(pattern) ?? []).slice(1));
-  } catch (error) {
-    content = failed(error);
+  } catch (problem) {
+    error = problem;
+    content = failed(problem, tab);
+  } finally {
+    clearTimeout(slow);
   }
   // Another screen was opened meanwhile.
   if (turn !== latest || (gently && hasUnsavedInput())) return;
+  const isCold = !wasShown;
+  wasShown = true;
+  if (isCold && !address && error instanceof Unreachable && shop.known()) {
+    // Opened in a shop.
+    location.replace(`#/${SHOPPING}`);
+    return;
+  }
+  isFailed = error !== null;
   shownDay = day;
+  put(content, tab);
+}
+
+/** Has any screen been shown since the app was opened? */
+let wasShown = false;
+
+function put(content, tab) {
   closeSheets();
   tabs.hidden = content.classList.contains('login');
   for (const link of tabs.children) {
@@ -72,13 +104,31 @@ async function show({ gently = false } = {}) {
   scrollTo(0, 0);
 }
 
-function failed(error) {
+const toShopping = (tab) => tab !== SHOPPING
+  && h('a', { class: 'button', href: `#/${SHOPPING}` }, 'Otevřít nákup');
+
+const waitingScreen = (tab) => h('section', {},
+  h('h1', {}, 'Načítám'),
+  h('p', {}, 'Spojení je pomalé.', tab !== SHOPPING && ' Nákupní seznam funguje i\u00a0bez něj.'),
+  h('div', { class: 'actions' }, toShopping(tab)));
+
+function failed(error, tab) {
   if (error instanceof LoginNeeded) return login(show);
+  if (error instanceof Unreachable) {
+    return h('section', {},
+      h('h1', {}, 'Bez spojení'),
+      h('p', {}, tab === SHOPPING
+        ? 'Tenhle seznam v\u00a0telefonu není. Otevři ho jednou doma a\u00a0pak bude fungovat i\u00a0bez spojení.'
+        : 'Tahle část aplikace potřebuje spojení se serverem. Nákupní seznam funguje i\u00a0bez něj.'),
+      h('div', { class: 'actions' },
+        h('button', { class: 'primary', onclick: () => show() }, 'Zkusit znovu'),
+        toShopping(tab)));
+  }
   if (!(error instanceof ApiError)) console.error(error);
   return h('section', {},
     h('h1', {}, 'Nejde to načíst'),
     h('p', {}, error instanceof ApiError ? error.message : 'V aplikaci nastala chyba.'),
-    h('button', { class: 'primary', onclick: show }, 'Zkusit znovu'));
+    h('button', { class: 'primary', onclick: () => show() }, 'Zkusit znovu'));
 }
 
 // Errors of actions (saving, picking) that a screen did not handle itself.
@@ -112,7 +162,7 @@ async function checkDay() {
   if (start && start.today !== shownDay) await show({ gently: true });
 }
 document.addEventListener('visibilitychange', checkDay);
-addEventListener('online', checkDay);
+addEventListener('online', () => (isFailed ? show({ gently: true }) : checkDay()));
 
 // Safari on iOS 26 may leave the tab bar shifted once the keyboard is gone; any
 // scrolling puts it back.
@@ -126,5 +176,7 @@ globalThis.visualViewport?.addEventListener('resize', () => {
 
 tabs.append(...TABS.map(([address, label, image]) =>
   h('a', { href: `#/${address}`, 'data-tab': address }, icon(image), h('span', {}, label))));
-addEventListener('hashchange', show);
+addEventListener('hashchange', () => show());
+keepUpdated();
+keepShopping();
 show();

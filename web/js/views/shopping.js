@@ -1,107 +1,346 @@
-import { Conflict, get, post, put } from '../api.js';
-import { h, keptRows, notice } from '../dom.js';
-import { fewNames, tied } from '../format.js';
-import { keepFresh } from '../refresh.js';
+import { ApiError, Unreachable } from '../api.js';
+import { calmOf } from '../calm.js';
+import { h, icon, keptRows, notice } from '../dom.js';
+import { dayMonth, plural, tied } from '../format.js';
+import { asText, linesOf, newlyBought, sorted, tickOf } from '../lines.js';
+import { sliding } from '../refresh.js';
+import { shop } from '../shop.js';
+import { addingForm } from './adding.js';
+import { openLine } from './line.js';
 import { staplesCard } from './staples.js';
+import { undoBar } from './undo.js';
 import { weekHeader } from './week.js';
 
-export async function shopping({ monday: current }, asked) {
-  const monday = asked ?? (await get('/shopping')).monday;
-  const path = `/shopping/${monday}`;
-  let needed = [];
-  // Ticks are saved one after another, so the last tap is the one that stays.
-  let saving = Promise.resolve();
-  const save = (item) => {
-    const change = { key: item.key, bought: item.bought, need: item.need };
-    saving = saving.catch(() => {}).then(() => put(path, change));
-    return saving;
+/** How long the last known list waits for a fresh one before it is shown. */
+const PATIENCE_MS = 700;
+/** What was ticked stays in its place until the finger is gone for this long. */
+const HELD_MS = 1500;
+/** News from the other phone wait for this long after a tap. */
+const CALM_MS = 800;
+/** A tap on a row so soon after it moved was meant for another one. */
+const MOVED_MS = 250;
+/** A second tap on the same row this soon is a mistake. */
+const DOUBLE_MS = 350;
+/** How long the line under the field says what was added. */
+const SAID_MS = 2500;
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const waiting = (count) => (count === 1 ? '1 změna čeká' : count < 5 ? `${count} změny čekají` : `${count} změn čeká`);
+
+const PROBLEMS = {
+  offline: 'bez spojení', login: 'potřebuje heslo', version: 'čeká na novou verzi', trouble: 'server má potíže',
+};
+
+/** What stands under the field: how much is left and what is wrong. */
+function statusText({ left, bought }, { problem: kind, isSlow, waiting: count, isSafe }) {
+  const progress = left ? `Zbývá ${left}` : bought ? 'Všechno je v\u00a0košíku' : 'Nic nechybí';
+  const problem = PROBLEMS[kind] ?? (isSlow ? 'odesílám' : '');
+  const isWaiting = count > 0 && problem;
+  return [
+    progress, problem, isWaiting && (isSafe ? waiting(count) : `${waiting(count)}, nezavírej aplikaci`),
+  ].filter(Boolean).join(' · ');
+}
+
+export async function shopping(_, asked) {
+  let page = null;
+  let lines = [];
+  let shown = null;
+  /** Lines ticked a moment ago, as they were. */
+  let held = [];
+  let moved = { rows: new Set(), at: -Infinity };
+  let last = { id: null, at: -Infinity };
+  /** Monday of the week on the screen. */
+  let drawn = null;
+
+  const isMistake = (id, { target }) => {
+    const now = performance.now();
+    const isDouble = last.id === id && now - last.at < DOUBLE_MS;
+    const isMoved = now - moved.at < MOVED_MS && moved.rows.has(target.closest('li'));
+    if (!isMoved) last = { id, at: now };
+    return isDouble || isMoved;
   };
 
-  const toBuy = keptRows((item) => item.key, (item) => {
-    // What the server knows; the box shows it again when a tap fails.
-    let saved = item.bought;
-    let taps = 0;
-    const tick = ({ target }) => change(async () => {
-      const tap = ++taps;
-      const wanted = target.checked;
-      item.bought = wanted;
-      update();
-      try {
-        await save(item);
-        saved = wanted;
-      } catch (error) {
-        if (!(error instanceof Conflict)) throw error;
-        await saving.catch(() => {});
-        draw(await get(path));
-        notice(error.message);
-      } finally {
-        // The box must not claim what was not saved; a later tap decides itself.
-        if (tap === taps) {
-          item.bought = target.checked = saved;
-          update();
-        }
-      }
+  // ── rows ────────────────────────────────────────────────────────────────
+
+  const boxRow = (line, extra) => h('li', { class: line.bought && 'bought' },
+    h('label', { class: 'check' },
+      h('input', { type: 'checkbox', checked: line.bought, 'data-focus': line.id, onchange: (event) => toggle(line, event) }),
+      h('span', { class: 'thing' }, tied(line.name)),
+      h('span', { class: 'quantity' }, line.quantity ?? '')),
+    extra);
+  const row = (line) => boxRow(line, h('button', {
+    type: 'button', class: 'icon-button', 'aria-label': `Víc o\u00a0položce ${line.name}`,
+    onclick: (event) => !isMistake(`more ${line.id}`, event) && openLine(line, page.departments, change),
+  }, icon('more')));
+
+  const toggle = (line, event) => {
+    if (isMistake(line.id, event)) {
+      event.target.checked = line.bought;
+      return;
+    }
+    if (line.bought) untick(line, line.marks);
+    else tick(line);
+  };
+  const tick = (line) => {
+    const id = change(tickOf(line, page), line);
+    if (id) undo.show(`V košíku: ${tied(line.name)}`, { line, marks: [id] });
+  };
+  const untick = (line, marks) => {
+    undo.hide();
+    change({ kind: 'untick', week: page.monday, key: line.key, marks });
+  };
+  const undo = undoBar(({ line, marks }) => untick(line, marks));
+
+  /** Makes a change, shows it at once and lets the server know. */
+  const change = (what, line) => {
+    shop.stay(page.monday);
+    const id = shop.change(what, line);
+    refresh();
+    shop.sync();
+    return id;
+  };
+
+  // ── parts of the page ───────────────────────────────────────────────────
+
+  const byId = (line) => line.id;
+  const parts = new Map();
+  const department = (code) => {
+    if (!parts.has(code)) {
+      const title = h('h2', {});
+      const list = h('ul', { class: 'shopping' });
+      const rows = keptRows(byId, row);
+      parts.set(code, {
+        element: h('section', { class: 'department' }, title, list),
+        draw: (group) => {
+          title.textContent = group.title;
+          rows(list, group.lines);
+        },
+      });
+    }
+    return parts.get(code);
+  };
+  const departments = h('div', {});
+  const drawDepartments = (groups) => {
+    const wanted = groups.map((group) => {
+      const part = department(group.code);
+      part.draw(group);
+      return part.element;
     });
-    return h('li', {},
-      h('label', { class: 'check' },
-        h('input', { type: 'checkbox', checked: item.bought, 'data-focus': item.key, onchange: tick }),
-        h('span', {}, item.name, h('small', {}, fewNames(item.meals.map(tied)) || 'koupeno dřív')),
-        h('span', { class: 'quantity' }, item.quantity ?? '')));
-  });
-  const atHome = keptRows((item) => item.key, (item) =>
-    h('li', {}, h('span', { class: 'quantity' }, item.quantity ?? ''), h('span', {}, item.name)));
-  const incomplete = keptRows((meal) => meal.id, (meal) =>
-    h('li', {}, h('a', { href: `#/jidla/${meal.id}/upravit` }, tied(meal.name))));
+    for (const element of [...departments.children]) if (!wanted.includes(element)) element.remove();
+    wanted.forEach((element, index) => {
+      if (departments.children[index] !== element) departments.insertBefore(element, departments.children[index] ?? null);
+    });
+  };
 
-  const move = () => change(async () => {
-    await saving.catch(() => {});
-    const keys = needed.filter((item) => item.bought).map((item) => item.key);
-    const rest = await post(`${path}/stock`, { keys });
-    draw(rest);
-    notice(rest.items.some((item) => item.bought && keys.includes(item.key))
-      ? 'Přesunuto. Co zůstalo zaškrtnuté, se do seznamu Doma zapsat nedá.'
-      : 'Koupené suroviny jsou teď v seznamu Doma.');
-  });
+  const basketTitle = h('h2', {});
+  const basketList = h('ul', { class: 'shopping' });
+  const basketRows = keptRows(byId, (line) => boxRow(line));
+  const putAway = h('button', { onclick: () => stock() });
+  const putAwayNote = h('p', { class: 'meta' });
+  const basket = h('section', { class: 'department basket' }, basketTitle, basketList, putAwayNote, putAway);
 
-  const list = h('ul', { class: 'shopping' });
-  const stock = h('button', { onclick: move }, 'Koupené přesunout do Doma');
-  const nothing = h('div', {},
-    h('p', {}, 'Seznam se skládá ze surovin naplánovaných jídel. Zatím v něm nic není.'),
-    h('a', { class: 'button', href: `#/tyden/${monday}` }, 'Otevřít jídelníček'));
-  const complete = h('p', {}, 'Všechno potřebné je doma.');
-  const homeList = h('ul', { class: 'ingredients' });
   const homeTitle = h('summary', {});
+  const homeList = h('ul', { class: 'ingredients' });
+  const homeRows = keptRows(byId, (line) =>
+    h('li', {}, h('span', { class: 'quantity' }, line.quantity ?? ''), h('span', {}, tied(line.name))));
   const home = h('details', {}, homeTitle,
-    h('p', { class: 'meta' }, 'Jen zkontroluj, jestli to bude stačit.'),
-    homeList);
+    h('p', { class: 'meta' }, 'Jen zkontroluj, jestli to bude stačit.'), homeList);
+
   const missingList = h('ul', { class: 'names' });
+  const missingRows = keptRows((meal) => meal.id, (meal) =>
+    h('li', {}, h('a', { href: `#/jidla/${meal.id}/upravit` }, tied(meal.name))));
   const missing = h('div', { class: 'missing' }, h('span', {}, 'U těchto jídel chybí suroviny: '), missingList);
 
-  const staples = staplesCard((save) => change(async () => {
-    await saving.catch(() => {});
+  const nothing = h('p', { class: 'nothing' });
+  const share = h('button', { class: 'plain', onclick: () => send() }, 'Poslat seznam jako text');
+  const reminder = h('p', { class: 'reminder' });
+  const header = h('div', {});
+  const status = h('p', { class: 'status', role: 'status' });
+  const staples = staplesCard(async (save) => {
     await save();
-    draw(await get(path));
-  }));
+    await shop.sync();
+  });
 
-  const update = () => { stock.hidden = !needed.some((item) => item.bought); };
-  const draw = ({ items, without_ingredients: without, staples: usual }) => {
-    needed = toBuy(list, items.filter((item) => !item.at_home));
-    const stocked = items.filter((item) => item.at_home);
-    atHome(homeList, stocked);
-    homeTitle.textContent = `Doma už je (${stocked.length})`;
-    staples.draw(usual);
-    incomplete(missingList, without);
-    list.hidden = !needed.length;
-    home.hidden = !stocked.length;
-    missing.hidden = !without.length;
-    complete.hidden = !stocked.length || needed.length > 0;
-    nothing.hidden = items.length > 0 || without.length > 0;
-    update();
+  let said = '';
+  let saidTimer = 0;
+  const adding = addingForm({
+    known: () => ({ page, lines }),
+    add: (things) => {
+      for (const text of things) change({ kind: 'add', text });
+      said = `Přidáno: ${things.length > 1 ? plural(things.length, 'věc', 'věci', 'věcí') : things[0]}`;
+      clearTimeout(saidTimer);
+      saidTimer = setTimeout(() => {
+        said = '';
+        drawStatus();
+      }, SAID_MS);
+      drawStatus();
+    },
+  });
+  const content = h('section', { class: 'shop' },
+    header,
+    h('div', { class: 'bar' }, adding, status),
+    reminder, nothing, staples.element, departments, basket, missing, home, share, undo.element);
+
+  const stock = async () => {
+    const bought = lines.filter((line) => line.bought);
+    const isFood = bought.some((line) => line.for_dinners);
+    undo.hide();
+    try {
+      const rest = await shop.putAway(page.monday, {
+        keys: bought.filter((line) => line.for_dinners).map((line) => line.key),
+        own: bought.flatMap((line) => line.own.flatMap((wish) => wish.ids)),
+      });
+      const isLeft = rest.items.some((item) => item.bought && bought.some((line) => line.key === item.key));
+      notice(isLeft ? 'Uklizeno. Co zůstalo v\u00a0košíku, se do seznamu Doma zapsat nedá.'
+        : isFood ? 'Uklizeno. Suroviny na večeře jsou teď v\u00a0seznamu Doma.' : 'Uklizeno.');
+    } catch (error) {
+      if (!(error instanceof Unreachable)) throw error;
+      notice('Teď není spojení. Košík na tebe počká.');
+    }
   };
 
-  const content = h('section', {}, weekHeader('Nákup', 'nakup', monday, current),
-    nothing, complete, staples.element, list, stock, missing, home);
-  const change = keepFresh(content, () => get(path), draw);
-  draw(await get(path));
+  const send = async () => {
+    const text = asText(shown);
+    try {
+      if (navigator.share) await navigator.share({ text });
+      else {
+        await navigator.clipboard.writeText(text);
+        notice('Seznam je zkopírovaný, stačí ho vložit do zprávy.');
+      }
+    } catch (error) {
+      // Closed without sending is all right.
+      if (error.name !== 'AbortError') notice('Seznam se nepodařilo poslat.');
+    }
+  };
+
+  // ── drawing ─────────────────────────────────────────────────────────────
+
+  const drawBasket = ({ basket: bought, left }) => {
+    const isOnline = shop.status().problem === null;
+    const isFood = bought.some((line) => line.for_dinners);
+    const isOwn = bought.some((line) => line.own.length);
+    basket.hidden = !bought.length;
+    basketTitle.textContent = `V košíku (${bought.length})`;
+    basketRows(basketList, bought);
+    putAway.textContent = isFood ? 'Koupené přesunout do Doma' : 'Uklidit z\u00a0košíku';
+    putAway.className = left ? '' : 'primary';
+    putAway.disabled = !isOnline;
+    putAwayNote.textContent = !isOnline ? 'Uklidit nákup půjde, až bude spojení.'
+      : isFood && isOwn ? 'Suroviny na večeře přejdou do Doma, co se přidalo ručně, jen zmizí.' : '';
+    putAwayNote.hidden = !putAwayNote.textContent;
+  };
+
+  const drawNothing = ({ left, bought }) => {
+    nothing.hidden = left > 0 || bought > 0;
+    if (nothing.hidden) return;
+    nothing.replaceChildren(...(page.items.length
+      ? ['Všechno potřebné na večeře je doma.']
+      : ['Seznam se skládá z\u00a0naplánovaných večeří a\u00a0z\u00a0toho, co sem připíšete. ',
+        h('a', { href: `#/tyden/${page.monday}` }, 'Otevřít jídelníček')]));
+  };
+
+  let week = '';
+  const drawHeader = () => {
+    const now = `${page.monday} ${page.current}`;
+    if (week !== now) header.replaceChildren(weekHeader('Nákup', 'nakup', page.monday, page.current));
+    week = now;
+    const older = page.not_put_away.at(-1);
+    reminder.hidden = !older;
+    if (older && reminder.dataset.week !== older) {
+      reminder.dataset.week = older;
+      reminder.replaceChildren(`Nákup z\u00a0týdne od ${dayMonth(older)} ještě není uklizený. `,
+        h('a', { href: `#/nakup/${older}` }, 'Uklidit'));
+    }
+  };
+
+  /** When the row with the focus leaves, the next one gets it. */
+  const withFocus = (draw) => {
+    const active = document.activeElement;
+    const boxes = [...content.querySelectorAll('li input')];
+    const next = boxes.slice(boxes.indexOf(active) + 1).map((box) => box.dataset.focus);
+    draw();
+    if (!boxes.includes(active) || document.activeElement !== document.body) return;
+    const now = new Map([...content.querySelectorAll('li input')].map((box) => [box.dataset.focus, box]));
+    now.get(next.find((id) => now.has(id)))?.focus({ preventScroll: true });
+  };
+
+  /** Shows the page with the changes made here. Rows in view stay where they are. */
+  const refresh = () => {
+    if (!page) return;
+    // The lines of another week tell nothing.
+    if (drawn !== page.monday) [lines, held, drawn] = [[], [], page.monday];
+    const before = lines;
+    lines = linesOf(page, shop.entries(page));
+    const ticked = newlyBought(before, lines);
+    if (ticked.length) {
+      held = [...held.filter((line) => !ticked.some((other) => other.id === line.id)), ...ticked];
+    }
+    shown = sorted(page, lines, held);
+    const draw = () => {
+      drawHeader();
+      drawNothing(shown);
+      drawDepartments(shown.departments);
+      drawBasket(shown);
+      missingRows(missingList, page.without_ingredients);
+      const stocked = shown.home;
+      homeRows(homeList, stocked);
+      homeTitle.textContent = `Doma už je (${stocked.length})`;
+      home.hidden = !stocked.length;
+      missing.hidden = !page.without_ingredients.length;
+      share.hidden = !shown.left;
+      staples.draw(shop.status().problem ? [] : page.staples);
+    };
+    const rows = sliding(content, () => withFocus(draw));
+    if (rows.size) moved = { rows, at: performance.now() };
+    drawStatus();
+    if (held.length) release.after(HELD_MS, letGo);
+  };
+  const drawStatus = () => {
+    const text = said || statusText(shown, shop.status());
+    if (status.textContent !== text) status.textContent = text;
+  };
+  const letGo = () => {
+    held = [];
+    refresh();
+  };
+
+  const release = calmOf(content);
+  const news = calmOf(content);
+  let isOpen = false;
+  let wasShown = false;
+  let latest = null;
+  const update = ({ page: fresh }) => {
+    if (wasShown && !content.isConnected) {
+      shop.leave();
+      return;
+    }
+    if (!isOpen) {
+      page = fresh ?? page;
+      return;
+    }
+    if (fresh) latest = fresh;
+    if (shown) drawStatus();
+    news.after(CALM_MS, () => {
+      page = latest ?? page;
+      refresh();
+    });
+  };
+
+  // ── the first look ──────────────────────────────────────────────────────
+
+  shop.watch(asked, { update, refused: (messages) => notice(messages[0]) });
+  const known = shop.known(asked);
+  const { problem } = shop.status();
+  const first = shop.sync();
+  // Whoever has to log in would only see the list for a moment.
+  if (known && problem !== 'login') await Promise.race([first, wait(problem === 'offline' ? 0 : PATIENCE_MS)]);
+  else await first;
+  page ??= known;
+  if (!page) throw shop.status().problem === 'offline' ? new Unreachable() : new ApiError('Server má potíže. Zkus to za chvíli znovu.');
+  // An error that comes later is one of the page that is already open.
+  first.then();
+  refresh();
+  isOpen = true;
+  requestAnimationFrame(() => { wasShown = true; });
   return content;
 }
