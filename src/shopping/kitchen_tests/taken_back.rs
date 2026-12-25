@@ -257,18 +257,22 @@ fn a_spoon_is_not_there_after_a_dinner_that_went_without() {
 }
 
 #[test]
-fn a_dinner_that_went_without_did_not_have_what_was_bought_after_it() {
+fn a_dinner_that_went_without_had_what_lay_in_a_basket_that_was_filled_again() {
+    const BROCCOLI: &str = "1 brokolice";
     let mut home = Home::new();
-    home.plan(0, Who::Family, "300 g rýže");
-    let mark = home.buy(0, "rýže");
+    home.plan(0, Who::Family, BROCCOLI);
+    home.buy(0, "brokolice");
     home.today = 1;
-    home.untick(0, "rýže", &[&mark]);
+    home.put_away(0);
+    home.plan(1, Who::Family, BROCCOLI);
+    let mark = home.buy(0, "brokolice");
     home.today = 2;
-    home.plan(3, Who::Family, "300 g rýže");
-    home.buy(0, "rýže");
-    home.today = 4;
-    let meal = home.planned(3).and_then(|day| day.meal_id);
-    home.send(json!({ "kind": "uncooked", "date": Home::day(3), "meal_id": meal }));
-    home.plan(5, Who::Family, "300 g rýže");
-    assert_eq!(home.lines(0), ["rýže 300 g BASKET"]);
+    home.untick(0, "brokolice", &[&mark]);
+    home.plan(3, Who::Family, BROCCOLI);
+    home.buy(0, "brokolice");
+    // Nobody cooked on Monday, so Tuesday had that one. The basket has only what is new.
+    let meal = home.planned(0).and_then(|day| day.meal_id);
+    home.send(json!({ "kind": "uncooked", "date": Home::day(0), "meal_id": meal }));
+    home.plan(4, Who::Family, BROCCOLI);
+    assert_eq!(home.lines(0), ["brokolice 1× BUY", "brokolice 1× BASKET"]);
 }

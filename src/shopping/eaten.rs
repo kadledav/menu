@@ -113,16 +113,11 @@ fn is_only_lacked(part: &Part) -> bool {
 }
 
 /// Another dinner that went without had this instead, as nobody bought what it was thought to
-/// be cooked from, unless this was bought after it. Tells whether nothing is left to come back.
+/// be cooked from. Maybe this was bought after it: then it is asked for once too often. Tells
+/// whether nothing is left to come back.
 fn is_all_for_others(store: &Store, eaten: &mut Eaten) -> Result<bool, AppError> {
     let mut is_any_taken = false;
-    let basket = basket_of(store, eaten)?;
     for mut other in store.lacked(&eaten.key)? {
-        if let Some(tick) = &basket
-            && !is_any_bought_by(store, tick, other.day)?
-        {
-            continue;
-        }
         let amounts = &mut eaten.part.supply.amounts;
         let part = common(amounts, &other.part.lacked);
         if other.day == eaten.day || part.is_empty() {

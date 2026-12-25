@@ -442,6 +442,12 @@ až po večeři, změní se tím i to, co se podle aplikace snědlo.
 Další známé omezení: když telefon ohlásí nákup se zpožděním, z nákupu se mezitím vařilo
 a pak jeho zaškrtnutí zrušíte, může na seznamu chybět tolik, kolik ty večeře snědly.
 
+Když zrušíte zaškrtnutí, z kterého se už vařilo, a potom řeknete, že se nevařila jiná
+večeře, může si aplikace říct o jídlo navíc, i když ho máte doma.
+
+Když jídlo odeberete z kuchyně ručně, aplikace může myslet, že kus z něj ještě leží
+v košíku. Stává se to vzácně, hlavně po „Nakonec jsme nevařili“ nebo po opožděném nákupu.
+
 ## Zápis ingrediencí
 
 Jedna ingredience na řádek, množství na začátku nebo na konci:
