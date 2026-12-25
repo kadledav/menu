@@ -2,12 +2,14 @@
 
 import { Conflict, post } from '../api.js';
 import { dotted, h, icon, lookAt, notice, redraw, sheet } from '../dom.js';
-import { addDays, dayMonth, daysAsObject, forWhom, fromDay, listed, minutes, outOf, plural, shortDay, tied, weekday } from '../format.js';
+import { addDays, dayMonth, daysAsObject, forWhom, fromDay, minutes, outOf, plural, shortDay, tied, weekday } from '../format.js';
 import { thumb } from '../photo.js';
 import {
   agreed, dropWalk, ending, isClash, isDecided, isOfferValid, keepWalk, losesDinner, question, review, whatChanged,
   withChange, withDay, withOpened, withOurs, withRefused, withTheirs, withoutRefused,
 } from '../walk.js';
+import { sayDoubles } from './doubles.js';
+import { clashOf } from './meatless.js';
 import { changed } from './move.js';
 import { mealSelect, notForKids, offerPlate, refuse, takeBack, undoButton } from './offer.js';
 import { leaveUndo } from './undo.js';
@@ -52,7 +54,9 @@ export function walkScreen({ body, today, showSetup }) {
   const show = async (next) => {
     if (next.at === null) {
       const week = await post('/planning/review', {
-        days: [0, 1, 2, 3, 4, 5, 6].map((day) => ({ date: addDays(next.monday, day), meal_id: null })),
+        days: [0, 1, 2, 3, 4, 5, 6].map((offset) => addDays(next.monday, offset)).map((date) => ({
+          date, meal_id: next.days.find((day) => day.date === date && day.state === 'meal')?.offer.meal.id ?? null,
+        })),
       });
       keep(next);
       redraw(body, overview(week));
@@ -65,8 +69,8 @@ export function walkScreen({ body, today, showSetup }) {
       redraw(body, card(0));
       return;
     }
-    const { suggestion, refused_fit: refusedFit } = await post('/planning/offer', question(next, day.date));
-    keep(withChange(next, { offer: suggestion }));
+    const { suggestion, refused_fit: refusedFit, is_meatless: isMeatless } = await post('/planning/offer', question(next, day.date));
+    keep(withChange(next, { offer: suggestion, is_meatless: isMeatless }));
     redraw(body, card(refusedFit));
   };
 
@@ -124,7 +128,7 @@ export function walkScreen({ body, today, showSetup }) {
   };
 
   const card = (refusedFit) => {
-    const { date, who, state, offer, undo, planned, theirs } = walk.days[walk.at];
+    const { date, who, state, offer, undo, planned, theirs, is_meatless: isMeatless } = walk.days[walk.at];
     // A day without a plan has nothing to be left as it is: nobody cooks, or nobody chose it.
     const isTaken = Boolean(planned || theirs);
     const chip = (key, label, onclick) => h('button', { class: 'chip', 'data-focus': key, onclick }, label);
@@ -137,10 +141,10 @@ export function walkScreen({ body, today, showSetup }) {
         h('div', {},
           h('p', { class: 'walk-day' }, `${weekday(date)} ${dayMonth(date)}`),
           h('p', { class: 'meta' }, dotted(
-            !walk.single && outOf(walk.at + 1, walk.days.length), forWhom(who), STATES[state]))),
+            !walk.single && outOf(walk.at + 1, walk.days.length), forWhom(who), isMeatless && 'bez masa', STATES[state]))),
         undo.length > 0 && undoButton(undo.at(-1), step(undoLast))),
       theirs && h('p', { class: 'meta theirs' }, `Někdo jiný tam dal: ${planOf(theirs)}`),
-      offer ? offerPlate(offer) : nothingLeft(refusedFit, who),
+      offer ? offerPlate(offer) : nothingLeft(refusedFit, who, isMeatless),
       offer
         ? h('div', { class: 'actions' },
           h('button', {
@@ -160,11 +164,12 @@ export function walkScreen({ body, today, showSetup }) {
     ];
   };
 
-  const nothingLeft = (refusedFit, who) => h('div', { class: 'plate offer', 'aria-live': 'polite' },
+  const nothingLeft = (refusedFit, who, isMeatless) => h('div', { class: 'plate offer', 'aria-live': 'polite' },
     h('h1', {}, refusedFit ? 'Nic dalšího už není' : 'Na tenhle den se nic nehodí'),
     h('p', { class: 'meta' }, refusedFit
       ? `Zbývá jen to, na co nebyla chuť: ${plural(refusedFit, 'jídlo', 'jídla', 'jídel')}.`
-      : `Všechna jídla${who === 'family' ? ', která jedí i děti,' : ''} už jsou v jiném dni.`));
+      : isMeatless ? 'Víc jídel bez masa v\u00a0seznamu není.'
+        : `Všechna jídla${who === 'family' ? ', která jedí i děti,' : ''} už jsou v jiném dni.`));
 
   // ── overview ───────────────────────────────────────────────────────────
 
@@ -174,9 +179,9 @@ export function walkScreen({ body, today, showSetup }) {
     return [
       h('h1', {}, 'Přehled týdne'),
       h('p', { class: 'meta' }, ENDINGS[end]),
-      h('ol', { class: 'week overview' }, week.filter(({ past }) => !past).map(({ now, eaters }) => {
+      h('ol', { class: 'week overview' }, week.filter(({ past }) => !past).map(({ now, eaters, clash }) => {
         const at = walk.days.findIndex((day) => day.date === now.date);
-        return row(now, eaters, walk.days[at], at);
+        return row(now, eaters, walk.days[at], at, clash);
       })),
       h('div', { class: 'dock' },
         unsettled.length > 0 && h('p', { class: 'meta' }, `Nejdřív vyberte, co platí na ${daysAsObject(unsettled)}.`),
@@ -189,15 +194,17 @@ export function walkScreen({ body, today, showSetup }) {
 
   /**
    * A day as it is going to be: from the walk, or else as it is planned `now`.
-   * `eaters` will most likely be there if it is cooked after all.
+   * `eaters` will most likely be there if it is cooked after all. `ourClash` is of the
+   * meal of the walk, see `clashOf`.
    */
-  const row = (now, eaters, day, at) => {
+  const row = (now, eaters, day, at, ourClash) => {
     const isOurs = Boolean(day) && isDecided(day);
     const isUnsettled = Boolean(day) && isClash(day);
     const isLost = !isOurs && losesDinner(walk, now);
     const { who, meal } = isOurs
       ? { who: day.state === 'nobody' ? 'nobody' : day.who, meal: day.state === 'meal' && day.offer.meal }
       : { who: now.who, meal: !isLost && now.meal };
+    const says = meal && clashOf(isOurs ? { clash: ourClash } : now);
     const open = day
       ? () => show(withOpened(walk, at))
       : () => show(withDay(walk, now, eaters));
@@ -210,7 +217,9 @@ export function walkScreen({ body, today, showSetup }) {
         }, meal ? tied(meal.name) : who === 'nobody' ? 'Nevaříme' : 'Zatím nic'),
         isLost && h('small', {}, `odpadne ${tied(now.meal.name)} ${fromDay(now.cooked_on)}`),
         meal && h('small', {}, dotted(
-          isOurs ? meal.tip && 'nové jídlo' : 'už naplánováno', forWhom(who), (isOurs || !now.cooked_on) && minutes(meal.minutes)))),
+          isOurs ? meal.tip && 'nové jídlo' : 'už naplánováno', forWhom(who), (isOurs || !now.cooked_on) && minutes(meal.minutes),
+          now.is_meatless && !says && 'bez masa')),
+        says && h('small', {}, says)),
       isUnsettled ? clash(day) : icon('edit'));
   };
 
@@ -254,8 +263,7 @@ export function walkScreen({ body, today, showSetup }) {
       notice(isSaved);
       return;
     }
-    const says = [isSaved, ...answer.doubles.map(({ name, days }) =>
-      `Dvakrát v něm teď je: ${name} (${listed(days.map(weekday))}).`)].join(' ');
+    const says = [isSaved, ...sayDoubles(answer.doubles)].join(' ');
     leaveUndo(changed(says, answer));
   };
 

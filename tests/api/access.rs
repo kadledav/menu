@@ -138,6 +138,7 @@ async fn a_list_of_meals_goes_without_recipes_to_who_wants_it_so() {
             "base",
             "protein",
             "taste",
+            "meatless",
             "slug",
             "photo",
             "name",
@@ -171,5 +172,89 @@ async fn a_list_of_meals_goes_without_recipes_to_who_wants_it_so() {
         let mut left = ids(&before);
         left.retain(|other| other != id);
         assert_eq!(ids(&after), left, "{list}");
+    }
+}
+
+/// The video of the help, or a part of it, as a phone asks for it.
+async fn video(method: &str, headers: &[(&str, &str)]) -> axum::response::Response {
+    let mut request = Request::builder()
+        .method(method)
+        .uri("/video/help.mp4")
+        .header(header::HOST, HOST);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let request = request.body(Body::empty()).expect("a request");
+    let app = Client::new().app;
+    app.oneshot(request).await.expect("infallible")
+}
+
+async fn bytes(answer: axum::response::Response) -> Vec<u8> {
+    let body = answer.into_body().collect().await.expect("a body");
+    body.to_bytes().to_vec()
+}
+
+#[tokio::test]
+async fn a_video_is_sent_in_the_parts_that_safari_asks_for() {
+    let whole = video("GET", &[]).await;
+    assert_eq!(whole.status(), StatusCode::OK);
+    assert_eq!(whole.headers()[header::CONTENT_TYPE], "video/mp4");
+    assert_eq!(whole.headers()[header::ACCEPT_RANGES], "bytes");
+    assert_eq!(whole.headers()[header::CACHE_CONTROL], "no-cache");
+    let whole = bytes(whole).await;
+    let length = whole.len();
+    assert_eq!(&whole[4..8], b"ftyp");
+
+    // Safari begins with these two bytes and plays nothing without a 206.
+    for (range, from, to) in [
+        ("bytes=0-1".to_owned(), 0, 2),
+        ("bytes=1000-".to_owned(), 1000, length),
+        (format!("bytes=20000-{}", length + 5), 20000, length),
+        ("bytes=-500".to_owned(), length - 500, length),
+    ] {
+        let part = video("GET", &[("range", &range)]).await;
+        assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT, "{range}");
+        let headers = part.headers();
+        assert_eq!(headers[header::CONTENT_TYPE], "video/mp4");
+        let said = format!("bytes {from}-{}/{length}", to - 1);
+        assert_eq!(headers[header::CONTENT_RANGE], said);
+        assert_eq!(bytes(part).await, whole[from..to], "{range}");
+    }
+
+    let past = video("GET", &[("range", &format!("bytes={length}-"))]).await;
+    assert_eq!(past.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    let said = format!("bytes */{length}");
+    assert_eq!(past.headers()[header::CONTENT_RANGE], said);
+    assert!(bytes(past).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_range_that_cannot_be_kept_gets_the_whole_video() {
+    for (method, headers) in [
+        ("GET", vec![("range", "bytes=0-1,5-6")]),
+        (
+            "GET",
+            vec![("range", "bytes=0-1"), ("if-range", "\"older\"")],
+        ),
+        ("HEAD", vec![("range", "bytes=0-1")]),
+    ] {
+        let answer = video(method, &headers).await;
+        assert_eq!(answer.status(), StatusCode::OK, "{method} {headers:?}");
+        assert!(!answer.headers().contains_key(header::CONTENT_RANGE));
+    }
+}
+
+#[tokio::test]
+async fn pages_may_play_only_what_the_app_itself_has() {
+    let answer = video("GET", &[]).await;
+    let policy = answer.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .expect("text");
+    let parts: Vec<&str> = policy.split(';').map(str::trim).collect();
+    assert!(parts.contains(&"default-src 'none'"));
+    assert!(parts.contains(&"media-src 'self'"));
+    for part in parts {
+        let (_, from) = part.split_once(' ').expect("sources");
+        assert!(["'self'", "'none'"].contains(&from), "{part}");
     }
 }

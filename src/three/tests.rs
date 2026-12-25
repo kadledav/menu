@@ -56,6 +56,7 @@ impl Home {
             use_up: false,
             new_dishes: false,
             exclude: HashSet::new(),
+            is_meatless: None,
         };
         change(&mut request);
         offers(&self.0, &request, TODAY, || random).expect("offers")

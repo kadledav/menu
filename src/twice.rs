@@ -8,7 +8,7 @@ use serde::Deserialize;
 
 use crate::dates::days_between;
 use crate::error::AppError;
-use crate::moving::{Move, Shown, exchange, move_apart};
+use crate::moving::{Move, Shown, exchange, make_way, move_apart};
 use crate::planner::{eaters, find, is_free, portions_kept, refuse_past, revision};
 use crate::store::{Meal, PlanDay, Store, Twice};
 use crate::text::fold;
@@ -117,6 +117,55 @@ pub fn cook_once(store: &Store, wish: &Once, today: Date) -> Result<(), AppError
     }
 }
 
+/// Some of a dinner of the past was left, and tonight they eat the rest.
+#[derive(Debug, Deserialize)]
+pub struct Rest {
+    pub cooked: Date,
+    pub meal_id: i64,
+    /// Today as the page showed it. Its dinner makes way.
+    pub on: Shown,
+}
+
+/// To be run atomically. It was cooked for those who ate then, so nothing more is taken from
+/// what is at home.
+pub fn eat_rest(store: &Store, wish: &Rest, today: Date) -> Result<(), AppError> {
+    let on = wish.on;
+    refuse_past(on.date, today)?;
+    if on.date != today || !is_in_time(wish.cooked, today) {
+        return Err(AppError::invalid(
+            "Dojídat se dá jen dnes a do tří dnů po vaření.",
+        ));
+    }
+    let plan = store.plan()?;
+    let is_left = |day: &&PlanDay| has_rest(day) && day.meal_id == Some(wish.meal_id);
+    let dinner = find(&plan, wish.cooked).filter(is_left);
+    let (Some(dinner), true) = (dinner, on.revision == revision(find(&plan, today))) else {
+        return Err(changed_meanwhile());
+    };
+    store.note_cooked_for(wish.cooked, store.settings()?.portions_on(dinner))?;
+    make_way(store, today)?;
+    let plan = store.plan()?;
+    let evening = find(&plan, today);
+    let who = eaters(store, &plan, today)?;
+    store.set_day(&PlanDay {
+        date: today,
+        who,
+        meal_id: dinner.meal_id,
+        revision: revision(evening),
+        portions: portions_kept(evening, who),
+        twice: Twice::Again(wish.cooked),
+    })
+}
+
+/// Could some of this dinner of the past be left for another evening? Not when it has one
+/// already, or was that one itself.
+pub fn has_rest(dinner: &PlanDay) -> bool {
+    match dinner.twice {
+        Twice::No | Twice::Cooked { again: None, .. } => true,
+        Twice::Cooked { .. } | Twice::Again(_) => false,
+    }
+}
+
 fn changed_meanwhile() -> AppError {
     AppError::conflict(
         "Jídelníček mezitím změnil někdo jiný, proto se nic nezměnilo. Teď vidíte, co platí.",
@@ -129,7 +178,7 @@ pub fn good_until(cooked: Date) -> Date {
 }
 
 /// Is that evening late enough for a dish cooked on that day, and early enough?
-fn is_in_time(cooked: Date, evening: Date) -> bool {
+pub fn is_in_time(cooked: Date, evening: Date) -> bool {
     (1..=KEEPS_DAYS).contains(&days_between(cooked, evening))
 }
 

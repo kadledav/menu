@@ -1,6 +1,8 @@
-// Three dinners at once: a tap on a photo decides, and a child can point at one.
+// Three dinners at once: a tap on a photo decides, and a child can point at one. Both
+// phones offer the same ones; the server says which.
 
-import { post } from '../api.js';
+import { ApiError, Conflict, get, post, put } from '../api.js';
+import { dropSent, keepSent, untoldSent } from '../asked.js';
 import { dotted, h } from '../dom.js';
 import { foodFor, foodTaken, minutes, tied } from '../format.js';
 import { photo, thumb } from '../photo.js';
@@ -23,8 +25,52 @@ function plate({ meal, ...food }, isFirst, onclick) {
 
 export const idsOf = (offers) => offers.map(({ meal }) => meal.id);
 
-/** Those of the `meals` that can still be had tonight, with what is true of them now. */
-export const shownAgain = async (meals, who) => (await post('/today/three/shown', { meals, who })).offers;
+/** What the offers went by, as the answers of the screen Dnes. */
+const answersOf = ({ who, max_minutes: time, prefer_at_home: isHome, use_up: usesUp, new_dishes: isNew }) => ({
+  who, time: String(time ?? ''), home: usesUp ? 'use_up' : isNew ? 'new' : isHome ? 'yes' : 'no',
+});
+const shownAs = ({ number, is_sent: isSent, offers, ...by }) => ({ number, isSent, offers, answers: answersOf(by) });
+
+/** What either phone offers for tonight, as it is now, or null. */
+export async function sharedThree() {
+  const three = await get('/today/three');
+  return three && shownAs(three);
+}
+
+/**
+ * Other dinners for both phones by this `wish`, in place of those with the number
+ * `insteadOf`; with `meals` just these. When the other phone was faster, `isOthers` and the
+ * three are what it brought. They are null when nothing fits.
+ */
+export async function openThree(wish, insteadOf, { meals = null, isSent = false } = {}) {
+  const { three, is_others: isOthers } = await put('/today/three', { ...wish, instead_of: insteadOf, meals, is_sent: isSent });
+  return { three: three && shownAs(three), isOthers };
+}
+
+/** Nobody is asked about them any more. */
+export const closeThree = (number) => post('/today/three/close', { number });
+
+/** Somebody else is asked about these. Without a connection the server hears of it later. */
+export async function tellSent(date, number) {
+  keepSent(date, number);
+  try {
+    await post('/today/three/sent', { number });
+  } catch (error) {
+    if (error instanceof Conflict) dropSent();
+    if (error instanceof Conflict || !(error instanceof ApiError)) throw error;
+    return;
+  }
+  dropSent();
+}
+
+/** Tells the server what it did not hear of. Other ones may be offered by now. */
+export async function tellSentAgain(date) {
+  const number = untoldSent(date);
+  if (number === null) return;
+  await tellSent(date, number).catch((error) => {
+    if (!(error instanceof Conflict)) throw error;
+  });
+}
 
 /** An answer that can be taken back, as `refuse` of one offer. */
 export async function refuseThree(offers) {

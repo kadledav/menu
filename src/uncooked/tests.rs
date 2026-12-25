@@ -11,6 +11,7 @@ use crate::stock;
 use crate::store::{MealData, Settings, Taste};
 use crate::taste;
 
+mod tonight;
 mod two_evenings;
 
 /// Two adults and two children who eat as much, and what their phones send. Days are
@@ -550,7 +551,8 @@ fn taking_it_back_leaves_no_trace_whatever_happened_before() {
         "500 g mleté maso\n1 cibule\nrýže",
         "200 g máslo\n3 ks vejce",
     ];
-    for seed in 0..60_u64 {
+    // To a free evening, or tonight over whatever is planned.
+    for (seed, is_tonight) in (0..60_u64).flat_map(|seed| [(seed, false), (seed, true)]) {
         let mut state = seed;
         let mut below = |limit: usize| {
             state = state
@@ -594,12 +596,26 @@ fn taking_it_back_leaves_no_trace_whatever_happened_before() {
         };
         let past = past.max(0);
         let before = (home.pantry(), home.baskets(), seen(&home));
-        let to = home.evening(past).expect("a dinner").free;
+        // Whom an evening without a dinner is for is not said by anybody.
+        let week = |home: &Home| {
+            let days = (0..14).map(|offset| home.at(offset));
+            days.map(|(who, meal)| meal.map(|meal| (who, meal)))
+                .collect::<Vec<_>>()
+        };
+        let planned = week(&home);
+        let evening = home.evening(past).expect("a dinner");
+        let tonight = evening.tonight.filter(|_| is_tonight);
+        let to = match tonight {
+            Some(_) => Some(day(home.today)),
+            None => evening.free,
+        };
         let refused = home.send(json!({
             "kind": "uncooked", "date": day(past), "meal_id": meal, "to": to,
+            "over": tonight.map(|tonight| tonight.revision),
         }));
         assert_eq!(refused, None, "seed {seed}");
         home.take_back(past, meal);
+        assert_eq!(week(&home), planned, "seed {seed}");
         let after = (home.pantry(), home.baskets(), seen(&home));
         assert_eq!(after.1, before.1, "seed {seed}");
         assert_eq!(after.0, before.0, "seed {seed}");

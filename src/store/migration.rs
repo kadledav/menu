@@ -256,6 +256,24 @@ impl Store {
         Ok(())
     }
 
+    /// From version 0.8. Both phones offer the same dinners for an evening, and one can be
+    /// without meat.
+    pub(super) fn migrate_from_9(&self) -> Result<(), AppError> {
+        self.db.execute_batch(
+            "CREATE TABLE shared_three (
+                 id      INTEGER PRIMARY KEY CHECK (id = 1),
+                 number  INTEGER NOT NULL,
+                 date    TEXT NOT NULL,
+                 offered TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE meatless_evening (
+                 date TEXT PRIMARY KEY
+             ) STRICT;
+             ALTER TABLE meal ADD COLUMN meatless INTEGER;",
+        )?;
+        Ok(())
+    }
+
     /// From version 0.2. There are tips, meals that are alike and refusals, and
     /// the portions follow from the people of the household.
     pub(super) fn migrate_from_2(&self) -> Result<(), AppError> {
@@ -362,6 +380,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use rusqlite::Connection;
+    use serde::de::IgnoredAny;
 
     use super::*;
     use crate::food::Food;
@@ -378,6 +397,7 @@ mod tests {
     const OLD_5: &str = include_str!("../../tests/v0.5.0.sql");
     const OLD_6: &str = include_str!("../../tests/v0.6.0.sql");
     const OLD_7: &str = include_str!("../../tests/v0.7.0.sql");
+    const OLD_8: &str = include_str!("../../tests/v0.8.0.sql");
 
     fn old(dump: &str) -> Connection {
         let db = Connection::open_in_memory().expect("in-memory database");
@@ -882,7 +902,7 @@ mod tests {
         // One fails in the last step, the other comes from a newer version.
         for (change, is_newer) in [
             ("UPDATE bought SET since = 'nikdy'", false),
-            ("PRAGMA user_version = 10", true),
+            ("PRAGMA user_version = 11", true),
         ] {
             let db = Connection::open(&file).expect("a file");
             db.execute_batch(OLD).expect("the old database");
@@ -930,7 +950,12 @@ mod tests {
 
         let monday = date("2026-12-28");
         assert!(store.eaten_on(monday).expect("foods").is_empty());
-        assert!(store.uncooked(monday).expect("an answer").is_none());
+        assert!(
+            store
+                .uncooked::<IgnoredAny>(monday)
+                .expect("an answer")
+                .is_none()
+        );
         // Dinners eaten before the new version can be given back as well.
         let today = date("2026-12-31");
         crate::shopping::note_eaten(&store, today).expect("noted");
@@ -940,5 +965,69 @@ mod tests {
         let mut given_back: Vec<_> = given_back.iter().map(|food| food.name.as_str()).collect();
         given_back.sort_unstable();
         assert_eq!(given_back, ["rýže", "sýr"]);
+    }
+
+    #[test]
+    fn a_household_of_version_0_8_loses_nothing_and_can_offer_the_same_on_both_phones() {
+        let db = old(OLD_8);
+        let all = |db: &Connection| -> Vec<String> {
+            let tables: Vec<String> = db
+                .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT IN ('shared_three', 'meatless_evening') AND name NOT LIKE 'sqlite%'")
+                .expect("a query")
+                .query_map([], |row| row.get(0))
+                .expect("tables")
+                .collect::<Result<_, _>>()
+                .expect("tables");
+            let rows = |table: String| -> String {
+                let columns: String = db
+                    .prepare("SELECT group_concat(name) FROM pragma_table_info(?1) WHERE (?1, name) <> ('meal', 'meatless')")
+                    .expect("a query")
+                    .query_row([&table], |row| row.get(0))
+                    .expect("columns");
+                let mut query = db
+                    .prepare(&format!("SELECT {columns} FROM {table}"))
+                    .expect("a query");
+                let columns = query.column_count();
+                let rows: Vec<String> = query
+                    .query_map([], |row| {
+                        let values =
+                            (0..columns).map(|at| row.get::<_, rusqlite::types::Value>(at));
+                        Ok(format!("{:?}", values.collect::<Vec<_>>()))
+                    })
+                    .expect("rows")
+                    .collect::<Result<_, _>>()
+                    .expect("rows");
+                format!("{table}: {rows:?}")
+            };
+            tables.into_iter().map(rows).collect()
+        };
+        let before = all(&db);
+        assert!(before.len() > 15);
+        let store = Store::prepare(db).expect("migrated again");
+        assert_sound(&store);
+        assert_eq!(all(&store.db), before);
+        assert!(store.shared_three::<i64>().expect("read").is_none());
+        // Nobody said anything of meat.
+        let said = store.meals().expect("meals").into_iter();
+        assert!(said.map(|meal| meal.meatless).all(|said| said.is_none()));
+        let evenings = store.meatless_evenings(date("2026-01-01"));
+        assert!(evenings.expect("read").is_empty());
+
+        // What was done that evening can be taken back still: a hurry, and before it a dinner
+        // that was not cooked and got the next evening.
+        let today = date("2026-12-31");
+        let waiting = crate::hurry::waiting(&store, today).expect("read");
+        assert_eq!(waiting.expect("a dinner").meal.id, 3);
+        let shown = crate::moving::Shown {
+            date: today,
+            revision: 3,
+        };
+        crate::hurry::take_back(&store, shown, today).expect("taken back");
+        crate::uncooked::take_back(&store, date("2026-12-29"), 2, today).expect_err("eaten");
+        let day_before = date("2026-12-30");
+        crate::uncooked::take_back(&store, date("2026-12-29"), 2, day_before).expect("taken back");
+        let plan = store.plan().expect("a plan");
+        let meals = plan.iter().map(|day| day.meal_id).collect::<Vec<_>>();
+        assert_eq!(meals[..5], [Some(1), Some(2), None, Some(3), Some(4)]);
     }
 }

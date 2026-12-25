@@ -5,7 +5,7 @@ use crate::twice;
 
 impl Home {
     /// The dish of the day `cooked` is for that evening, too.
-    fn again(&self, offset: i32, cooked: i32, meal: i64) {
+    pub(super) fn again(&self, offset: i32, cooked: i32, meal: i64) {
         let plan = self.store.plan().expect("a plan");
         let second = PlanDay {
             date: day(offset),
@@ -19,7 +19,7 @@ impl Home {
     }
 
     /// When the dinner of a day was cooked, if that was before.
-    fn cooked_on(&self, offset: i32) -> Option<Date> {
+    pub(super) fn cooked_on(&self, offset: i32) -> Option<Date> {
         let plan = self.store.plan().expect("a plan");
         match find(&plan, day(offset))?.twice {
             Twice::Again(cooked) => Some(cooked),

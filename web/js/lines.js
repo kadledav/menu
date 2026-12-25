@@ -114,6 +114,8 @@ const together = (home, rest, page) => {
     quantity: [home.quantity, rest?.quantity].filter(Boolean).join(' + ') || null,
     at_home: false,
     maybe_home: false,
+    // What is bought again may be for a dinner of the next days.
+    too_early_for: [],
   };
   return { ...line, id: idToBuy(line), tonight: wholeTonight(line, page) };
 };
@@ -258,7 +260,7 @@ export function onlyTonight(lines) {
     if (!isToBuy(line) || ((isTonight || line.own.length) && !(line.for_dinners && tonight?.rest))) return [line];
     if (!isTonight && !line.own.length) return [];
     const { need, days, meals, quantity } = tonight;
-    return [{ ...line, need, days, meals, quantity, for_dinners: isTonight, already: null, isPart: true }];
+    return [{ ...line, need, days, meals, quantity, for_dinners: isTonight, already: null, too_early_for: [], isPart: true }];
   });
 }
 

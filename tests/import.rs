@@ -512,3 +512,35 @@ async fn wrong_categories_stop_the_import_before_it_starts() {
     assert!(!ok && said.contains("neexistuje.json"), "{said}");
     assert!(stored(&folder).is_empty());
 }
+
+#[tokio::test]
+async fn a_recipe_can_say_that_it_is_without_meat() {
+    let folder = Folder::new("import-meatless");
+    let server = start(&folder).await;
+    let mut soup = meal("kulajda", "Kulajda", None);
+    soup["meatless"] = json!(true);
+    folder.write_meals(&json!([soup, meal("gulas", "Guláš", None)]));
+    let (ok, said) = import(&folder.0, &server, &[]).await;
+    assert!(ok, "{said}");
+    let known = || -> Vec<Option<bool>> {
+        let meals = stored(&folder).into_iter();
+        meals.map(|meal| meal.meatless).collect()
+    };
+    assert_eq!(known(), [None, Some(true)]);
+
+    // Without the field nothing changes, and null goes by the ingredients again.
+    folder.write_meals(&json!([meal("kulajda", "Kulajda", None)]));
+    let (ok, said) = import(&folder.0, &server, &["--update"]).await;
+    assert!(ok && said.contains("beze změny: 1"), "{said}");
+    assert_eq!(known(), [None, Some(true)]);
+    soup["meatless"] = json!(null);
+    folder.write_meals(&json!([soup]));
+    let (ok, said) = import(&folder.0, &server, &["--update"]).await;
+    assert!(ok && said.contains("přepsáno: 1"), "{said}");
+    assert_eq!(known(), [None, None]);
+
+    soup["meatless"] = json!("ano");
+    folder.write_meals(&json!([soup]));
+    let (ok, said) = import(&folder.0, &server, &[]).await;
+    assert!(!ok && said.contains("meatless"), "{said}");
+}

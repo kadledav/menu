@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Answer, Shared, random};
+use crate::changing::Done;
 use crate::error::AppError;
 use crate::hurry::{self, Found, Hurry};
 use crate::moving::Shown;
@@ -15,8 +16,9 @@ use crate::planner::SuggestRequest;
 use crate::store::{Taste, Who};
 use crate::swapping::{self, Swap};
 use crate::taste;
-use crate::three;
+use crate::three::{self, Open, Opened, SharedThree};
 use crate::today::{self, Today};
+use crate::twice::{Rest, eat_rest};
 use crate::uncooked::{self, Evening};
 
 pub async fn today(State(app): Shared) -> Answer<Today> {
@@ -30,6 +32,47 @@ pub async fn swaps(State(app): Shared) -> Answer<Vec<Swap>> {
     Ok(Json(swapping::swaps(&*app.store()?, today)?))
 }
 
+/// The dinners that both phones offer for tonight, if there are any.
+pub async fn shared_three(State(app): Shared) -> Answer<Option<SharedThree>> {
+    let today = app.today();
+    Ok(Json(three::shared(&*app.store()?, today)?))
+}
+
+/// Other ones for both, or those that the other phone has brought meanwhile.
+pub async fn open_three(State(app): Shared, Json(ask): Json<Open>) -> Answer<Opened> {
+    let today = app.today();
+    let opened = app
+        .store()?
+        .atomically(|store| three::open(store, &ask, today, random))?;
+    Ok(Json(opened))
+}
+
+#[derive(Deserialize)]
+pub struct ThoseThree {
+    number: i64,
+}
+
+pub async fn sent_three(
+    State(app): Shared,
+    Json(those): Json<ThoseThree>,
+) -> Result<StatusCode, AppError> {
+    let today = app.today();
+    app.store()?
+        .atomically(|store| three::mark_sent(store, those.number, today))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn close_three(
+    State(app): Shared,
+    Json(those): Json<ThoseThree>,
+) -> Result<StatusCode, AppError> {
+    let today = app.today();
+    app.store()?
+        .atomically(|store| three::close(store, those.number, today))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// For one phone only. A page from before version 0.9 asks for it.
 pub async fn three(State(app): Shared, Json(request): Json<SuggestRequest>) -> Answer<Value> {
     let today = app.today();
     let offers = three::offers(&*app.store()?, &request, today, random)?;
@@ -42,6 +85,7 @@ pub struct ShownBefore {
     who: Who,
 }
 
+/// Also only for a page from before version 0.9.
 pub async fn three_shown(State(app): Shared, Json(before): Json<ShownBefore>) -> Answer<Value> {
     let today = app.today();
     let offers = three::shown(&*app.store()?, &before.meals, before.who, today)?;
@@ -75,6 +119,12 @@ pub async fn three_again(
     app.store()?
         .atomically(|store| three::again(store, &meals, date))?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// What was left of a dinner instead of whatever is planned for today.
+pub async fn rest(State(app): Shared, Json(wish): Json<Rest>) -> Answer<Done> {
+    let ((), done) = app.change_plan(|store, today| eat_rest(store, &wish, today))?;
+    Ok(Json(done))
 }
 
 /// Something quick instead of the planned dinner. When nothing is ready for that, nothing

@@ -78,6 +78,7 @@ fn request(date: Date) -> SuggestRequest {
         use_up: false,
         new_dishes: false,
         exclude: HashSet::new(),
+        is_meatless: None,
     }
 }
 

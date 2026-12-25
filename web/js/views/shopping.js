@@ -2,7 +2,7 @@ import { ApiError, Unreachable } from '../api.js';
 import { toBuy } from '../bunches.js';
 import { calmOf } from '../calm.js';
 import { choices, folded, h, icon, keptRows, notice } from '../dom.js';
-import { addDays, dayMonth, plural, tied, todayHere } from '../format.js';
+import { addDays, dayMonth, onDays, plural, tied, todayHere } from '../format.js';
 import {
   alwaysOf, asText, buyOf, daysOf, hadOf, isInBasket, isSame, leftForDinners, linesOf, newlyBought, onlyTonight,
   putAwayOf, sorted, stillOf, tickOf,
@@ -56,11 +56,14 @@ export async function shopping(_, asked) {
 
   // ── rows ────────────────────────────────────────────────────────────────
 
+  /** Fresh meat or fish for a dinner that is too far for it. */
+  const tooEarly = ({ too_early_for: days, bought, own }) => !bought && !own.length && days?.length > 0
+    && h('small', { class: 'later' }, `${onDays(days, page.today)}, kupte později nebo zamražte`);
   const boxRow = (line, extra) => h('li', { class: line.bought && 'bought' },
     h('label', { class: 'check' },
       h('input', { type: 'checkbox', checked: line.bought, 'data-focus': line.id, onchange: (event) => toggle(line, event) }),
       h('span', { class: 'thing' }, tied(line.name)),
-      h('span', { class: 'quantity' }, toBuy(line) ?? '')),
+      h('span', { class: 'quantity' }, toBuy(line) ?? ''), tooEarly(line)),
     extra);
   const row = (line) => boxRow(line, [
     // What somebody wrote to it has to be bought in any case.

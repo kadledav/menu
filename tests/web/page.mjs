@@ -37,7 +37,6 @@ class Element {
     this.parent = null;
   }
 
-
   get textContent() { return this.children.map((child) => child.textContent ?? child).join(''); }
   set textContent(text) { this.children = [text]; }
 

@@ -1,11 +1,14 @@
 //! A planned dinner goes to another day. When there is one already, the two
 //! change places.
 
+use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
+use crate::dates::monday_of;
 use crate::error::AppError;
-use crate::planner::{find, refuse_past, revision};
+use crate::meatless::clash;
+use crate::planner::{DayChange, change_day, find, is_free, refuse_past, revision};
 use crate::shopping;
 use crate::store::{PlanDay, Store, Twice, Who};
 use crate::twice;
@@ -143,6 +146,81 @@ pub fn bring(
         twice: dinner.twice,
     })?;
     Ok(evening.is_some())
+}
+
+/// The dinner of today makes way for another one: it goes to the next free day of this week,
+/// or away when there is none. One for two evenings is cooked on the second of them at the
+/// latest, and that one moves on when there is a free day for it. One that was cooked before
+/// goes only where it is still good.
+///
+/// Whoever was to eat today still does, and as many of them, whatever comes instead.
+pub fn make_way(store: &Store, today: Date) -> Result<(), AppError> {
+    let plan = store.plan()?;
+    let Some(day) = find(&plan, today).filter(|day| day.meal_id.is_some()) else {
+        return Ok(());
+    };
+    let again = match day.twice {
+        Twice::Cooked { again, .. } => again,
+        Twice::No | Twice::Again(_) => None,
+    };
+    let free = free_days(&plan, today).filter(|date| twice::is_good_on(day, *date));
+    let free = best_for(store, day, free.collect())?;
+    let Some(to) = free.into_iter().chain(again).min() else {
+        let change = DayChange {
+            who: day.who,
+            meal_id: None,
+            revision: day.revision,
+            portions: day.portions,
+        };
+        return change_day(store, today, &change, today).map(|_| ());
+    };
+    let shown = |date: Date| Shown {
+        date,
+        revision: revision(find(&plan, date)),
+    };
+    let away = Move {
+        from: shown(today),
+        to: shown(to),
+        nobody_cooks: false,
+    };
+    // No other dinner makes way for the second evening.
+    let taken = plan
+        .iter()
+        .filter(|day| day.date > today && day.meal_id.is_some())
+        .map(|day| day.date)
+        .chain([today]);
+    move_apart(store, &away, &taken.collect::<Vec<_>>(), today)?;
+    match find(&store.plan()?, today) {
+        Some(left) if left.meal_id.is_none() => store.set_day(&PlanDay {
+            who: day.who,
+            portions: day.portions,
+            ..*left
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The next days of this week that wait for a dinner.
+fn free_days(plan: &[PlanDay], today: Date) -> impl Iterator<Item = Date> {
+    (1..7)
+        .map(move |days| today.saturating_add(days.days()))
+        .take_while(move |date| monday_of(*date) == monday_of(today))
+        .filter(|date| is_free(plan, *date))
+}
+
+/// The first of these days, or the first when the dinner is no meat for an evening without
+/// it, when there is any.
+fn best_for(store: &Store, dinner: &PlanDay, days: Vec<Date>) -> Result<Option<Date>, AppError> {
+    let Some(id) = dinner.meal_id else {
+        return Ok(None);
+    };
+    let meal = store.meal(id)?;
+    for date in &days {
+        if clash(store, &meal, *date)?.is_none() {
+            return Ok(Some(*date));
+        }
+    }
+    Ok(days.first().copied())
 }
 
 #[cfg(test)]

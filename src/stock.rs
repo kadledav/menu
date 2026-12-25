@@ -19,6 +19,7 @@ use crate::amounts::{Amounts, add as add_amounts, common, covers, less};
 use crate::department::Department;
 use crate::error::AppError;
 use crate::food::{Food, basic_name};
+use crate::meatless::is_from_water;
 use crate::need::{Need, is_sold, needs_of};
 use crate::store::{BoughtFor, Kept, Known, PANTRY_NAME_CHARS, PantryItem, PlanDay, Store, Tick};
 use crate::supply::{SOME, Supply, Taken, has_a_spoon};
@@ -44,6 +45,9 @@ const WAITS_DAYS: i64 = 14;
 const MEAT_WAITS_DAYS: i64 = 3;
 /// The same for what is in the freezer.
 const FROZEN_WAITS_DAYS: i64 = 180;
+/// How long fish is good after it was bought. Only said while shopping: what is at home is
+/// counted by the days above.
+const FISH_KEEPS_DAYS: i64 = 2;
 
 /// A food at home as the page shows it.
 #[derive(Debug, Serialize)]
@@ -184,6 +188,23 @@ pub fn day_bought_for(
     } else {
         planned.or(told)
     }
+}
+
+/// The last day for which this can be bought today, if it is fresh meat or fish.
+pub fn keeps_fresh_until(
+    placements: &HashMap<String, String>,
+    (key, name): (&str, &str),
+    today: Date,
+) -> Option<Date> {
+    let is_fresh = Department::is_meat(placements, key, name)
+        && !Department::is_bought_frozen(name)
+        && !Department::is_cured(name);
+    let days = if is_from_water(name) {
+        FISH_KEEPS_DAYS
+    } else {
+        MEAT_WAITS_DAYS
+    };
+    is_fresh.then(|| today.saturating_add(days.days()))
 }
 
 /// Is it meat that waited too long since the day it was bought for? It is not counted

@@ -292,6 +292,9 @@ test('food at home that ran out is to be bought, together with what is to be bou
   assert.deepEqual(names(sorted(now, lines).home), ['cukr']);
   const [line] = lines.filter(({ name }) => name === 'rýže');
   assert.deepEqual([line.at_home, line.need, line.days, line.quantity], [false, { g: 300 }, ['2026-12-28', '2026-12-29'], '100 g + 200 g']);
+  // What is bought again may be for a dinner of these days, so nothing says to wait with it.
+  const later = page(home, { ...rest, too_early_for: ['2027-01-01'] });
+  assert.deepEqual(linesOf(later, [bought]).find(({ name }) => name === 'rýže').too_early_for, []);
   // It can be ticked at once.
   assert.deepEqual(split(linesOf(now, [bought, entry('t', tickOf(line, now), line)])), [['cukr'], ['rýže']]);
 

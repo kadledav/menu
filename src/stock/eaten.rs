@@ -7,6 +7,7 @@
 use jiff::civil::Date;
 
 use super::{Stock, Stocked, is_too_old, keeps_from, keeps_until, kept};
+use crate::amounts::Amounts;
 use crate::department::Department;
 use crate::error::AppError;
 use crate::food::Food;
@@ -49,6 +50,7 @@ impl Stocked {
                 use_up: self.item.use_up,
                 frozen: self.item.frozen,
                 gone: false,
+                lacked: Amounts::new(),
             },
         })
     }
@@ -169,6 +171,7 @@ mod tests {
                 use_up: false,
                 frozen,
                 gone: false,
+                lacked: Amounts::new(),
             },
         }
     }

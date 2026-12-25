@@ -28,16 +28,19 @@ use crate::changing::{DayBefore, Done, put_back};
 use crate::config::Config;
 use crate::dates::monday_of;
 use crate::error::AppError;
+use crate::meatless::{HasMeat, has_meat, unsure_foods};
 use crate::moving::{Move, move_dinner};
 use crate::need::needs_of;
 use crate::pasted;
 use crate::placing::{Place, place_meal};
 use crate::planner::{self, DayChange, DayView, FillRequest, SuggestRequest};
 use crate::recipe::{Kitchen, Recipe, recipe};
+use crate::sent::also_null;
 use crate::server::Peer;
 use crate::shopping::{forget_stocked, note_eaten};
 use crate::stock::{self, Stock, StockedFood};
 use crate::store::{Editor, MealData, PlanDay, Settings, Store, Traits, Twice, Who};
+use crate::three::refuse_gone;
 use crate::twice::{self, cook_once, cook_twice};
 use crate::{assets, changing, search, text, today};
 
@@ -151,10 +154,18 @@ pub fn router(config: Config, store: Store) -> Router {
         .route("/meals/{id}/taste", put(tonight::say))
         .route("/today", get(tonight::today))
         .route("/today/swaps", get(tonight::swaps))
-        .route("/today/three", post(tonight::three))
+        .route(
+            "/today/three",
+            get(tonight::shared_three)
+                .put(tonight::open_three)
+                .post(tonight::three),
+        )
+        .route("/today/three/sent", post(tonight::sent_three))
+        .route("/today/three/close", post(tonight::close_three))
         .route("/today/three/shown", post(tonight::three_shown))
         .route("/today/three/none", post(tonight::none_of_three))
         .route("/today/three/back", post(tonight::three_again))
+        .route("/today/rest", post(tonight::rest))
         .route("/today/hurry", post(tonight::hurry))
         .route("/today/hurry/back", post(tonight::plan_back))
         .route("/evening/{date}", get(tonight::evening))
@@ -243,6 +254,7 @@ async fn check_request(State(app): Shared, request: Request, next: Next) -> Resp
         (
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+             media-src 'self'; \
              connect-src 'self'; manifest-src 'self'; worker-src 'self'; form-action 'self'; \
              base-uri 'none'; \
              frame-ancestors 'none'",
@@ -420,11 +432,20 @@ struct Dinner {
     date: Option<Date>,
 }
 
+#[derive(Serialize)]
+struct ShownMeal {
+    #[serde(flatten)]
+    recipe: Recipe,
+    has_meat: HasMeat,
+    /// When that is not known, the foods to blame.
+    unsure_foods: Vec<String>,
+}
+
 async fn show_meal(
     State(app): Shared,
     Path(id): Path<i64>,
     Query(dinner): Query<Dinner>,
-) -> Answer<Recipe> {
+) -> Answer<ShownMeal> {
     let today = app.today();
     let store = app.store()?;
     let settings = store.settings()?;
@@ -453,11 +474,19 @@ async fn show_meal(
         needs: &needs_of(&store, ahead.into_iter())?,
         is_as_planned: portions == ahead.map(|day| settings.portions_on(day)),
     };
-    let mut shown = recipe(store.meal(id)?, portions, store.names_alike(id)?, &kitchen);
+    let meal = store.meal(id)?;
+    let placements = store.placements()?;
+    let has_meat = has_meat(&meal, &placements);
+    let unsure_foods = unsure_foods(&meal, &placements);
+    let mut recipe = recipe(meal, portions, store.names_alike(id)?, &kitchen);
     if planned.is_some_and(|day| day.date == today) {
-        shown.missing = today::missing(&store, today)?;
+        recipe.missing = today::missing(&store, today)?;
     }
-    Ok(Json(shown))
+    Ok(Json(ShownMeal {
+        recipe,
+        has_meat,
+        unsure_foods,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -466,6 +495,9 @@ struct NewMeal {
     form_key: Option<String>,
     /// Sent by the import only.
     slug: Option<String>,
+    /// Is it without meat? Not sent, or null, while its ingredients say it.
+    #[serde(default)]
+    meatless: Option<bool>,
     /// An idea for a new dish, not one of the family's own meals yet.
     #[serde(default)]
     tip: bool,
@@ -522,6 +554,7 @@ async fn add_meal(State(app): Shared, Json(new): Json<NewMeal>) -> Answer<Value>
             store.set_slug(id, slug)?;
         }
         store.set_traits(id, &new.traits, Editor::Import)?;
+        store.set_meatless(id, new.meatless)?;
         if new.tip {
             store.make_tip(id)?;
         }
@@ -586,6 +619,10 @@ struct MealChange {
     /// Sent by the import, which is no change made by a person.
     #[serde(default)]
     imported: bool,
+    /// The same as in `NewMeal`. A page from before version 0.9 does not send it, and then it
+    /// stays as it is.
+    #[serde(default, deserialize_with = "also_null")]
+    meatless: Option<Option<bool>>,
     #[serde(flatten)]
     traits: Traits,
     #[serde(flatten)]
@@ -607,6 +644,9 @@ async fn change_meal(
         };
         store.change_meal(id, change.revision, &change.data, editor)?;
         store.set_traits(id, &change.traits, editor)?;
+        if let Some(is_meatless) = change.meatless {
+            store.set_meatless(id, is_meatless)?;
+        }
         if let Some(slug) = &change.slug {
             store.set_slug(id, slug)?;
         }
@@ -684,13 +724,27 @@ struct FilledWeek {
     done: Done,
 }
 
+/// A change of a day that may come of a tap on one of the three offered for tonight.
+#[derive(Deserialize)]
+struct Tapped<T> {
+    #[serde(default)]
+    of_three: bool,
+    #[serde(flatten)]
+    change: T,
+}
+
 async fn set_day(
     State(app): Shared,
     Path(date): Path<Date>,
-    Json(change): Json<DayChange>,
+    Json(tapped): Json<Tapped<DayChange>>,
 ) -> Answer<ChangedDay> {
-    let (day, done) =
-        app.change_plan(|store, today| planner::change_day(store, date, &change, today))?;
+    let Tapped { of_three, change } = tapped;
+    let (day, done) = app.change_plan(|store, today| {
+        if let Some(meal) = change.meal_id.filter(|_| of_three) {
+            refuse_gone(store, meal, change.revision, today)?;
+        }
+        planner::change_day(store, date, &change, today)
+    })?;
     Ok(Json(ChangedDay { day, done }))
 }
 
@@ -709,8 +763,14 @@ async fn change_place(State(app): Shared, Json(wish): Json<Move>) -> Answer<Done
 }
 
 /// Plans a meal from its recipe.
-async fn place(State(app): Shared, Json(wish): Json<Place>) -> Answer<Done> {
-    let ((), done) = app.change_plan(|store, today| place_meal(store, &wish, today))?;
+async fn place(State(app): Shared, Json(tapped): Json<Tapped<Place>>) -> Answer<Done> {
+    let Tapped { of_three, change } = tapped;
+    let ((), done) = app.change_plan(|store, today| {
+        if of_three {
+            refuse_gone(store, change.meal_id, change.on.revision, today)?;
+        }
+        place_meal(store, &change, today)
+    })?;
     Ok(Json(done))
 }
 

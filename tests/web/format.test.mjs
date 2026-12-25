@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { alsoOn, daysAsObject, fewNames, foodFor, foodTaken, fromDay, listed, onPortions, outOf, saidFor, tied } from '../../web/js/format.js';
+import { alsoOn, daysAsObject, fewNames, foodFor, foodTaken, fromDay, listed, onDays, onPortions, outOf, portions, saidFor, tied } from '../../web/js/format.js';
 
 const plain = (text) => text.replaceAll('\u00a0', ' ');
 
@@ -22,6 +22,13 @@ test('days are named as they are said', () => {
   assert.equal(daysAsObject(['2027-01-09', '2027-01-10']), 'sobotu a\u00a0neděli');
   assert.equal(daysAsObject(['2027-01-04', '2027-01-06', '2027-01-08']), 'pondělí, středu a\u00a0pátek');
   assert.equal(listed([]), '');
+});
+
+test('days that are not near have their dates', () => {
+  const said = (days) => onDays(days, '2026-12-31').replaceAll('\u00a0', ' ');
+  assert.equal(said(['2027-01-05']), 'na úterý');
+  assert.equal(said(['2027-01-05', '2027-01-06']), 'na úterý a středu');
+  assert.equal(said(['2027-01-05', '2027-01-08']), 'na úterý 5. 1. a pátek 8. 1.');
 });
 
 test('counts have the right form around them', () => {
@@ -69,4 +76,8 @@ test('what is left from a day, and what is cooked for one', () => {
   assert.deepEqual(week.map((day) => fromDay(day).replace('\u00a0', ' ')),
     ['z pondělí', 'z úterý', 'ze středy', 'ze čtvrtka', 'z pátku', 'ze soboty', 'z neděle']);
   assert.equal(alsoOn(week[2]).replaceAll('\u00a0', ' '), 'i na středu');
+});
+
+test('a number of portions stays on one line', () => {
+  assert.deepEqual([1, 3, 6, 2.5].map(portions), ['1\u00a0porce', '3\u00a0porce', '6\u00a0porcí', '2,5\u00a0porce']);
 });

@@ -9,6 +9,12 @@ use crate::planner::SuggestRequest;
 use crate::refusal::{self, During, refuse};
 use crate::store::{Store, Who};
 
+mod shared;
+
+pub use self::shared::{
+    Mark, Open, Opened, SharedThree, close, mark, mark_sent, open, refuse_gone, shared,
+};
+
 /// Dinners for one day that differ from one another. Fewer when there are not so many.
 pub fn offers(
     store: &Store,

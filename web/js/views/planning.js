@@ -2,8 +2,9 @@
 
 import { Conflict, get, post } from '../api.js';
 import { choices, h, notice, redraw } from '../dom.js';
-import { EATERS, TIME_LIMITS, addDays, dayMonth, shortDay, tied, weekday } from '../format.js';
+import { EATERS, TIME_LIMITS, addDays, dayMonth, daysAsObject, shortDay, tied, weekday } from '../format.js';
 import { dropWalk, keepWalk, newWalk, openWalk, review, whatChanged } from '../walk.js';
+import { doublesOf, sayDoubles } from './doubles.js';
 import { changed } from './move.js';
 import { leaveUndo } from './undo.js';
 import { walkScreen } from './walk.js';
@@ -61,7 +62,8 @@ function setupForm({ monday: first, weeks, has_tips: hasTips, workday_minutes: u
 
   const row = (item) => {
     const { day } = item;
-    const now = day.meal ? tied(day.meal.name) : day.who === 'nobody' && 'nevaříme';
+    const planned = day.meal ? tied(day.meal.name) : day.who === 'nobody' && 'nevaříme';
+    const now = [planned, day.is_meatless && 'bez masa'].filter(Boolean).join(', ');
     const who = choices({
       name: `who-${day.date}`, legend: `Kdo večeří, ${weekday(day.date)}`, options: EATERS, value: item.who,
       onpick: (value) => { item.who = value; },
@@ -114,7 +116,15 @@ function setupForm({ monday: first, weeks, has_tips: hasTips, workday_minutes: u
         ...options(), replan: true,
       });
       dropWalk();
-      leaveUndo(changed('Týden je naplánovaný.', answer));
+      // Better none than one with meat, and nobody should find out in the evening.
+      const isPicked = (date) => chosen().some(({ day }) => day.date === date);
+      const empty = answer.days.filter((day) => day.is_meatless && !day.meal && isPicked(day.date));
+      const says = [
+        'Týden je naplánovaný.',
+        empty.length && `Jídlo bez masa se nenašlo na ${daysAsObject(empty.map(({ date }) => date))}.`,
+        ...sayDoubles(doublesOf(answer.days, isPicked)),
+      ];
+      leaveUndo(changed(says.filter(Boolean).join(' '), answer));
     } catch (error) {
       if (!(error instanceof Conflict)) throw error;
       // Maybe it was this very request, and only its answer got lost before.

@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::dates::monday_of;
 use crate::dish::{Missing, missing_of};
 use crate::error::AppError;
+use crate::meatless::clash;
 use crate::moving::{Move, Shown, move_dinner};
 use crate::need::needs_of;
 use crate::offers::{Taken, is_too_long, taken};
@@ -116,14 +117,16 @@ struct Other {
     tonight: Tonight,
 }
 
-/// All of them. Only when the children eat what they would get, on either of the days.
+/// All of them. Only when either of the days gets what suits it: the children eat it, and
+/// there is no meat when there is not to be any.
 fn others(store: &Store, plan: &[PlanDay], today: Date) -> Result<Vec<Other>, AppError> {
     let stock = Stock::planned(store, plan)?;
-    let suits = |meal: Option<i64>, who: Who| -> Result<bool, AppError> {
-        Ok(match meal {
-            Some(id) if who == Who::Family => store.meal(id)?.data.kids_eat,
-            _ => true,
-        })
+    let suits = |meal: Option<i64>, who: Who, date: Date| -> Result<bool, AppError> {
+        let Some(meal) = meal.map(|id| store.meal(id)).transpose()? else {
+            return Ok(true);
+        };
+        let is_eaten = who != Who::Family || meal.data.kids_eat;
+        Ok(is_eaten && clash(store, &meal, date)?.is_none())
     };
     let planned_today = find(plan, today).and_then(|day| day.meal_id);
     let who = eaters(store, plan, today)?;
@@ -137,7 +140,7 @@ fn others(store: &Store, plan: &[PlanDay], today: Date) -> Result<Vec<Other>, Ap
         let Some(id) = other.filter(|id| planned_today != Some(*id)) else {
             continue;
         };
-        if !suits(Some(id), who)? || !suits(planned_today, day.who)? {
+        if !suits(Some(id), who, today)? || !suits(planned_today, day.who, day.date)? {
             continue;
         }
         let shown = Shown {

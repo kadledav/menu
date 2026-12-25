@@ -6,16 +6,18 @@ use std::collections::{HashMap, HashSet};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 use crate::dates::{is_workday, monday_of};
 use crate::error::AppError;
+use crate::meatless::{HasMeat, clash};
 use crate::offers::{MealBrief, NewDishes, Offers, Suggestion, brief};
 use crate::picker::Wish;
 use crate::planner::{
     DayView, check_week, eaters, find, from_home_for_week, portions_kept, refuse_past, revision,
     settle_day, view, week,
 };
+use crate::sent::also_null;
 use crate::store::{HabitDay, PlanDay, Store, Twice, Who};
 
 /// The days a household plans when it did not choose any yet: Monday to Friday.
@@ -64,13 +66,8 @@ pub struct Start {
     pub days: Vec<StartDay>,
     /// Time limit from Monday to Friday, `Some(None)` when it does not matter. A page
     /// of version 0.5 does not send it.
-    #[serde(default, deserialize_with = "sent")]
+    #[serde(default, deserialize_with = "also_null")]
     pub workday_minutes: Option<Option<u32>>,
-}
-
-/// What was sent, also when it is null.
-fn sent<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<u32>>, D::Error> {
-    Option::deserialize(value).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +103,8 @@ pub struct Answer {
     pub suggestion: Option<Suggestion>,
     /// When there is nothing to offer: how many of the refused meals would do.
     pub refused_fit: usize,
+    /// The evening is to be without meat, and so is what is offered.
+    pub is_meatless: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -128,6 +127,8 @@ pub struct Reviewed {
     pub eaters: Who,
     /// The meal of the walk; none when it was removed meanwhile.
     pub meal: Option<MealBrief>,
+    /// What is the matter with it, when the evening is to be without meat.
+    pub clash: Option<HasMeat>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -314,14 +315,17 @@ pub fn offer(
     let found = pick(limit(date), &spared)
         .or_else(|| pick(limit(date), &no))
         .or_else(|| pick(None, &no));
+    let is_meatless = store.is_meatless_evening(date)?;
     Ok(match found {
         Some(id) => Answer {
             suggestion: Some(offers.suggestion(id, date, day.who)?),
             refused_fit: 0,
+            is_meatless,
         },
         None => Answer {
             suggestion: None,
             refused_fit: offers.fitting(date, &wish(day, None, taken)),
+            is_meatless,
         },
     })
 }
@@ -341,14 +345,18 @@ pub fn review(store: &Store, review: &Review, today: Date) -> Result<Vec<Reviewe
         .iter()
         .map(|day| {
             let meal = match day.meal_id {
-                Some(id) if store.offers_meal(id)? => Some(brief(&store.meal(id)?)),
+                Some(id) if store.offers_meal(id)? => Some(store.meal(id)?),
                 _ => None,
             };
             Ok(Reviewed {
                 now: view(store, &plan, day.date)?,
                 past: day.date < today,
                 eaters: eaters(store, &plan, day.date)?,
-                meal,
+                clash: match &meal {
+                    Some(meal) => clash(store, meal, day.date)?,
+                    None => None,
+                },
+                meal: meal.as_ref().map(brief),
             })
         })
         .collect()

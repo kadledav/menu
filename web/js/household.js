@@ -1,6 +1,6 @@
 // What this browser keeps of the household, to be forgotten with a logout.
 
-import { dropAsked } from './asked.js';
+import { dropSent } from './asked.js';
 import { dropDishes } from './cooking.js';
 import { dropEvening } from './evening.js';
 import { forgetPlaces } from './place.js';
@@ -12,7 +12,7 @@ export function forgetHousehold() {
   dropWalk();
   dropDishes();
   dropEvening();
-  dropAsked();
+  dropSent();
   forgetPlaces();
 }
 

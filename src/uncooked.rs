@@ -10,17 +10,29 @@
 
 use jiff::ToSpan;
 use jiff::civil::Date;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::changing::{self, Kept, Moved};
 use crate::dates::monday_of;
 use crate::error::AppError;
 use crate::leftover;
-use crate::moving::bring;
+use crate::meatless::clash;
+use crate::moving::{bring, make_way};
 use crate::offers::is_too_long;
 use crate::planner::{find, is_free, refuse_past, revision};
 use crate::shopping::{eat, give_back, is_remembered, note_eaten, take_along};
-use crate::store::{Fell, FoodBefore, FoodState, Later, PlanDay, Store, Twice, Uncooked, Who};
-use crate::twice;
+use crate::store::{self, Fell, FoodBefore, FoodState, Meal, PlanDay, Store, Twice, Who};
+use crate::twice::{self, has_rest};
+
+/// The dinner that was planned for an evening that got another one, and how it comes back.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct MadeWay {
+    days: Kept,
+    moved: Vec<Moved>,
+}
+
+type Uncooked = store::Uncooked<MadeWay>;
+type Later = store::Later<MadeWay>;
 
 /// A dinner of the past as it is asked about.
 #[derive(Debug, Serialize)]
@@ -38,6 +50,28 @@ pub struct Evening {
     pub again: Option<Date>,
     /// The evening that got it then.
     pub later: Option<Date>,
+    /// What made way for it then and would come back, see `take_back`. Once somebody
+    /// changes one of those days it is not told any more.
+    pub moved: Vec<Moved>,
+    /// Set when it could be had today, whatever is planned.
+    pub tonight: Option<Tonight>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Tonight {
+    /// The revision of today once this dinner is off, see `Onto::over`.
+    pub revision: i64,
+    /// It may have been cooked, with some of it left.
+    pub has_rest: bool,
+}
+
+/// The evening that gets a dinner that was not cooked.
+#[derive(Debug, Clone, Copy)]
+pub struct Onto {
+    pub date: Date,
+    /// The revision of today as somebody saw it who wants the dinner tonight, over whatever
+    /// is planned. Without it the evening has to be free.
+    pub over: Option<i64>,
 }
 
 /// The dinner planned for this day, or that was until somebody said that it was not
@@ -55,7 +89,7 @@ pub fn evening(
     let planned = find(plan, date).filter(|day| day.meal_id.is_some());
     let uncooked = match planned {
         Some(_) => None,
-        None => store.uncooked(date)?,
+        None => store.uncooked::<MadeWay>(date)?,
     };
     let was_planned = uncooked.as_ref().map(|uncooked| uncooked.planned(0));
     let Some(dinner) = planned.or(was_planned.as_ref()) else {
@@ -64,8 +98,15 @@ pub fn evening(
     let Some(id) = dinner.meal_id else {
         return Ok(None);
     };
-    let later = uncooked.as_ref().and_then(|uncooked| uncooked.later);
+    let later = uncooked
+        .as_ref()
+        .and_then(|uncooked| uncooked.later.as_ref());
     let later = later.filter(|later| is_on(plan, later.date, id));
+    let moved = match later.and_then(|later| later.made_way.as_ref()) {
+        Some(made_way) if made_way.days.undo(store)?.is_some() => made_way.moved.clone(),
+        _ => Vec::new(),
+    };
+    let has_rest = uncooked.is_none() && has_rest(dinner);
     let mut without = plan.to_vec();
     let mut again = uncooked.as_ref().and_then(|it| Some(it.fell?.date));
     let mut second = without.iter_mut();
@@ -74,7 +115,14 @@ pub fn evening(
         second.meal_id = None;
         second.twice = Twice::No;
     }
+    let is_tonight = again == Some(today) && uncooked.is_none();
+    let tonight = suits(store, &without, dinner, id, today)?.then(|| Tonight {
+        revision: revision(find(plan, today)) + i64::from(is_tonight),
+        has_rest: has_rest && twice::is_in_time(date, today),
+    });
     Ok(Some(Evening {
+        tonight,
+        moved,
         date,
         meal_id: id,
         name: store.meal(id)?.data.name,
@@ -90,9 +138,36 @@ fn is_on(plan: &[PlanDay], date: Date, meal_id: i64) -> bool {
     find(plan, date).is_some_and(|day| day.meal_id == Some(meal_id))
 }
 
+/// Is it still a dish of theirs that is not planned again?
+fn waits(store: &Store, plan: &[PlanDay], id: i64, today: Date) -> Result<bool, AppError> {
+    let is_ahead = |day: &PlanDay| day.date >= today && day.meal_id == Some(id);
+    Ok(store.offers_meal(id)? && !plan.iter().any(is_ahead))
+}
+
+/// Is it something for that evening? Whoever was to have it has it later, unless others
+/// were planned for then.
+fn is_for(meal: &Meal, plan: &[PlanDay], dinner: &PlanDay, date: Date) -> bool {
+    let who = match find(plan, date).map(|day| day.who) {
+        None | Some(Who::Nobody) => dinner.who,
+        Some(who) => who,
+    };
+    twice::is_good_on(dinner, date) && (who != Who::Family || meal.data.kids_eat)
+}
+
+/// Could they have it today?
+fn suits(
+    store: &Store,
+    plan: &[PlanDay],
+    dinner: &PlanDay,
+    id: i64,
+    today: Date,
+) -> Result<bool, AppError> {
+    Ok(waits(store, plan, id, today)? && is_for(&store.meal(id)?, plan, dinner, today))
+}
+
 /// The next evening of this week without a dinner where this one fits: the children get
-/// nothing that they do not eat, and a long one waits for a day with time, when there is
-/// any.
+/// nothing that they do not eat. One with meat waits for an evening that may have it, and a
+/// long one for a day with time, when there is any.
 fn free_evening(
     store: &Store,
     plan: &[PlanDay],
@@ -101,32 +176,32 @@ fn free_evening(
     today: Date,
 ) -> Result<Option<Date>, AppError> {
     let meal = store.meal(id)?;
-    let is_ahead = |day: &PlanDay| day.date >= today && day.meal_id == Some(id);
-    if !store.offers_meal(id)? || plan.iter().any(is_ahead) {
+    if !waits(store, plan, id, today)? {
         return Ok(None);
     }
     let next_week = monday_of(today).saturating_add(7.days());
-    let mut free = Vec::new();
-    for date in today.series(1.day()).take_while(|date| *date < next_week) {
-        // Whoever was to have it has it later, unless others were planned for then.
-        let who = find(plan, date).map_or(dinner.who, |day| day.who);
-        let is_possible = is_free(plan, date) && twice::is_good_on(dinner, date);
-        if is_possible && (who != Who::Family || meal.data.kids_eat) {
-            free.push(date);
+    let days = today.series(1.day()).take_while(|date| *date < next_week);
+    let is_possible = |date: &Date| is_free(plan, *date) && is_for(&meal, plan, dinner, *date);
+    let free: Vec<Date> = days.filter(is_possible).collect();
+    let mut suited = Vec::new();
+    for date in &free {
+        if clash(store, &meal, *date)?.is_none() {
+            suited.push(*date);
         }
     }
+    let free = if suited.is_empty() { free } else { suited };
     let in_time = free.iter().find(|date| !is_too_long(&meal, **date));
     Ok(in_time.or(free.first()).copied())
 }
 
 /// Somebody says that this dinner was not cooked, and maybe that it is to be had on the
-/// evening `to`. When the day had another one by then, or none, there is nothing to take
+/// evening `onto`. When the day had another one by then, or none, there is nothing to take
 /// off the past. To be run atomically.
 pub fn say(
     store: &Store,
     date: Date,
     meal_id: i64,
-    to: Option<Date>,
+    onto: Option<Onto>,
     today: Date,
 ) -> Result<(), AppError> {
     if date >= today {
@@ -141,8 +216,8 @@ pub fn say(
     }
     let before = store.food_state()?;
     let is_first = call_off(store, date, meal_id, today)?;
-    if let Some(to) = to {
-        put_off(store, date, meal_id, to, today)?;
+    if let Some(onto) = onto {
+        put_off(store, date, meal_id, onto, today)?;
     }
     leftover::note(store, today)?;
     keep_way_back(store, date, before, is_first)
@@ -198,7 +273,7 @@ fn keep_way_back(
     before: FoodState,
     is_first: bool,
 ) -> Result<(), AppError> {
-    let Some(mut uncooked) = store.uncooked(date)? else {
+    let Some(mut uncooked) = store.uncooked::<MadeWay>(date)? else {
         return Ok(());
     };
     let state = match uncooked.food.take() {
@@ -218,7 +293,14 @@ fn keep_way_back(
 
 /// The dinner that was not cooked on `date` gets another evening. When it has one
 /// already, the other phone was faster.
-fn put_off(store: &Store, date: Date, meal_id: i64, to: Date, today: Date) -> Result<(), AppError> {
+fn put_off(
+    store: &Store,
+    date: Date,
+    meal_id: i64,
+    onto: Onto,
+    today: Date,
+) -> Result<(), AppError> {
+    let to = onto.date;
     refuse_past(to, today)?;
     let plan = store.plan()?;
     let is_ahead = |day: &PlanDay| day.date >= today && day.meal_id == Some(meal_id);
@@ -227,20 +309,38 @@ fn put_off(store: &Store, date: Date, meal_id: i64, to: Date, today: Date) -> Re
     let Some(uncooked) = known.filter(|_| !plan.iter().any(is_ahead)) else {
         return Ok(());
     };
-    if !is_free(&plan, to) || !store.offers_meal(meal_id)? {
+    let target = find(&plan, to);
+    // Tonight they want this one, whatever they saw planned.
+    let is_over = to == today && onto.over == Some(revision(target));
+    if !(is_free(&plan, to) || is_over) || !store.offers_meal(meal_id)? {
         return Err(AppError::conflict(
             "Ten den už je mezitím naplánovaný jinak, večeře se na něj nepřidala.",
         ));
     }
-    let target = find(&plan, to);
     let dinner = uncooked.planned(0);
     twice::refuse_wrong_evening(&dinner, to)?;
-    bring(store, &dinner, to, target, today)?;
+    let made_way = match target.and_then(|day| day.meal_id) {
+        Some(_) => {
+            let ((), done) = changing::part(store, today, |store| {
+                make_way(store, today)?;
+                bring(store, &dinner, to, find(&store.plan()?, to), today).map(|_| ())
+            })?;
+            Some(MadeWay {
+                days: Kept::of(store, &done)?,
+                moved: done.moved,
+            })
+        }
+        None => {
+            bring(store, &dinner, to, target, today)?;
+            None
+        }
+    };
     store.set_uncooked(&Uncooked {
         later: Some(Later {
             date: to,
             revision: revision(find(&store.plan()?, to)),
             people: target.map(|day| (day.who, day.portions)),
+            made_way,
         }),
         ..uncooked
     })
@@ -262,7 +362,7 @@ pub fn take_back(store: &Store, date: Date, meal_id: i64, today: Date) -> Result
             "Tahle večeře už byla moc dávno, proto se nic nevrátilo.",
         ));
     };
-    if let Some(later) = uncooked.later
+    if let Some(later) = &uncooked.later
         && later.date < today
         && is_on(&plan, later.date, meal_id)
     {
@@ -281,22 +381,24 @@ pub fn take_back(store: &Store, date: Date, meal_id: i64, today: Date) -> Result
         ));
     }
     let is_untouched = |later: &Later| {
+        let day = find(&plan, later.date);
         later.date >= today
-            && find(&plan, later.date).is_some_and(|day| day.revision == later.revision)
+            && day.is_some_and(|day| day.revision == later.revision || is_as_left(day, &uncooked))
     };
-    let later = uncooked.later.filter(is_untouched);
+    let later = uncooked.later.as_ref().filter(|later| is_untouched(later));
     let now = store.food_state()?.digest()?;
     let food = uncooked.food.as_ref().filter(|food| food.after == now);
-    if let Some(food) = food {
-        store.put_back_food(&food.state)?;
-    } else {
+    if food.is_none() {
         note_eaten(store, today)?;
         if let Some(later) = later {
             take_along(store, later.date, date, today)?;
         }
     }
     if let Some(later) = later {
-        free(store, later)?;
+        free(store, later, today)?;
+    }
+    if let Some(food) = food {
+        store.put_back_food(&food.state)?;
     }
     store.set_day(&uncooked.planned(revision(find(&plan, date))))?;
     put_back_second(store, &uncooked, later)?;
@@ -309,12 +411,21 @@ pub fn take_back(store: &Store, date: Date, meal_id: i64, today: Date) -> Result
     leftover::note(store, today)
 }
 
+/// Is the evening that got the dinner as it was then? Somebody may have changed it and taken
+/// that back.
+fn is_as_left(day: &PlanDay, uncooked: &Uncooked) -> bool {
+    let people = uncooked.later.as_ref().and_then(|later| later.people);
+    let people = people.filter(|(who, _)| *who != Who::Nobody);
+    day.meal_id == Some(uncooked.meal_id)
+        && (day.who, day.portions) == people.unwrap_or((uncooked.who, uncooked.portions))
+}
+
 /// The second evening is planned again, unless it was changed since by anybody else than
 /// the dinner that went there and has just left it.
 fn put_back_second(
     store: &Store,
     uncooked: &Uncooked,
-    later: Option<Later>,
+    later: Option<&Later>,
 ) -> Result<(), AppError> {
     let Some(fell) = uncooked.fell else {
         return Ok(());
@@ -328,18 +439,31 @@ fn put_back_second(
     second.map_or(Ok(()), |day| store.set_day(&day))
 }
 
-/// The evening that got the dinner is as it was before.
-fn free(store: &Store, later: Later) -> Result<(), AppError> {
+/// The evening that got the dinner is as it was before. What made way comes back, unless
+/// somebody moved it on since or it is not theirs any more: then it stays where it is.
+fn free(store: &Store, later: &Later, today: Date) -> Result<(), AppError> {
+    let made_way = later.made_way.as_ref();
+    if let Some(days) = made_way.and_then(|made_way| made_way.days.undo(store).transpose()) {
+        let days = days?;
+        let mut meals = days.iter().filter_map(|day| day.meal_id);
+        let is_theirs = meals.try_fold(true, |all, id| {
+            Ok::<_, AppError>(all && store.offers_meal(id)?)
+        })?;
+        if is_theirs {
+            return changing::put_back(store, &days, today);
+        }
+    }
+    let revision = revision(find(&store.plan()?, later.date));
     match later.people {
         Some((who, portions)) => store.set_day(&PlanDay {
             date: later.date,
             who,
             meal_id: None,
-            revision: later.revision,
+            revision,
             portions,
             twice: Twice::No,
         }),
-        None => store.unplan(later.date, later.revision),
+        None => store.unplan(later.date, revision),
     }
 }
 

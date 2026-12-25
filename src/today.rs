@@ -1,5 +1,6 @@
 //! The first screen: the dinner of today and at most one question.
 
+use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::Serialize;
 
@@ -9,8 +10,8 @@ use crate::freezer::{self, Freezer};
 use crate::hurry::{self, Waiting};
 use crate::planner::{self, DayView};
 use crate::store::{LeftFood, Store, Who};
-use crate::uncooked::Evening;
-use crate::{leftover, shopping, taste};
+use crate::uncooked::{self, Evening};
+use crate::{leftover, shopping, taste, three};
 
 #[derive(Debug, Serialize)]
 pub struct Today {
@@ -20,6 +21,11 @@ pub struct Today {
     /// Who eats when somebody decides to cook after all.
     pub eaters: Who,
     pub question: Option<Question>,
+    /// The dinner of yesterday, when it could be had tonight: it was not cooked, or some of
+    /// it is left.
+    pub yesterday: Option<Evening>,
+    /// Dinners that either phone offers for tonight.
+    pub three: Option<three::Mark>,
     /// What somebody has to take out of the freezer for tomorrow.
     pub freezer: Option<Freezer>,
     /// How much time they said there is for cooking on working days, when it is one.
@@ -47,7 +53,9 @@ pub struct LeftName {
 
 pub fn view(store: &Store, today: Date) -> Result<Today, AppError> {
     let plan = store.plan()?;
+    let yesterday = uncooked::evening(store, &plan, today.saturating_sub(1.day()), today)?;
     Ok(Today {
+        yesterday: yesterday.filter(|evening| evening.tonight.is_some()),
         day: planner::view(store, &plan, today)?,
         waiting: hurry::waiting(store, today)?,
         eaters: planner::eaters(store, &plan, today)?,
@@ -55,6 +63,7 @@ pub fn view(store: &Store, today: Date) -> Result<Today, AppError> {
             true => store.workday_minutes()?,
             false => None,
         },
+        three: three::mark(store, today)?,
         freezer: freezer::to_take_out(store, &plan, today)?,
         // Food does not wait, so it goes first.
         question: match left(store, today)? {

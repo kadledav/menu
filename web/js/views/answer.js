@@ -16,3 +16,6 @@ export async function answer(changes) {
 }
 
 export const sayItWaits = () => notice('Odpověď je v\u00a0telefonu a\u00a0odešle se, až bude spojení.');
+
+/** Is anything in the phone that the server does not have? */
+export const isAnyWaiting = () => shop.isWaiting();

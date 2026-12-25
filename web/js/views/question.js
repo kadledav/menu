@@ -1,11 +1,11 @@
 // At most one question on the first screen, to be answered with one tap or not
 // at all.
 
-import { get, put } from '../api.js';
+import { put } from '../api.js';
 import { h, notice, redraw } from '../dom.js';
 import { listed, tied } from '../format.js';
 import { answer, sayItWaits } from './answer.js';
-import { DECIDING, notCooked, sayUncooked } from './uncooked.js';
+import { notCooked, sayUncooked } from './uncooked.js';
 
 /** What the couple says about a dinner. */
 const TASTES = [['often', 'Dáme si častěji'], ['sometimes', 'Občas'], ['never', 'Už ne']];
@@ -17,26 +17,27 @@ const SAID = {
 /** What became of food that was left. Meat is asked about piece by piece, the rest at once. */
 const LEFT = [['soon', 'Brzy uvaříme'], ['frozen', 'Dali jsme do mrazáku'], ['gone', 'Už nemáme']];
 
-/** Nobody said anything yet. For the other states see `answers` of a dinner not cooked. */
-const ASKED = 'asked';
-
 /**
  * `changed` is called when food is to be used up, which changes what is offered, and with
  * true when the dinners or what they lack may have changed; `ways` keeps the ways back of
- * the screen. `today` is the day of the server.
+ * the screen. `today` is the day of the server. `eatRest` is for what was left of the
+ * dinner that is asked about.
  *
- * Answers its `element`; whether nobody touched the question, `isAsked`, or somebody still
- * has something to decide, `isDeciding`; and `isTrue`, whether the plan is what the answer
- * on the screen says.
+ * Answers its `element`; whether nobody touched the question, `isAsked`, somebody still has
+ * something to decide, `isDeciding`, or the answer is about the plan, `isOfPlan`, or waits
+ * in the phone, `isWaiting`; and `isTrue`, whether the plan is what the answer says. Its
+ * words follow what changed only a little.
  */
-export function questionLine(question, changed, ways, today) {
+export function questionLine(question, changed, ways, today, eatRest) {
   const box = h('div', { class: 'question' });
-  let state = ASKED;
+  let isAsked = true;
+  // The answer about the plan on the screen, see `answers` of a dinner not cooked.
+  let plan = null;
   const chip = (label, onclick, attrs) => h('button', { class: 'chip', onclick, ...attrs }, label);
 
   const say = async (taste) => {
     const { before } = await put(`/meals/${question.meal_id}/taste`, { taste });
-    state = null;
+    isAsked = false;
     // It stays there until the screen is left: buttons above must not move.
     const back = ways.add(chip('Vrátit', async () => {
       await put(`/meals/${question.meal_id}/taste`, { taste: before });
@@ -61,7 +62,10 @@ export function questionLine(question, changed, ways, today) {
     else if (isSoon) notice('Přednostně nabídneme jídla, kde se to využije.');
   };
   const sayNotCooked = () => sayUncooked(box, question, {
-    today, ways, changed: () => changed(true), again: () => draw(), states: (now) => { state = now; },
+    today, ways, changed: () => changed(true), again: () => draw(), states: (now) => {
+      isAsked = false;
+      plan = now;
+    },
   });
 
   let isGone = false;
@@ -75,24 +79,25 @@ export function questionLine(question, changed, ways, today) {
       h('div', {}, LEFT.map(([said, label]) => chip(label, () => tellLeft(said)))));
   };
   const draw = () => {
-    state = ASKED;
+    plan = null;
+    isAsked = true;
     if (question.kind === 'left') drawLeft();
     else {
       redraw(box,
         h('p', {}, 'Včera: ', h('b', {}, tied(question.name)), '. Jaké to bylo?'),
         h('div', {}, TASTES.map(([taste, label]) => chip(label, () => say(taste)))),
-        h('div', { class: 'more' }, chip(notCooked(question), sayNotCooked)));
+        h('div', { class: 'more' },
+          question.tonight?.has_rest && chip('Zbylo, dáme si to dnes', eatRest),
+          chip(notCooked(question), sayNotCooked)));
     }
   };
   draw();
   return {
     element: box,
-    isAsked: () => state === ASKED,
-    isDeciding: () => state === DECIDING,
-    async isTrue() {
-      if ([null, ASKED, DECIDING].includes(state)) return true;
-      const evening = await get(`/evening/${question.date}`);
-      return evening?.later === state;
-    },
+    isAsked: () => isAsked,
+    isDeciding: () => Boolean(plan?.isDeciding),
+    isWaiting: () => Boolean(plan?.isWaiting),
+    isOfPlan: () => plan !== null,
+    isTrue: async () => !plan || plan.isTrue(),
   };
 }

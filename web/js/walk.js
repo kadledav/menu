@@ -51,6 +51,15 @@ export function dropWalk() {
 /** Is there anything in the plan for that day? */
 const isPlanned = ({ who, meal }) => Boolean(meal) || who === 'nobody';
 
+/**
+ * Whether the evening is to be without meat, as it is `now`. An offer that nobody agreed
+ * with was for the evening as it was.
+ */
+const withMeatless = (day, now) => {
+  const isSame = Boolean(day.is_meatless) === Boolean(now.is_meatless);
+  return isSame ? day : { ...day, is_meatless: Boolean(now.is_meatless), offer: day.state === 'open' ? null : day.offer };
+};
+
 const freshDay = (now, who) => ({
   date: now.date,
   who,
@@ -60,6 +69,8 @@ const freshDay = (now, who) => ({
   // open: to be decided, meal: agreed on, nobody: no cooking, left: as it is.
   state: 'open',
   offer: null,
+  // Is dinner to be without meat that evening? As the server last said.
+  is_meatless: Boolean(now.is_meatless),
   // What can be taken back on this day, the last one at the end.
   undo: [],
   // The day in the plan, when somebody else changed it meanwhile and nobody
@@ -75,7 +86,7 @@ export function newWalk({ monday, days, options, earlier }) {
     ...options,
     days: days.map(({ day, who }) => {
       const before = known.get(day.date);
-      return before?.who === who ? before : freshDay(day, who);
+      return before?.who === who ? withMeatless(before, day) : freshDay(day, who);
     }),
     refused: earlier?.refused ?? [],
     // Long meals refused for a working day: on a weekend they are welcome.
@@ -230,7 +241,7 @@ export async function review(walk) {
   const days = walk.days.flatMap((day, index) => {
     const { now, past, meal } = current[index];
     if (past) return [];
-    const next = { ...day, theirs: null, offer: meal && { ...day.offer, meal } };
+    const next = withMeatless({ ...day, theirs: null, offer: meal && { ...day.offer, meal } }, now);
     if (day.state === 'meal' && !meal) {
       lost.push(day.offer.meal.name);
       next.state = 'open';

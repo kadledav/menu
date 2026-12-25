@@ -6,7 +6,7 @@ import { test } from 'node:test';
 // Screens it is imported with listen to taps and sizes from the start.
 globalThis.document ??= { addEventListener() {}, documentElement: {} };
 globalThis.ResizeObserver ??= class { observe() {} };
-const { changed, cookOnce, swapTonight } = await import('../../web/js/views/move.js');
+const { changed, cookOnce, swapTonight, whereTo } = await import('../../web/js/views/move.js');
 
 const TODAY = '2027-01-06';
 const THURSDAY = '2027-01-07';
@@ -80,6 +80,12 @@ test('the other evening of a dish is told of when it goes elsewhere', () => {
   assert.equal(changed('pátek: změněno', { undo: [], moved: [] }).says, 'Pátek: změněno');
   assert.equal(plain(changed('Pizza: na pátek', answer(THURSDAY)).says), 'Pizza: na pátek, druhý večer na čtvrtek 7. 1.');
   assert.equal(plain(changed('Pizza: na pátek', answer(null)).says), 'Pizza: na pátek, druhý večer už v plánu není');
+  // For whom, when that is not what one would think; the same people only once.
+  const six = { who: 'family', portions: 6 };
+  const forSix = { undo: [], moved: [{ meal_id: 1, name: 'Pizza', again: true, to: THURSDAY, people: six }] };
+  assert.equal(plain(changed('Pizza: na pátek', forSix).says), 'Pizza: na pátek, druhý večer na čtvrtek 7. 1. pro rodinu, 6 porcí');
+  const first = whereTo(PIZZA, TODAY, six);
+  assert.equal(plain(changed(first, forSix).says), 'Pizza: přesunuto na středu 6. 1. pro rodinu, 6 porcí, druhý večer na čtvrtek 7. 1. taky');
   // Of another dish than the one that was planned.
   assert.equal(plain(changed('Řízky: na pátek', answer(THURSDAY)).says), 'Řízky: na pátek. Pizza: druhý večer na čtvrtek 7. 1.');
 });

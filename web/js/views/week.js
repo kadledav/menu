@@ -7,7 +7,8 @@ import { thumb } from '../photo.js';
 import { shop } from '../shop.js';
 import { dropWalk, openWalk } from '../walk.js';
 import { eatersField } from './eaters.js';
-import { changed, cookOnce, cookTwice, openMove } from './move.js';
+import { clashOf, sayMeatless } from './meatless.js';
+import { changed, cookOnce, cookTwice, inOne, openMove } from './move.js';
 import { mealSelect } from './offer.js';
 import { openUncooked } from './uncooked.js';
 import { takeLeftUndo, undoBar } from './undo.js';
@@ -49,17 +50,21 @@ export async function week(start, asked) {
     const name = day.meal
       ? h('a', { href: `#/jidla/${day.meal.id}/${day.who}/${day.date}` }, tied(day.meal.name))
       : h('span', { class: 'empty' }, day.is_uncooked ? notHad(day) : day.who === 'nobody' ? 'Nevaříme' : past ? 'Nic zapsaného' : 'Zatím nic');
+    const isMeatless = day.is_meatless && day.who !== 'nobody';
     return h('li', { class: [past && 'past', day.date === today && 'today'].filter(Boolean).join(' ') },
       h('span', { class: 'day', 'aria-label': weekday(day.date) }, shortDay(day.date), h('small', {}, dayMonth(day.date))),
       day.meal ? thumb(day.meal) : h('span', { class: 'thumb none' }),
       h('div', { class: 'dish' }, name,
-        (day.meal || day.portions) && h('small', {},
-          dotted(day.cooked_on && fromDay(day.cooked_on), forWhom(day.who), day.portions && portions(day.portions),
-            !day.cooked_on && minutes(day.meal?.minutes), day.again && alsoOn(day.again)))),
+        (day.meal || day.portions || isMeatless) && h('small', {},
+          dotted(day.cooked_on && fromDay(day.cooked_on), (day.meal || day.portions) && forWhom(day.who), day.portions && portions(day.portions),
+            !day.cooked_on && minutes(day.meal?.minutes), day.again && alsoOn(day.again), isMeatless && !day.clash && 'bez masa'))),
       !past && h('button', { class: 'icon-button', 'data-focus': `edit-${day.date}`, 'aria-label': `Změnit ${weekday(day.date)}`, onclick: () => editDay(day) }, icon('edit')),
       past && (day.meal || day.is_uncooked) && day.date > addDays(today, -DAYS_BACK) && h('button', {
         class: 'icon-button', 'data-focus': `edit-${day.date}`, 'aria-label': `Co bylo ${weekday(day.date)}`, onclick: () => lookBack(day),
-      }, icon('more')));
+      }, icon('more')),
+      !past && day.clash && h('div', { class: 'clash' },
+        h('p', {}, clashOf(day)),
+        h('button', { class: 'chip', 'data-focus': `clash-${day.date}`, onclick: () => editDay(day, { isOther: true }) }, 'Vybrat jiné')));
   };
 
   const draw = (fresh) => {
@@ -73,7 +78,8 @@ export async function week(start, asked) {
     await reload();
   };
 
-  const editDay = async (day) => {
+  /** With `isOther` another dinner is there from the start, to be agreed with. */
+  const editDay = async (day, { isOther = false } = {}) => {
     const { element: pick } = await mealSelect(day.meal?.id, h('option', { value: '' }, 'Zatím nic'));
     // What to do once the sheet is gone, and what was done.
     let next = null;
@@ -89,7 +95,7 @@ export async function week(start, asked) {
           return;
         }
         const ask = async () => (await post('/suggest', {
-          date: day.date, who, max_minutes: null, prefer_at_home: false,
+          date: day.date, who, max_minutes: null, prefer_at_home: false, is_meatless: eaters.isMeatless(),
           exclude: pick.value ? [...offered, Number(pick.value)] : offered,
         })).suggestion;
         let suggestion = await ask();
@@ -98,7 +104,7 @@ export async function week(start, asked) {
           suggestion = await ask();
         }
         if (!suggestion) {
-          notice('Jiné jídlo, které by se hodilo, v seznamu není.');
+          notice(eaters.isMeatless() ? 'Jiné jídlo bez masa v\u00a0seznamu není.' : 'Jiné jídlo, které by se hodilo, v seznamu není.');
           return;
         }
         if (pick.value) offered.push(Number(pick.value));
@@ -108,10 +114,19 @@ export async function week(start, asked) {
         event.preventDefault();
         const who = eaters.who();
         const meal = pick.value && who !== 'nobody' ? Number(pick.value) : null;
-        const answer = await save(day, { who, meal_id: meal, portions: eaters.portions() });
-        if (answer.undo.length) done = changed(`${weekday(day.date)}: změněno`, answer);
+        const portions = eaters.portions();
+        const steps = [];
+        const isMeatless = eaters.isMeatless();
+        const isSaid = isMeatless !== day.is_meatless;
+        if (!isSaid || who !== day.who || meal !== (day.meal?.id ?? null) || portions !== day.portions) {
+          const answer = await save(day, { who, meal_id: meal, portions });
+          if (answer.undo.length) steps.push(changed(`${weekday(day.date)}: změněno`, answer));
+        }
+        if (isSaid) steps.push(await sayMeatless(day.date, isMeatless, today));
+        done = inOne(steps.filter(Boolean));
         close();
       };
+      if (isOther) suggest();
       const goOn = (open) => () => {
         next = open;
         close();
@@ -129,7 +144,7 @@ export async function week(start, asked) {
         day.meal && h('button', { type: 'button', class: 'plain', onclick: goOn(openMove) }, 'Přesunout na jiný den'));
     });
     if (next) done = await next(day, today);
-    await reload();
+    if (!done?.isWaiting) await reload();
     if (done) undo.show(done.says, done.undo);
   };
 

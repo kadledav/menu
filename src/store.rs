@@ -10,11 +10,13 @@ mod freezer;
 mod had;
 mod household;
 mod left;
+mod meatless;
 mod migration;
 mod own;
 mod photos;
 mod refusals;
 mod renaming;
+mod shared_three;
 mod stand_in;
 mod tastes;
 mod twice;
@@ -48,11 +50,12 @@ pub use self::household::{HabitDay, Settings};
 pub use self::left::LeftFood;
 pub use self::own::{OwnItem, OwnPurchase};
 pub use self::refusals::Refusal;
+pub use self::shared_three::Numbered;
 pub use self::tastes::Taste;
 pub use self::twice::{Amount, Twice};
 pub use self::uncooked::{Fell, FoodBefore, Later, Uncooked};
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 const MOST_FOODS: usize = 200;
 /// How long to wait for another process that has the database locked. Short,
 /// because the only thread waits with it.
@@ -120,6 +123,8 @@ pub struct Meal {
     pub traits: Traits,
     /// How often the household wants it, once somebody said so.
     pub taste: Option<Taste>,
+    /// Is it without meat, when a person said so? Else its ingredients say it.
+    pub meatless: Option<bool>,
     /// The key of the meal outside the app, when it was imported.
     pub slug: Option<String>,
     /// Version of its photo, when it has one.
@@ -131,7 +136,7 @@ pub struct Meal {
 /// What `read_meal` reads.
 const SELECT_MEAL: &str = "SELECT id, name, servings, minutes, kids_eat, ingredients, steps,
     revision, slug, (SELECT version FROM photo WHERE meal_id = meal.id),
-    tip, edited, group_name, base, protein, taste FROM meal";
+    tip, edited, group_name, base, protein, taste, meatless FROM meal";
 
 /// How many meals there are to choose from.
 #[derive(Debug, Clone, Copy)]
@@ -341,7 +346,10 @@ impl Store {
                 if version <= 7 {
                     self.migrate_from_7()?;
                 }
-                self.migrate_from_8()?;
+                if version <= 8 {
+                    self.migrate_from_8()?;
+                }
+                self.migrate_from_9()?;
                 // After all the other steps: it looks for the tables that name a food.
                 self.rename_foods(version)?;
                 Ok(self
@@ -1147,6 +1155,7 @@ fn read_meal(row: &Row<'_>) -> rusqlite::Result<Meal> {
         edited: row.get(11)?,
         traits: read_traits(row, 12)?,
         taste: tastes::read_taste(row, 15)?,
+        meatless: row.get(16)?,
     })
 }
 

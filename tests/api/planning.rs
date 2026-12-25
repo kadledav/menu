@@ -77,9 +77,14 @@ async fn planning_needs_the_password() {
         ("GET", "/api/today"),
         ("POST", "/api/place"),
         ("POST", "/api/today/three"),
+        ("GET", "/api/today/three"),
+        ("PUT", "/api/today/three"),
+        ("POST", "/api/today/three/sent"),
+        ("POST", "/api/today/three/close"),
         ("POST", "/api/today/three/shown"),
         ("POST", "/api/today/three/none"),
         ("POST", "/api/today/three/back"),
+        ("POST", "/api/today/rest"),
         ("POST", "/api/today/hurry"),
         ("POST", "/api/today/hurry/back"),
         ("POST", "/api/twice"),
@@ -785,4 +790,52 @@ async fn planning_anew_says_which_other_evening_went_away_and_takes_it_back() {
         assert_eq!(client.day(monday).await["again"], json!(tuesday), "{path}");
         assert_eq!(client.day(tuesday).await["meal"]["id"], goulash, "{path}");
     }
+}
+
+#[tokio::test]
+async fn the_walk_offers_no_meat_for_an_evening_without_it() {
+    let client = Client::logged_in().await;
+    let monday = next_monday();
+    let day = |offset: i64| monday + offset.days();
+    let beef = client.add_meal("Guláš", true, "500 g hovězí maso").await;
+    let say = async |id: &str, is_on: bool| {
+        let change = json!({ "id": id, "kind": "meatless", "date": day(1), "is_on": is_on });
+        let changes = json!({ "week": null, "changes": [change] });
+        let made = client.call("POST", "/api/shopping/changes", changes).await;
+        assert_eq!(made.body["refused"], json!([]));
+    };
+    let asked = |at| question(&[(day(at), "family", None)], &[], false);
+    say("on", true).await;
+    let without = client.ask(asked(1)).await;
+    assert_eq!(
+        (&without["suggestion"], &without["is_meatless"]),
+        (&Value::Null, &json!(true))
+    );
+    let other = client.ask(asked(2)).await;
+    assert_eq!(
+        (&other["suggestion"]["meal"]["id"], &other["is_meatless"]),
+        (&json!(beef), &json!(false))
+    );
+
+    // What was agreed on before is told of in the overview.
+    let agreed = json!({ "days": [{ "date": day(1), "meal_id": beef }, { "date": day(2), "meal_id": beef }] });
+    let seen = client.call("POST", "/api/planning/review", agreed).await;
+    assert_eq!(
+        (&seen.body[0]["clash"], &seen.body[1]["clash"]),
+        (&json!("yes"), &Value::Null)
+    );
+
+    // In an open sheet it is said before it is saved, and goes before what is written down.
+    let suggest = async |date, is_meatless: Option<bool>| {
+        let mut ask = json!({ "date": date, "who": "family", "max_minutes": null, "prefer_at_home": false, "exclude": [] });
+        if let Some(is_meatless) = is_meatless {
+            ask["is_meatless"] = json!(is_meatless);
+        }
+        let answer = client.call("POST", "/api/suggest", ask).await;
+        answer.body["suggestion"]["meal"]["id"].clone()
+    };
+    assert_eq!(suggest(day(1), None).await, Value::Null);
+    assert_eq!(suggest(day(1), Some(false)).await, beef);
+    assert_eq!(suggest(day(2), Some(true)).await, Value::Null);
+    assert_eq!(suggest(day(2), None).await, beef);
 }

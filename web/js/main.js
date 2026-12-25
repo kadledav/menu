@@ -7,9 +7,11 @@ import { closeSheets, h, hasUnsavedInput, icon, lookAt, notice, sheet } from './
 import { todayHere } from './format.js';
 import { forgetHousehold } from './household.js';
 import { leave, placeOf } from './place.js';
+import { onReturn } from './refresh.js';
 import { keepShopping, shop } from './shop.js';
 import { keepUpdated } from './update.js';
 import { cooking } from './views/cooking.js';
+import { help } from './views/help.js';
 import { login, loginAgain } from './views/login.js';
 import { mealForm, meals, namesForm, tips } from './views/meals.js';
 import { pantry } from './views/pantry.js';
@@ -32,6 +34,11 @@ const TABS = [
 // what the pattern caught and returns its content.
 const SHOPPING = 'nakup';
 const COOKING = 'varit';
+const HELP = 'navod';
+/** These have all they need and work without a connection. */
+const OFFLINE = [SHOPPING, COOKING, HELP];
+/** Nobody is torn away from the stove or from reading at midnight. */
+const TIMELESS = [COOKING, HELP];
 const ROUTES = [
   [/^$/, '', tonight],
   [/^tyden(?:\/([\d-]+))?$/, 'tyden', week],
@@ -46,6 +53,7 @@ const ROUTES = [
   [/^jidla\/(\d+)\/upravit$/, 'jidla', mealForm],
   [/^jidla\/(\d+)(?:\/(two|family)(?:\/([\d-]+))?)?$/, 'jidla', recipe],
   [/^nastaveni$/, 'jidla', settings],
+  [/^navod$/, HELP, help],
 ];
 
 const screen = document.getElementById('screen');
@@ -86,9 +94,7 @@ async function show({ gently = false } = {}) {
     if (turn === latest && !gently) put(waitingScreen(tab), tab, address, true);
   }, SLOW_MS);
   try {
-    // The shopping list has all it needs and works without a connection, and so
-    // does a dish that is being cooked.
-    const start = tab === SHOPPING || tab === COOKING ? null : await get('/start', START_TIMEOUT_MS);
+    const start = OFFLINE.includes(tab) ? null : await get('/start', START_TIMEOUT_MS);
     day = start?.today ?? todayHere();
     content = await view(start, ...(address.match(pattern) ?? []).slice(1));
   } catch (problem) {
@@ -107,8 +113,7 @@ async function show({ gently = false } = {}) {
     return;
   }
   isFailed = error !== null;
-  // Nobody is torn away from the stove at midnight.
-  shownDay = tab === COOKING ? null : day;
+  shownDay = TIMELESS.includes(tab) ? null : day;
   isShopping = tab === SHOPPING;
   put(content, tab, address, isFailed);
 }
@@ -154,7 +159,8 @@ function failed(error, tab) {
         : 'Tahle část aplikace potřebuje spojení se serverem. Nákupní seznam funguje i\u00a0bez něj.'),
       h('div', { class: 'actions' },
         h('button', { class: 'primary', onclick: () => show() }, 'Zkusit znovu'),
-        toShopping(tab)));
+        toShopping(tab)),
+      h('p', {}, h('a', { href: `#/${HELP}` }, 'Jak to funguje')));
   }
   if (!(error instanceof ApiError)) console.error(error);
   return h('section', {},
@@ -188,24 +194,25 @@ async function logInAgain() {
 
 /**
  * Whoever comes back to the page. Left open over midnight it still offers yesterday's
- * dinner, and the other phone may have changed the one of today.
+ * dinner, and the other phone may have changed the one of today. False when the server did
+ * not answer.
  */
 async function checkDay() {
-  if (document.hidden || !shownDay) return;
+  if (!shownDay) return true;
   if (isShopping) {
     // On Monday the app may still show the list of the last week, and the server
     // may be out of reach. What is being typed has to stay.
     if (todayHere() !== shownDay && !hasUnsavedInput()) await show({ gently: true });
-    return;
+    return true;
   }
-  // A phone that just woke up may not be online yet; `online` tries again.
   const start = await get('/start').catch(() => null);
-  if (!start) return;
+  if (!start) return false;
   if (start.today !== shownDay) await show({ gently: true });
   else if (shownAddress === '') await tonightAgain();
+  return true;
 }
-document.addEventListener('visibilitychange', checkDay);
-addEventListener('online', () => (isFailed ? show({ gently: true }) : checkDay()));
+const checkAgain = onReturn(checkDay);
+addEventListener('online', () => (isFailed ? show({ gently: true }) : checkAgain()));
 
 // Safari on iOS 26 may leave the tab bar shifted once the keyboard is gone; any
 // scrolling puts it back.

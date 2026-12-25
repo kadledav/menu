@@ -28,6 +28,8 @@ A meal in recipes.json:
   name, servings, kids_eat
                required.
   minutes      optional; null when not known.
+  meatless     optional; true or false when the app should not go by the
+               ingredients, null when it should again.
   ingredients, steps
                optional; one text with lines, or an array of lines.
   photo        optional; a JPEG in photos/, at most 600 kB. About 1200 px on
@@ -159,6 +161,9 @@ class Meal:
         minutes = raw.get("minutes")
         if minutes is not None and type(minutes) is not int:
             raise Refused("minutes musí být celé číslo nebo null")
+        meatless = raw.get("meatless")
+        if meatless is not None and type(meatless) is not bool:
+            raise Refused("meatless musí být true, false nebo null")
         self.data = {
             "name": self.name,
             "slug": self.slug,
@@ -168,6 +173,8 @@ class Meal:
             "ingredients": lines(raw.get("ingredients"), "ingredients"),
             "steps": lines(raw.get("steps"), "steps"),
         }
+        if "meatless" in raw:
+            self.data["meatless"] = meatless
         self.tip = tip
         self.categories = categories.get(self.slug, {})
         self.pictures = None
@@ -254,7 +261,7 @@ def read(directory, tips, categories):
 def is_stored_meal(meal):
     return (
         isinstance(meal, dict)
-        and {"id", "revision", "photo", "edited", *RECIPE, *CATEGORIES} <= meal.keys()
+        and {"id", "revision", "photo", "edited", "meatless", *RECIPE, *CATEGORIES} <= meal.keys()
         and isinstance(meal.get("name"), str)
         and isinstance(meal.get("slug", 0), (str, type(None)))
     )
@@ -374,6 +381,7 @@ def send(server, meal, known, update):
         words = {field: word or "" for field, word in meal.categories.items()}
         is_new = server.change(known, meal.data | words)
         is_new |= any(word != (known[field] or "") for field, word in words.items())
+        is_new |= meal.data.get("meatless", known["meatless"]) != known["meatless"]
         is_new |= known["slug"] is None and meal.slug is not None
         if meal.pictures:
             try:

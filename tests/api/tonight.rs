@@ -664,3 +664,196 @@ async fn cooking_it_once_leaves_the_dinner_of_the_other_phone() {
     assert_eq!(client.day(tomorrow).await["meal"], json!(null));
     assert_eq!(client.day(today()).await["meal"]["id"], goulash);
 }
+
+/// Two phones of one household, each with its own page.
+#[tokio::test]
+async fn both_phones_offer_the_same_three_and_either_can_choose() {
+    let client = Client::logged_in().await;
+    for name in ["Polévka", "Rizoto", "Losos", "Pizza", "Kari", "Guláš"] {
+        client.add_meal(name, true, "").await;
+    }
+    let open = async |instead_of: Value, exclude: &[i64]| {
+        let ask = json!({
+            "date": today(), "who": "family", "max_minutes": 30, "prefer_at_home": false,
+            "exclude": exclude, "instead_of": instead_of,
+        });
+        client.call("PUT", "/api/today/three", ask).await
+    };
+    let ids = |three: &Value| -> Vec<i64> {
+        let offers = three["offers"].as_array().expect("offers");
+        let ids = offers.iter().map(|offer| offer["meal"]["id"].as_i64());
+        ids.map(|id| id.expect("an id")).collect()
+    };
+    assert_eq!(client.get("/api/today/three").await, json!(null));
+    assert_eq!(client.get("/api/today").await["three"], json!(null));
+
+    // Both open the app at the same moment.
+    let (first, second) = tokio::join!(open(json!(null), &[]), open(json!(null), &[]));
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert_eq!(first.body["three"], second.body["three"]);
+    let others = [&first, &second].map(|answer| answer.body["is_others"] == true);
+    assert_eq!(others.iter().filter(|is_others| **is_others).count(), 1);
+    let old = first.body["three"].clone();
+    assert_eq!(client.get("/api/today/three").await, old);
+    assert_eq!(old["max_minutes"], 30);
+    let mark = json!({ "number": old["number"], "is_sent": false });
+    assert_eq!(client.get("/api/today").await["three"], mark);
+
+    // One wants other ones, and the other taps on one that is not there any more.
+    let day = client.day(today()).await;
+    let gone = ids(&old);
+    let new = open(old["number"].clone(), &gone).await.body["three"].clone();
+    let tap = async |meal: i64| {
+        let path = format!("/api/day/{}", today());
+        let body = json!({
+            "who": "family", "meal_id": meal, "revision": day["revision"], "of_three": true,
+        });
+        client.call("PUT", &path, body).await
+    };
+    let refused = tap(gone[0]).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT);
+    assert!(
+        refused.body["message"]
+            .to_string()
+            .contains("nic nenaplánovalo")
+    );
+    assert_eq!(client.day(today()).await, day);
+    let wish = json!({ "meal_id": gone[0], "on": shown(&day), "of_three": true });
+    assert_eq!(
+        client.call("POST", "/api/place", wish).await.status,
+        StatusCode::CONFLICT
+    );
+
+    // The question was sent before and after.
+    let sent = async |three: &Value| {
+        let those = json!({ "number": three["number"] });
+        let answer = client.call("POST", "/api/today/three/sent", those).await;
+        answer.status
+    };
+    assert_eq!(sent(&old).await, StatusCode::CONFLICT);
+    assert_eq!(sent(&new).await, StatusCode::NO_CONTENT);
+    assert_eq!(client.get("/api/today").await["three"]["is_sent"], true);
+
+    // Both choose at the same moment: one of them hears of the other.
+    let wanted = ids(&new);
+    let (one, other) = tokio::join!(tap(wanted[0]), tap(wanted[1]));
+    let mut both = [one.status.as_u16(), other.status.as_u16()];
+    both.sort_unstable();
+    assert_eq!(both, [200, 409]);
+    assert_eq!(client.get("/api/today/three").await, json!(null));
+    // A page from before knows nothing of them and plans as it did.
+    let day = client.day(today()).await;
+    assert_eq!(
+        client.set_day(&day, "family", Some(gone[0])).await.status,
+        200
+    );
+}
+
+#[tokio::test]
+async fn the_dinner_of_yesterday_is_offered_for_tonight_only_when_there_was_one() {
+    let client = Client::logged_in().await;
+    let soup = client.add_meal("Polévka", true, "").await;
+    assert_eq!(client.get("/api/today").await["yesterday"], json!(null));
+    // Past days cannot be planned, so a rest of nothing is refused, and so is a tomorrow.
+    let on = shown(&client.day(today()).await);
+    let rest = async |cooked: Date, on: Value| {
+        let wish = json!({ "cooked": cooked, "meal_id": soup, "on": on });
+        client.call("POST", "/api/today/rest", wish).await.status
+    };
+    assert_eq!(
+        rest(today() - 1.day(), on.clone()).await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        rest(today() + 1.day(), on).await,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(client.day(today()).await["meal"], json!(null));
+}
+
+#[tokio::test]
+async fn an_evening_without_meat_offers_none_and_says_what_is_planned() {
+    let client = Client::logged_in().await;
+    let chicken = client.add_meal("Kuře", true, "1 kuře").await;
+    client.plan_day(today(), "two", chicken).await;
+    let say = async |id: &str, is_on: bool| {
+        let change = json!({ "id": id, "kind": "meatless", "date": today(), "is_on": is_on });
+        let changes = json!({ "week": null, "changes": [change] });
+        let made = client.call("POST", "/api/shopping/changes", changes).await;
+        assert_eq!(made.body["refused"], json!([]));
+    };
+    let day = client.day(today()).await;
+    assert_eq!(
+        (&day["is_meatless"], &day["clash"]),
+        (&json!(false), &json!(null))
+    );
+    say("on", true).await;
+    let now = client.get("/api/today").await["day"].clone();
+    assert_eq!(
+        (&now["is_meatless"], &now["clash"]),
+        (&json!(true), &json!("yes"))
+    );
+    // The day itself did not change: a page that shows it may still change it.
+    assert_eq!(
+        (&now["meal"], &now["revision"]),
+        (&day["meal"], &day["revision"])
+    );
+    assert_eq!(client.offered(today()).await, json!(null));
+
+    // A page from before knows nothing of it, and what it plans takes nothing away.
+    assert_eq!(
+        client.set_day(&day, "family", Some(chicken)).await.status,
+        200
+    );
+    assert_eq!(client.day(today()).await["is_meatless"], true);
+    say("off", false).await;
+    assert_eq!(client.day(today()).await["clash"], json!(null));
+}
+
+#[tokio::test]
+async fn a_recipe_names_the_foods_nobody_is_sure_of() {
+    let client = Client::logged_in().await;
+    let strips = client
+        .add_meal("Asijská pánev", true, "500 g nudličky\n200 g rýže")
+        .await;
+    let recipe = client.get(&format!("/api/meals/{strips}")).await;
+    assert_eq!(
+        (&recipe["has_meat"], &recipe["unsure_foods"]),
+        (&json!("unknown"), &json!(["nudličky"]))
+    );
+}
+
+#[tokio::test]
+async fn a_person_says_whether_a_meal_is_without_meat() {
+    let client = Client::logged_in().await;
+    let soup = client
+        .add_meal("Kulajda", true, "1 l vývar\n200 g houby")
+        .await;
+    let path = format!("/api/meals/{soup}");
+    let recipe = client.get(&path).await;
+    assert_eq!(
+        (&recipe["meatless"], &recipe["has_meat"]),
+        (&json!(null), &json!("yes"))
+    );
+    let found = async || client.get("/api/meals/found?words=bez%20masa").await;
+    assert_eq!(found().await, json!([]));
+
+    let change = async |meatless: Option<Value>| {
+        let mut meal = json!({
+            "name": "Kulajda", "servings": 4, "minutes": 30, "kids_eat": true,
+            "ingredients": "1 l vývar\n200 g houby", "steps": "",
+            "revision": client.get(&path).await["revision"],
+        });
+        if let Some(meatless) = meatless {
+            meal["meatless"] = meatless;
+        }
+        assert_eq!(client.call("PUT", &path, meal).await.status, 200);
+        let recipe = client.get(&path).await;
+        (recipe["meatless"].clone(), recipe["has_meat"].clone())
+    };
+    assert_eq!(change(Some(json!(true))).await, (json!(true), json!("no")));
+    assert_eq!(found().await[0]["id"], soup);
+    // A page from before does not send it.
+    assert_eq!(change(None).await, (json!(true), json!("no")));
+    assert_eq!(change(Some(json!(null))).await, (json!(null), json!("yes")));
+}

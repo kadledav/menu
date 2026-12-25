@@ -21,12 +21,13 @@ use crate::error::AppError;
 use crate::food::{ANY_SCHEMA, Food, key_today, keys_today};
 use crate::freezer;
 use crate::leftover;
+use crate::meatless;
 use crate::own;
 use crate::shopping;
 use crate::stock;
 use crate::store::{PANTRY_NAME_CHARS, Store};
 use crate::text::whole_words;
-use crate::uncooked;
+use crate::uncooked::{self, Onto};
 
 /// No phone is without a connection for longer.
 const REMEMBERED_DAYS: i64 = 90;
@@ -122,6 +123,9 @@ enum Change {
         /// The evening that gets it instead.
         #[serde(default)]
         to: Option<Date>,
+        /// See `uncooked::Onto`. A page from before version 0.9 does not say it.
+        #[serde(default)]
+        over: Option<i64>,
     },
     /// The same taken back: it was cooked.
     Cooked {
@@ -134,6 +138,11 @@ enum Change {
         meal_id: i64,
         keys: Vec<String>,
         out: bool,
+    },
+    /// Dinner is to be without meat on that evening, or may have it again.
+    Meatless {
+        date: Date,
+        is_on: bool,
     },
 }
 
@@ -185,7 +194,8 @@ fn read(change: Value) -> Result<Sent, AppError> {
         | Change::Remove { .. }
         | Change::Open { .. }
         | Change::Uncooked { .. }
-        | Change::Cooked { .. } => true,
+        | Change::Cooked { .. }
+        | Change::Meatless { .. } => true,
         Change::Freezer { keys, .. } => {
             keys.len() <= MAX_THAWED && keys.iter().all(|key| is_short(key))
         }
@@ -298,7 +308,16 @@ fn apply(store: &Store, sent: Sent, today: Date) -> Result<(), AppError> {
             let key = known_as(&key, |key| asked.iter().any(|food| food.key == key));
             leftover::answer(store, &key, answer, stamp, today)
         }
-        Change::Uncooked { date, meal_id, to } => uncooked::say(store, date, meal_id, to, today),
+        Change::Uncooked {
+            date,
+            meal_id,
+            to,
+            over,
+        } => {
+            let onto = to.map(|date| Onto { date, over });
+            uncooked::say(store, date, meal_id, onto, today)
+        }
+        Change::Meatless { date, is_on } => meatless::say(store, date, is_on, today),
         Change::Cooked { date, meal_id } => uncooked::take_back(store, date, meal_id, today),
         Change::Freezer {
             date,

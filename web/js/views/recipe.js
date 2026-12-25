@@ -5,6 +5,7 @@ import { photo } from '../photo.js';
 import { stepsOf } from '../steps.js';
 import { cookLink } from './cooking.js';
 import { ingredients } from './ingredients.js';
+import { unsureOf } from './meatless.js';
 import { openPlacing } from './move.js';
 import { undoBar } from './undo.js';
 
@@ -32,7 +33,8 @@ export async function recipe({ today }, id, who, date) {
     h('div', { class: meal.photo ? 'plate served' : 'plate' },
       photo(meal),
       h('h1', {}, meal.tip && h('span', { class: 'badge' }, 'Nové jídlo'), tied(meal.name)),
-      h('p', { class: 'meta' }, dotted(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé'))),
+      h('p', { class: 'meta' }, dotted(minutes(meal.minutes), who && forWhom(who), meal.kids_eat ? 'jí i děti' : 'jen pro dospělé', meal.has_meat === 'no' && 'bez masa')),
+      unsureOf(meal) && h('p', { class: 'meta' }, unsureOf(meal))),
     cookLink(meal, who, date),
     h('div', { class: 'quiet' }, h('button', { class: 'button', onclick: plan }, 'Naplánovat')),
     recipeBody(meal),

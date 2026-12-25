@@ -2,6 +2,7 @@
 
 use jiff::civil::Date;
 use rusqlite::{OptionalExtension, params};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -9,9 +10,10 @@ use super::{
 };
 use crate::error::AppError;
 
-/// A dinner of the past that nobody cooked, or nobody ate when it was cooked before.
+/// A dinner of the past that nobody cooked, or nobody ate when it was cooked before. `W`
+/// tells how what made way for it comes back.
 #[derive(Debug, Clone)]
-pub struct Uncooked {
+pub struct Uncooked<W> {
     pub date: Date,
     pub meal_id: i64,
     /// How the evening was planned.
@@ -19,7 +21,7 @@ pub struct Uncooked {
     pub portions: Option<u32>,
     /// The day before, on which it was cooked for this evening as well.
     pub cooked_on: Option<Date>,
-    pub later: Option<Later>,
+    pub later: Option<Later<W>>,
     pub fell: Option<Fell>,
     /// None when something else changed the food in between.
     pub food: Option<FoodBefore>,
@@ -35,13 +37,16 @@ pub struct FoodBefore {
 }
 
 /// The evening that got the dinner instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Later {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Later<W> {
     pub date: Date,
     /// Of the day with the dinner.
     pub revision: i64,
     /// Who was to eat then before that, and how much, when anybody said so.
     pub people: Option<(Who, Option<u32>)>,
+    /// Another dinner was planned for then and made way. Not known to version 0.8.
+    #[serde(default = "Option::default")]
+    pub made_way: Option<W>,
 }
 
 /// The second evening of a dish that was not cooked on the first one, as it was planned.
@@ -54,7 +59,7 @@ pub struct Fell {
     pub revision: i64,
 }
 
-impl Uncooked {
+impl<W> Uncooked<W> {
     /// The day as it was planned.
     pub fn planned(&self, revision: i64) -> PlanDay {
         PlanDay {
@@ -82,7 +87,10 @@ impl Uncooked {
 }
 
 impl Store {
-    pub fn uncooked(&self, date: Date) -> Result<Option<Uncooked>, AppError> {
+    pub fn uncooked<W: DeserializeOwned>(
+        &self,
+        date: Date,
+    ) -> Result<Option<Uncooked<W>>, AppError> {
         Ok(self
             .db
             .prepare_cached(
@@ -108,7 +116,7 @@ impl Store {
             .optional()?)
     }
 
-    pub fn set_uncooked(&self, dinner: &Uncooked) -> Result<(), AppError> {
+    pub fn set_uncooked<W: Serialize>(&self, dinner: &Uncooked<W>) -> Result<(), AppError> {
         self.db.execute(
             "INSERT OR REPLACE INTO uncooked
              (date, meal_id, who, portions, later, food, fell, cooked_on)

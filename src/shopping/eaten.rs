@@ -6,8 +6,10 @@ use std::collections::HashSet;
 use jiff::ToSpan;
 use jiff::civil::Date;
 
-use super::{Wanted, days_of, put_home, settle_as, sum, supply_of, ticked};
-use crate::amounts::{Amounts, common, less};
+use super::{
+    Wanted, add_up, days_of, is_any_bought_by, put_home, settle_as, sum, supply_of, ticked,
+};
+use crate::amounts::{Amounts, add, common, less};
 use crate::dates::monday_of;
 use crate::error::AppError;
 use crate::need::{Need, is_sold, needs_of};
@@ -53,6 +55,7 @@ fn taken_of(tick: &Tick, day: Date, amounts: Amounts) -> Eaten {
             use_up: false,
             frozen: false,
             gone: false,
+            lacked: Amounts::new(),
         },
     }
 }
@@ -69,7 +72,8 @@ fn oldest(today: Date) -> Date {
 pub(super) fn forget_old(store: &Store, today: Date) -> Result<(), AppError> {
     let day = oldest(today);
     store.forget_uncooked_before(day)?;
-    store.forget_eaten_before(day)
+    // One that went without may have had what a later dinner gives back in two weeks.
+    store.forget_eaten_before(day, oldest(day))
 }
 
 /// The dinner of a past day was not cooked, so what it took is there again. Returns the
@@ -77,7 +81,10 @@ pub(super) fn forget_old(store: &Store, today: Date) -> Result<(), AppError> {
 pub fn give_back(store: &Store, day: Date, today: Date) -> Result<HashSet<String>, AppError> {
     let mut keys = HashSet::new();
     let eaten = store.eaten_on(day)?.into_iter();
-    for eaten in eaten.filter(|eaten| !eaten.part.gone) {
+    for mut eaten in eaten.filter(|eaten| !eaten.part.gone) {
+        if is_only_lacked(&eaten.part) || is_all_for_others(store, &mut eaten)? {
+            continue;
+        }
         let is_returned = match basket_of(store, &eaten)? {
             Some(tick) => into_basket(store, tick, &eaten.part, today)?,
             None => stock::give_back(store, &at_home(&eaten), today)?,
@@ -97,6 +104,57 @@ pub fn give_back(store: &Store, day: Date, today: Date) -> Result<HashSet<String
     Ok(keys)
 }
 
+/// Does it say only what a dinner went without? A spoon that was to come along was not there
+/// either.
+fn is_only_lacked(part: &Part) -> bool {
+    let is_any_bought = part.supply.amounts.keys().any(|unit| is_sold(unit));
+    let is_any = part.supply.dinners > 0 || is_any_bought || !part.kept.is_empty();
+    !part.lacked.is_empty() && !is_any
+}
+
+/// Another dinner that went without had this instead, as nobody bought what it was thought to
+/// be cooked from, unless this was bought after it. Tells whether nothing is left to come back.
+fn is_all_for_others(store: &Store, eaten: &mut Eaten) -> Result<bool, AppError> {
+    let mut is_any_taken = false;
+    let basket = basket_of(store, eaten)?;
+    for mut other in store.lacked(&eaten.key)? {
+        if let Some(tick) = &basket
+            && !is_any_bought_by(store, tick, other.day)?
+        {
+            continue;
+        }
+        let amounts = &mut eaten.part.supply.amounts;
+        let part = common(amounts, &other.part.lacked);
+        if other.day == eaten.day || part.is_empty() {
+            continue;
+        }
+        is_any_taken = true;
+        *amounts = less(amounts, &part);
+        other.part.lacked = less(&other.part.lacked, &part);
+        store.add_eaten(&other)?;
+        let mut taken = eaten.clone();
+        taken.day = other.day;
+        taken.part.kept = Vec::new();
+        taken.part.lacked = Amounts::new();
+        taken.part.supply.amounts = part;
+        add_eaten(store, taken)?;
+    }
+    let amounts = &eaten.part.supply.amounts;
+    Ok(is_any_taken && eaten.part.kept.is_empty() && !amounts.keys().any(|unit| is_sold(unit)))
+}
+
+/// Notes what a dinner took of a food, maybe on top of what it had from there before.
+fn add_eaten(store: &Store, mut taken: Eaten) -> Result<(), AppError> {
+    let known = store.eaten_on(taken.day)?.into_iter();
+    let mut same = known.filter(|it| it.key == taken.key && it.week == taken.week);
+    if let Some(mut before) = same.next() {
+        before.part.supply.add(&taken.part.supply);
+        add(&mut before.part.lacked, &taken.part.lacked);
+        taken = before;
+    }
+    store.add_eaten(&taken)
+}
+
 /// The dinner of a past day, `day`, is in the plan again: it takes its food from what is
 /// there now, as it did when it was cooked. What is short for others then is to be bought.
 /// To be called when all that is here is settled.
@@ -110,7 +168,7 @@ pub fn eat(store: &Store, day: Date, today: Date) -> Result<(), AppError> {
     store.count_food_from(day, today)?;
     for need in needs_of(store, plan.iter().filter(|other| other.date == day))? {
         if let Some(lacks) = stock.share(&need).lacks {
-            take_from_others(store, &need, lacks, monday_of(day))?;
+            take_from_others(store, &need, lacks)?;
             // And what another one had in its place was never there twice.
             store.forget_eaten(&need.key)?;
         }
@@ -135,7 +193,11 @@ impl Unticked {
         let of_the_rest = less(&self.left, &self.after);
         let of_taken = less(eaten, &of_the_rest);
         match &self.taken {
-            Some(taken) => common(&of_taken, &less(taken, &less(&self.before, &self.after))),
+            Some(taken) => {
+                // Counted again without the dinners of other weeks there may be more left.
+                let gone = add_up(taken, &less(&self.after, &self.before));
+                common(&of_taken, &less(&gone, &less(&self.before, &self.after)))
+            }
             None => of_taken,
         }
     }
@@ -159,20 +221,21 @@ pub(super) fn take_elsewhere(
         let part = common(amounts, &unbought);
         unbought = less(&unbought, &part);
         *amounts = less(amounts, &part);
-        // The rest was bought, so it comes back when it turns out that nobody cooked.
-        if amounts.keys().any(|unit| is_sold(unit)) {
-            store.add_eaten(&eaten)?;
-        }
         if !part.is_empty() {
-            let monday = eaten.week.unwrap_or_else(|| monday_of(eaten.day));
             let need = Need::of_food(eaten.day, &eaten.key, part);
             store.count_food_from(today, need.date)?;
             let stock = Stock::for_only(store, &need)?;
             settle_as(store, &stock, today)?;
             store.count_food_from(need.date, today)?;
             if let Some(lacks) = stock.share(&need).lacks {
-                take_from_others(store, &need, lacks, monday)?;
+                let lacked = take_from_others(store, &need, lacks)?;
+                add(&mut eaten.part.lacked, &lacked);
             }
+        }
+        // The rest was bought, so it comes back when it turns out that nobody cooked.
+        let is_bought = eaten.part.supply.amounts.keys().any(|unit| is_sold(unit));
+        if is_bought || !eaten.part.lacked.is_empty() {
+            add_eaten(store, eaten)?;
         }
     }
     Ok(())
@@ -180,27 +243,25 @@ pub(super) fn take_elsewhere(
 
 /// Takes what a dinner of the past lacks from what is ticked for other weeks, the later
 /// ones first: by itself it takes from none, but what was ticked for another one is there in
-/// its place.
-fn take_from_others(
-    store: &Store,
-    need: &Need,
-    mut lacks: Amounts,
-    monday: Date,
-) -> Result<(), AppError> {
+/// its place. What was bought by that day goes before what was ticked later: maybe somebody
+/// only told late of that, so it is rather asked for again. Returns what it goes without.
+fn take_from_others(store: &Store, need: &Need, mut lacks: Amounts) -> Result<Amounts, AppError> {
+    let monday = monday_of(need.date);
     let mut ticks = store.ticks()?;
     ticks.retain(|tick| tick.key == need.key && tick.week != monday);
     ticks.sort_unstable_by_key(|tick| (tick.week < monday, tick.week));
+    let mut late = HashSet::new();
+    for tick in &ticks {
+        if !is_any_bought_by(store, tick, need.date)? {
+            late.insert(tick.week);
+        }
+    }
+    ticks.sort_by_key(|tick| late.contains(&tick.week));
     for mut tick in ticks {
         let rest = less(&lacks, &tick.amounts);
-        let mut taken = taken_of(&tick, need.date, less(&lacks, &rest));
+        let taken = taken_of(&tick, need.date, less(&lacks, &rest));
         if !taken.part.supply.amounts.is_empty() {
-            // Maybe on top of what it was found to have from there before.
-            let known = store.eaten_on(need.date)?.into_iter();
-            let mut same = known.filter(|it| it.key == taken.key && it.week == taken.week);
-            if let Some(before) = same.next() {
-                taken.part.supply.add(&before.part.supply);
-            }
-            store.add_eaten(&taken)?;
+            add_eaten(store, taken)?;
         }
         for (unit, amount) in &lacks {
             if let Some(left) = tick.amounts.get_mut(unit) {
@@ -209,12 +270,12 @@ fn take_from_others(
         }
         tick.dinners = tick.dinners.map(|dinners| dinners.saturating_sub(1));
         store.set_tick(&tick)?;
-        if rest.is_empty() {
+        lacks = rest;
+        if lacks.is_empty() {
             break;
         }
-        lacks = rest;
     }
-    Ok(())
+    Ok(lacks)
 }
 
 fn basket_of(store: &Store, eaten: &Eaten) -> Result<Option<Tick>, AppError> {

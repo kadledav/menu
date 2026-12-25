@@ -35,9 +35,13 @@ export function watchVersion(listener) {
 }
 
 let running = 0;
+let saving = 0;
 
 /** Is something being asked or saved right now? */
 export const isBusy = () => running > 0;
+
+/** Is something being changed? */
+export const isSaving = () => saving > 0;
 
 /** `body` is sent as JSON, a Blob as it is. */
 async function call(method, path, body, timeout = TIMEOUT_MS) {
@@ -46,7 +50,9 @@ async function call(method, path, body, timeout = TIMEOUT_MS) {
   const timer = setTimeout(() => abort.abort(), timeout);
   let response;
   let data;
+  const isChange = method !== 'GET';
   running += 1;
+  saving += isChange;
   try {
     response = await fetch(`/api${path}`, {
       method,
@@ -62,6 +68,7 @@ async function call(method, path, body, timeout = TIMEOUT_MS) {
   } finally {
     clearTimeout(timer);
     running -= 1;
+    saving -= isChange;
   }
   if (response.ok) return data;
   const message = data?.message ?? `Server odmítl požadavek (${response.status}).`;

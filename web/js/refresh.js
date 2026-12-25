@@ -37,6 +37,36 @@ export function sliding(element, draw) {
   return moved;
 }
 
+/** Calls `look` every 15 seconds that somebody may look at `element`, as long as it is on the page. */
+export function lookOften(element, look) {
+  const timer = setInterval(async () => {
+    if (!element.isConnected) clearInterval(timer);
+    else if (!document.hidden) await look();
+  }, EVERY_MS);
+}
+
+/** When to try again after the return to the app: a phone that just woke up may not be online yet. */
+const RETRY_MS = [2000, 5000];
+
+/**
+ * Calls `look` whenever somebody comes back to the app, and again in a while when it
+ * answers false. Returns a function that does the same at once.
+ */
+export function onReturn(look) {
+  let last = 0;
+  const go = async () => {
+    const turn = ++last;
+    const isWanted = () => turn === last && !document.hidden;
+    if (!isWanted() || await look() !== false) return;
+    for (const wait of RETRY_MS) {
+      await new Promise((resolve) => { setTimeout(resolve, wait); });
+      if (!isWanted() || await look() !== false) return;
+    }
+  };
+  document.addEventListener('visibilitychange', go);
+  return go;
+}
+
 /**
  * Loads and draws again every 15 seconds and on the return to the app, as long
  * as `element` is on the screen. Returns a function that runs a change made

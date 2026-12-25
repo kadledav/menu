@@ -4,10 +4,12 @@ use std::collections::HashSet;
 
 use jiff::ToSpan;
 use jiff::civil::Date;
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::dates::{is_workday, monday_of};
 use crate::error::AppError;
+use crate::meatless::{HasMeat, clash};
 use crate::offers::{AT_ONCE, MealBrief, NewDishes, Offers, Suggestion, brief};
 use crate::picker::{FromHome, Wish};
 use crate::store::{PlanDay, Store, Twice, Who};
@@ -31,6 +33,12 @@ pub struct DayView {
     pub good_until: Option<Date>,
     /// The other evening it is cooked for as well.
     pub again: Option<Date>,
+    /// Somebody said that dinner is to be without meat, whatever is planned.
+    pub is_meatless: bool,
+    /// And the one that is planned is not, or it does not say.
+    pub clash: Option<HasMeat>,
+    /// The same of the `again` evening.
+    pub again_clash: Option<HasMeat>,
     /// A dinner was planned for this day of the past, and nobody cooked it, or with
     /// `cooked_on` nobody ate it. Told only in a week.
     pub is_uncooked: bool,
@@ -52,6 +60,10 @@ pub struct SuggestRequest {
     pub new_dishes: bool,
     #[serde(default)]
     pub exclude: HashSet<i64>,
+    /// Is it to be without meat? Sent while somebody is only about to say so; else it is as
+    /// they said before.
+    #[serde(default)]
+    pub is_meatless: Option<bool>,
 }
 
 impl SuggestRequest {
@@ -127,7 +139,7 @@ pub fn week(store: &Store, monday: Date) -> Result<Vec<DayView>, AppError> {
     let days = (0..7).map(|offset| {
         let mut day = view(store, &plan, monday.saturating_add(offset.days()))?;
         if day.meal.is_none()
-            && let Some(uncooked) = store.uncooked(day.date)?
+            && let Some(uncooked) = store.uncooked::<IgnoredAny>(day.date)?
         {
             day.is_uncooked = true;
             day.cooked_on = uncooked.cooked_on;
@@ -145,24 +157,31 @@ pub fn view(store: &Store, plan: &[PlanDay], date: Date) -> Result<DayView, AppE
         Twice::Again(cooked) => Some(cooked),
         Twice::No | Twice::Cooked { .. } => None,
     });
+    let meal = day.and_then(|day| day.meal_id);
+    let meal = meal.map(|id| store.meal(id)).transpose()?;
+    let again = day.and_then(|day| match day.twice {
+        Twice::Cooked { again, .. } => again,
+        Twice::No | Twice::Again(_) => None,
+    });
+    let clash_on = |date: Option<Date>| match (&meal, date) {
+        (Some(meal), Some(date)) => clash(store, meal, date),
+        _ => Ok(None),
+    };
     Ok(DayView {
         date,
         who: match day {
             Some(day) => day.who,
             None => usual_eaters(store, plan, date)?,
         },
-        meal: match day.and_then(|day| day.meal_id) {
-            Some(id) => Some(brief(&store.meal(id)?)),
-            None => None,
-        },
+        is_meatless: store.is_meatless_evening(date)?,
+        clash: clash_on(Some(date))?,
+        again_clash: clash_on(again)?,
+        meal: meal.as_ref().map(brief),
         revision: revision(day),
         portions: day.and_then(|day| day.portions),
         cooked_on,
         good_until: cooked_on.map(good_until),
-        again: day.and_then(|day| match day.twice {
-            Twice::Cooked { again, .. } => again,
-            _ => None,
-        }),
+        again,
         is_uncooked: false,
         uncooked_name: None,
     })
@@ -282,7 +301,10 @@ pub fn suggest(
     today: Date,
     random: impl FnMut() -> f64,
 ) -> Result<Option<Suggestion>, AppError> {
-    let offers = Offers::new(store, store.plan()?, today, request.new_dishes)?;
+    let mut offers = Offers::new(store, store.plan()?, today, request.new_dishes)?;
+    if let Some(is_meatless) = request.is_meatless {
+        offers.set_meatless(request.date, is_meatless);
+    }
     // As often as there is one among three at once.
     let new = request.new_dishes.then_some(NewDishes {
         taken: 0,

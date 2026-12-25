@@ -9,10 +9,10 @@ use crate::error::AppError;
 use crate::planner::find;
 use crate::store::{PlanDay, Store, Who};
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Kept(Vec<KeptDay>);
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct KeptDay {
     before: DayBefore,
     left: Evening,

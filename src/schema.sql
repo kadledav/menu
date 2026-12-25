@@ -27,7 +27,9 @@ CREATE TABLE meal (
     protein     TEXT,
     -- How often the household wants it: often, sometimes or never. Empty until
     -- somebody says it.
-    taste       TEXT
+    taste       TEXT,
+    -- Is it without meat, when somebody said so. Empty while its ingredients say it.
+    meatless    INTEGER
 ) STRICT;
 CREATE UNIQUE INDEX meal_name ON meal (name_key) WHERE archived = 0;
 CREATE UNIQUE INDEX meal_slug ON meal (slug) WHERE archived = 0;
@@ -58,6 +60,11 @@ CREATE TABLE plan (
     -- For how many portions it was cooked for both evenings, once that day is over:
     -- what becomes of the other one changes nothing of it any more.
     cooked_for REAL
+) STRICT;
+
+-- Evenings when dinner is to be without meat. They stay when the dinner goes elsewhere.
+CREATE TABLE meatless_evening (
+    date TEXT PRIMARY KEY
 ) STRICT;
 
 -- Rows are deleted, and AUTOINCREMENT never gives their id to another food: a
@@ -315,6 +322,15 @@ CREATE TABLE stand_in (
     id      INTEGER PRIMARY KEY CHECK (id = 1),
     date    TEXT NOT NULL,
     planned TEXT NOT NULL
+) STRICT;
+
+-- The dinners that both phones offer for this evening, JSON: see `Offered` in
+-- three/shared.rs. The number grows whenever other ones come instead.
+CREATE TABLE shared_three (
+    id      INTEGER PRIMARY KEY CHECK (id = 1),
+    number  INTEGER NOT NULL,
+    date    TEXT NOT NULL,
+    offered TEXT NOT NULL
 ) STRICT;
 
 -- The household. A child eats one or two halves of a portion. `workday_minutes` says

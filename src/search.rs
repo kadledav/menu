@@ -5,104 +5,26 @@ use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 
-use crate::department::Department;
 use crate::error::AppError;
-use crate::food::{Asked, basic_name, key_of};
+use crate::food::{Asked, basic_name};
 use crate::ingredient::parse_lines;
+use crate::meatless::{
+    FISH, HasMeat, KINDS_OF_FISH, KINDS_OF_MEAT, MEAT, Meat, is_word_for_meat, without_meatless,
+    without_words_for_it,
+};
 use crate::store::{Meal, Store};
-use crate::text::fold;
-
-const MEAT: &str = "maso";
-const FISH: &str = "ryba";
 
 /// Words that stand for more kinds than their name says: people look for "ryba" and
 /// mean a salmon too. Short on purpose, only what is common and clear.
 const KINDS: &[(&str, &[&str])] = &[
-    // Besides what is sold as meat and is no fish.
-    (
-        MEAT,
-        &[
-            "dog",
-            "gothaj",
-            "hotdog",
-            "chorizo",
-            "jaternice",
-            "jitrnice",
-            "klobása",
-            "pancetta",
-            "párek",
-            "paštika",
-            "prosciutto",
-            "salám",
-            "slanina",
-            "škvarky",
-            "šunka",
-            "špek",
-            "tlačenka",
-            "vysočina",
-        ],
-    ),
-    (
-        FISH,
-        &[
-            "ančovičky",
-            "candát",
-            "kapr",
-            "losos",
-            "makrela",
-            "matjes",
-            "vlk",
-            "pražma",
-            "pstruh",
-            "sardinka",
-            "sleď",
-            "štika",
-            "treska",
-            "tuňák",
-            "zavináč",
-        ],
-    ),
+    (MEAT, KINDS_OF_MEAT),
+    (FISH, KINDS_OF_FISH),
     (
         "houby",
         &["hlíva", "hřib", "shiitake", "žampion", "portobello"],
     ),
 ];
-/// Sold with meat and fish, and neither of them.
-const SEAFOOD: &str = "chobotnice garnáty hřebenatky humr kalamáry kaviár \
-                       krevety langusta mušle oliheň sépie slávky surimi";
-/// The same for words that others start with: "krabička", "hlíva ústřičná".
-const SEAFOOD_ONLY: &str = "krab ústřice";
-/// What comes after a word that starts like this is no meat, whatever it is called:
-/// "sójová klobása".
-const MEATLESS: &[&str] = &[
-    "bezmas",
-    "bramborov",
-    "brokolicov",
-    "celerov",
-    "cizrnov",
-    "cockov",
-    "cuketov",
-    "fazolov",
-    "houbov",
-    "hrachov",
-    "jackfruit",
-    "kvetakov",
-    "lilkov",
-    "ovesn",
-    "pohankov",
-    "repov",
-    "robi",
-    "rostlinn",
-    "smakoun",
-    "sojov",
-    "vegan",
-    "vegetarian",
-    "zampionov",
-    "zeleninov",
-];
-/// The same for foods that are none themselves: "uzené tofu", "seitanové nudličky".
-const NO_MEAT: &[&str] = &["seitan", "tempeh", "tofu"];
-/// The same for kinds of dishes. They count only in the name of a meal: a broth among
+/// The same as `KINDS` for dishes. They count only in the name of a meal: a broth among
 /// the ingredients makes no soup.
 const DISHES: &[(&str, &[&str])] = &[(
     "polévka",
@@ -144,19 +66,11 @@ pub fn find(store: &Store, text: &str) -> Result<Vec<Found>, AppError> {
         let words = words.into_iter();
         words.map(|word| Wanted::new(word, &placements)).collect()
     };
-    let (text, is_meatless) = without_meat(text);
+    let (text, is_meatless) = without_words_for_it(text);
     let asked = wanted(different_words(&text));
-    let unwanted = if is_meatless {
-        wanted(words_of(&[MEAT, FISH]))
-    } else {
-        Vec::new()
-    };
     let meals = store.meals()?;
-    let seafood = Seafood::new();
-    let suits = |meal: &&Meal| {
-        let says_so = || without_meat(&meal.data.name).1;
-        !is_meatless || says_so() || has_none(meal, &unwanted, &seafood)
-    };
+    let meat = Meat::new(&placements);
+    let suits = |meal: &&Meal| !is_meatless || meat.is_in(meal) == HasMeat::No;
     let mut found: Vec<Found> = meals
         .iter()
         .filter(suits)
@@ -166,64 +80,8 @@ pub fn find(store: &Store, text: &str) -> Result<Vec<Found>, AppError> {
     Ok(found)
 }
 
-/// The text without "bez masa", and whether it was there.
-fn without_meat(text: &str) -> (String, bool) {
-    let mut words: Vec<&str> = text.split_whitespace().collect();
-    let is_meat = |word: &str| Asked::words(word).first().is_some_and(is_word_for_meat);
-    let at = words
-        .windows(2)
-        .position(|pair| fold(pair[0]) == "bez" && is_meat(pair[1]));
-    if let Some(at) = at {
-        words.drain(at..at + 2);
-    }
-    (words.join(" "), at.is_some())
-}
-
-/// "mas" may still become "máslo".
-fn is_word_for_meat(word: &Asked) -> bool {
-    word.means(MEAT) && !word.is_in("máslo")
-}
-
-/// Is it sure that the meal has none of them? Not of one without ingredients.
-fn has_none(meal: &Meal, unwanted: &[Wanted], seafood: &Seafood) -> bool {
-    let ingredients = parse_lines(&meal.data.ingredients);
-    let is_there = |name: &str| seafood.is_in(name) || unwanted.iter().any(|word| word.is_in(name));
-    !ingredients.is_empty()
-        && !is_there(&meal.data.name)
-        && !ingredients.iter().any(|item| is_there(&item.name))
-}
-
 fn words_of(kinds: &[&str]) -> Vec<Asked> {
     Asked::words(&kinds.join(" "))
-}
-
-fn any_fish() -> Vec<Asked> {
-    let fish = KINDS.iter().filter(|(name, _)| *name == FISH);
-    let kinds = fish.flat_map(|(_, kinds)| words_of(kinds));
-    kinds.chain(words_of(&[FISH])).collect()
-}
-
-struct Seafood {
-    kinds: Vec<Asked>,
-    only: Vec<Asked>,
-    fruits_of_the_sea: Vec<Asked>,
-}
-
-impl Seafood {
-    fn new() -> Self {
-        Self {
-            kinds: words_of(&[SEAFOOD]),
-            only: words_of(&[SEAFOOD_ONLY]),
-            fruits_of_the_sea: words_of(&["mořské plody"]),
-        }
-    }
-
-    fn is_in(&self, name: &str) -> bool {
-        let is_only = |kind: &Asked| name.split_whitespace().any(|word| kind.means(word));
-        self.kinds.iter().any(|kind| kind.is_in(name))
-            || self.only.iter().any(is_only)
-            || self.fruits_of_the_sea.iter().all(|word| word.is_in(name))
-    }
 }
 
 /// A word somebody looks for, with those it stands for.
@@ -232,42 +90,7 @@ struct Wanted<'a> {
     kinds: Vec<Asked>,
     dishes: Vec<Asked>,
     /// Does it stand for all that is sold as meat?
-    meat: Option<AnyMeat<'a>>,
-}
-
-struct AnyMeat<'a> {
-    /// Where the household keeps what.
-    placements: &'a HashMap<String, String>,
-    /// They are sold with meat and are none.
-    fish: Vec<Asked>,
-    seafood: Seafood,
-}
-
-impl AnyMeat<'_> {
-    /// Without "čočkové karbanátky", "rostlinná šunka" and "uzené tofu".
-    fn without_meatless(name: &str) -> String {
-        let mut words = name.split_whitespace();
-        let mut left: Vec<&str> = Vec::new();
-        while let Some(word) = words.next() {
-            let plain = fold(word);
-            let starts = |starts: &[&str]| starts.iter().any(|start| plain.starts_with(start));
-            if starts(NO_MEAT) {
-                left.pop_if(|before| !before.ends_with(','));
-            }
-            if !starts(MEATLESS) && !starts(NO_MEAT) {
-                left.push(word);
-            } else if !word.ends_with(',') {
-                words.next();
-            }
-        }
-        left.join(" ")
-    }
-
-    fn is_sold_as(&self, name: &str) -> bool {
-        Department::is_meat(self.placements, &key_of(name), name)
-            && !self.fish.iter().any(|fish| fish.is_in(name))
-            && !self.seafood.is_in(name)
-    }
+    meat: Option<Meat<'a>>,
 }
 
 impl<'a> Wanted<'a> {
@@ -286,11 +109,7 @@ impl<'a> Wanted<'a> {
         Self {
             kinds: of(KINDS),
             dishes: of(DISHES),
-            meat: is_meat.then(|| AnyMeat {
-                placements,
-                fish: any_fish(),
-                seafood: Seafood::new(),
-            }),
+            meat: is_meat.then(|| Meat::new(placements)),
             word,
         }
     }
@@ -315,7 +134,7 @@ impl<'a> Wanted<'a> {
 
     fn without_meatless<'n>(&self, name: &'n str) -> Cow<'n, str> {
         match &self.meat {
-            Some(_) => AnyMeat::without_meatless(name).into(),
+            Some(_) => without_meatless(name).into(),
             None => name.into(),
         }
     }

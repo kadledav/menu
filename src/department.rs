@@ -1334,6 +1334,27 @@ struct Rule {
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| rules(THINGS));
 static FRESH_RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| rules(FRESH));
 
+impl Rule {
+    /// Is it a food, and sold elsewhere than with meat and sausages?
+    fn is_meatless_food(&self) -> bool {
+        !matches!(self.department, Meat | Deli | Household | Other)
+    }
+}
+
+/// The words of all the names of foods but meat, in stems, and which are such a name alone:
+/// "jarní" of "jarní cibulka" is not.
+static FOOD_WORDS: LazyLock<HashMap<String, bool>> = LazyLock::new(|| {
+    let mut words = HashMap::new();
+    for rule in RULES.iter().filter(|rule| rule.is_meatless_food()) {
+        let key = rule.food.key();
+        let is_alone = !key.contains(' ');
+        for word in key.split(' ') {
+            *words.entry(word.to_owned()).or_default() |= is_alone;
+        }
+    }
+    words
+});
+
 fn rules(things: &[(Department, &[&str])]) -> Vec<Rule> {
     let rules = things.iter().flat_map(|(department, names)| {
         names.iter().filter_map(|name| {
@@ -1389,6 +1410,21 @@ impl Department {
         }
     }
 
+    /// Is it a word, in any form, of the name of some food that is sold elsewhere than with
+    /// meat and sausages? And is it a name alone?
+    pub fn word_of_food(word: &str) -> Option<bool> {
+        FOOD_WORDS.get(&Food::named(word)?.key()).copied()
+    }
+
+    /// Does this name such a food by more than one word, "bobkový list"?
+    pub fn is_food_of_words(name: &str) -> bool {
+        let is_in = |food: &Food| {
+            let mut rules = RULES.iter().filter(|rule| rule.is_meatless_food());
+            rules.any(|rule| rule.food.words_within(food).is_some_and(|words| words > 1))
+        };
+        Food::named(name).as_ref().is_some_and(is_in)
+    }
+
     /// Does food from there last for weeks in a cupboard?
     pub const fn keeps(self) -> bool {
         matches!(self, Pantry | Spices | Drinks)
@@ -1423,6 +1459,14 @@ impl Department {
         let words = name.split(' ');
         let (frozen, plain): (Vec<&str>, Vec<&str>) = words.partition(|word| is_frozen(word));
         !frozen.is_empty() && Self::of(&plain.join(" ")) == Meat
+    }
+
+    /// Is it meat or fish that is smoked or pickled, by its name? It keeps for weeks.
+    pub fn is_cured(name: &str) -> bool {
+        const CURED: [&str; 5] = ["uzen", "surimi", "zavinac", "matjes", "nakladan"];
+        let folded = fold(name);
+        let is_cured = |word: &str| CURED.iter().any(|start| word.starts_with(start));
+        folded.split(' ').any(is_cured)
     }
 
     /// Does a food from there have to be eaten in a few days? Fresh cheese does,

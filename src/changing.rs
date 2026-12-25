@@ -43,6 +43,16 @@ pub struct Moved {
     /// It is the other evening of a dish that is cooked for two.
     pub again: bool,
     pub to: Option<Date>,
+    /// Said when it is for others there than on the evening it left or than usual, or for a
+    /// number of portions that somebody set. Not known to version 0.8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub people: Option<People>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct People {
+    pub who: Who,
+    pub portions: Option<u32>,
 }
 
 /// Runs a change of the plan and notes what food is left by it. To be run atomically.
@@ -52,6 +62,8 @@ pub fn change<T>(
     change: impl FnOnce(&Store) -> Result<T, AppError>,
 ) -> Result<(T, Done), AppError> {
     twice::note_cooked(store, today)?;
+    // The dinners of the past had their food from where the page said then.
+    shopping::note_eaten(store, today)?;
     let changed = part(store, today, change)?;
     leftover::note(store, today)?;
     Ok(changed)
@@ -113,11 +125,21 @@ fn done(store: &Store, before: &[PlanDay], today: Date) -> Result<Done, AppError
             let was = find(before, other.date).and_then(dish);
             other.date >= today && dish(other) == dish(old) && was != dish(old)
         };
+        let there = now.iter().find(is_it);
+        let people = match there {
+            // Nobody said anything of that evening, and now it is for those of the dinner.
+            Some(day) if day.who != eaters(store, before, day.date)? => Some(day),
+            there => there.filter(|day| day.who != old.who || day.portions.is_some()),
+        };
         moved.push(Moved {
             meal_id,
             name: store.meal(meal_id)?.data.name,
             again,
-            to: now.iter().find(is_it).map(|day| day.date),
+            to: there.map(|day| day.date),
+            people: people.map(|day| People {
+                who: day.who,
+                portions: day.portions,
+            }),
         });
     }
     Ok(Done { undo, moved })

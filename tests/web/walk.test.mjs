@@ -201,3 +201,19 @@ test('a long meal refused for a working day is still offered for the weekend', (
   walk = withRefused(older, STEW.id, true);
   assert.deepEqual(asked(walk), [[STEW.id], []]);
 });
+
+test('an evening said to be without meat meanwhile keeps what was agreed on, and drops the offer', async () => {
+  const start = walkOf(planned(0), planned(1));
+  const walk = { ...take(start, 0, STEW), at: 1 };
+  walk.days[1] = { ...walk.days[1], offer: { meal: RICE } };
+  const now = [0, 1].map((at) => ({ ...planned(at), is_meatless: true }));
+  const { walk: next } = await reviewed(walk, now);
+  assert.deepEqual(next.days.map((day) => day.is_meatless), [true, true]);
+  assert.deepEqual(next.days.map((day) => day.offer?.meal.id), [STEW.id, undefined]);
+  // Nothing changed for the evenings since: the offer stays.
+  next.days[1] = { ...next.days[1], offer: { meal: SOUP } };
+  assert.equal((await reviewed(next, now)).walk.days[1].offer.meal.id, SOUP.id);
+  // A walk kept in the phone by the page of before.
+  delete walk.days[1].is_meatless;
+  assert.equal((await reviewed(walk, [planned(0), planned(1)])).walk.days[1].offer.meal.id, RICE.id);
+});

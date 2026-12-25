@@ -9,9 +9,9 @@ import { storageOf } from './storage.mjs';
 // Screens it is imported with listen to taps and sizes from the start.
 globalThis.document ??= { addEventListener() {}, documentElement: {} };
 globalThis.ResizeObserver ??= class { observe() {} };
-const { asking, dropAsked, keepAsked, knownAsked } = await import('../../web/js/asked.js');
+const { asking, keepSent, untoldSent } = await import('../../web/js/asked.js');
 const { hurry, standsIn } = await import('../../web/js/views/hurry.js');
-const { refuseThree, shownAgain, takeBackThree } = await import('../../web/js/views/three.js');
+const { openThree, refuseThree, sharedThree, takeBackThree, tellSent, tellSentAgain } = await import('../../web/js/views/three.js');
 
 const TODAY = '2027-01-06';
 const plain = (text) => text.replaceAll('\u00a0', ' ');
@@ -21,8 +21,10 @@ const offers = [{ meal: { id: 4 } }, { meal: { id: 7 } }, { meal: { id: 9 } }];
 function server(answers) {
   const sent = [];
   globalThis.fetch = async (path, { method, body }) => {
-    sent.push([method, path, JSON.parse(body)]);
+    sent.push(body ? [method, path, JSON.parse(body)] : [method, path]);
     const answer = answers[path];
+    if (answer instanceof Error) throw answer;
+    if (typeof answer === 'number') return Response.json({ message: 'Ne.' }, { status: answer, headers: { 'Menu-Version': '1' } });
     return new Response(answer ? JSON.stringify(answer) : null, { status: answer ? 200 : 204, headers: { 'Menu-Version': '1' } });
   };
   return sent;
@@ -36,39 +38,41 @@ test('the question for the other one is a sentence', () => {
   assert.equal(asking(['Guláš']), 'Co dnes k večeři: Guláš?');
 });
 
-const answers = { who: 'two', time: '60', home: 'no' };
+const SENT = '/api/today/three/sent';
 
-test('what was offered stays until somebody decides or the day ends', () => {
-  assert.equal(knownAsked(TODAY), null);
-  keepAsked({ date: TODAY, answers, meals: [4, 7, 9], isSent: false });
-  assert.deepEqual(knownAsked(TODAY), { answers, meals: [4, 7, 9], isSent: false });
-  keepAsked({ date: TODAY, answers: { ...answers, time: '' }, meals: [4], isSent: true });
-  assert.deepEqual(knownAsked(TODAY), { answers: { ...answers, time: '' }, meals: [4], isSent: true });
-  assert.equal(knownAsked('2027-01-07'), null);
-  // Over a planned dinner they are for that one alone.
-  assert.equal(knownAsked(TODAY, 12), null);
-  keepAsked({ date: TODAY, over: 12, answers, meals: [4], isSent: true });
-  assert.deepEqual(knownAsked(TODAY, 12), { answers, meals: [4], isSent: true });
-  assert.equal(knownAsked(TODAY, 13), null);
-  assert.equal(knownAsked(TODAY), null);
-  dropAsked();
-  assert.equal(knownAsked(TODAY), null);
+test('the server hears that they were sent, at the latest the next time', async () => {
+  let sent = server({});
+  await tellSent(TODAY, 5);
+  assert.deepEqual(sent, [['POST', SENT, { number: 5 }]]);
+  assert.equal(untoldSent(TODAY), null);
+
+  // Without a connection.
+  server({ [SENT]: new Error('offline') });
+  await tellSent(TODAY, 6);
+  assert.equal(untoldSent(TODAY), 6);
+  await tellSentAgain(TODAY);
+  assert.equal(untoldSent(TODAY), 6);
+  sent = server({});
+  await tellSentAgain(TODAY);
+  await tellSentAgain(TODAY);
+  assert.deepEqual(sent, [['POST', SENT, { number: 6 }]]);
+
+  // Other ones came meanwhile: whoever has just sent them hears of it, later nobody does.
+  server({ [SENT]: 409 });
+  await assert.rejects(tellSent(TODAY, 7), /Ne\./);
+  keepSent(TODAY, 7);
+  await tellSentAgain(TODAY);
+  assert.equal(untoldSent(TODAY), null);
 });
 
-test('something broken in the storage is as if nothing was sent', () => {
-  localStorage.setItem('menu-asked', '{');
-  assert.equal(knownAsked(TODAY), null);
-  const good = { version: 1, date: TODAY, over: null, answers, meals: [4, 7], isSent: true };
-  const isKnown = (change) => {
-    localStorage.setItem('menu-asked', JSON.stringify({ ...good, ...change }));
-    return knownAsked(TODAY) !== null;
-  };
-  assert.equal(isKnown({}), true);
-  for (const change of [
-    { version: 0 }, { over: 3 }, { answers: null }, { answers: { who: 'two' } }, { answers: { ...answers, who: 'nobody' } },
-    { answers: { ...answers, time: 'x' } }, { answers: { ...answers, home: 'x' } }, { meals: null }, { meals: [] },
-    { meals: ['4'] }, { meals: [{ id: 4 }] }, { meals: [1, 2, 3, 4] },
-  ]) assert.equal(isKnown(change), false, JSON.stringify(change));
+test('what was sent another day or is broken is as if nothing was sent', () => {
+  keepSent(TODAY, 3);
+  assert.equal(untoldSent('2027-01-07'), null);
+  for (const kept of ['{', 'null', JSON.stringify({ version: 1, date: TODAY, meals: [4, 7], isSent: true }),
+    JSON.stringify({ version: 2, date: TODAY, number: '3' })]) {
+    localStorage.setItem('menu-asked', kept);
+    assert.equal(untoldSent(TODAY), null, kept);
+  }
 });
 
 test('none of the three is said and taken back at once', async () => {
@@ -81,10 +85,24 @@ test('none of the three is said and taken back at once', async () => {
   ]);
 });
 
-test('the ones from before come as they are now', async () => {
-  const sent = server({ '/api/today/three/shown': { offers: offers.slice(1) } });
-  assert.deepEqual(await shownAgain([4, 7, 9], 'family'), offers.slice(1));
-  assert.deepEqual(sent, [['POST', '/api/today/three/shown', { meals: [4, 7, 9], who: 'family' }]]);
+const three = { number: 5, who: 'two', max_minutes: 60, prefer_at_home: false, use_up: false, new_dishes: false, is_sent: true, offers };
+
+test('both phones offer the same with what it went by', async () => {
+  const known = { number: 5, isSent: true, offers, answers: { who: 'two', time: '60', home: 'no' } };
+  server({ '/api/today/three': three });
+  assert.deepEqual(await sharedThree(), known);
+  const wish = { who: 'family' };
+  const sent = server({ '/api/today/three': { three, is_others: true } });
+  assert.deepEqual(await openThree(wish, 4), { three: known, isOthers: true });
+  await openThree(wish, null, { meals: [4], isSent: true });
+  assert.deepEqual(sent, [
+    ['PUT', '/api/today/three', { who: 'family', instead_of: 4, meals: null, is_sent: false }],
+    ['PUT', '/api/today/three', { who: 'family', instead_of: null, meals: [4], is_sent: true }],
+  ]);
+  for (const [change, home] of [[{ use_up: true }, 'use_up'], [{ new_dishes: true }, 'new'], [{ prefer_at_home: true }, 'yes']]) {
+    server({ '/api/today/three': { ...three, max_minutes: null, ...change } });
+    assert.deepEqual((await sharedThree()).answers, { who: 'two', time: '', home });
+  }
 });
 
 test('something quick says where the planned dinner went and goes back as a whole', async () => {
@@ -101,6 +119,8 @@ test('something quick says where the planned dinner went and goes back as a whol
     ['POST', '/api/today/hurry', { date: TODAY, revision: 3, instead: 'nobody' }],
     ['POST', '/api/today/hurry/back', { date: TODAY, revision: 5 }],
   ]);
+  const two = { who: 'two', portions: null };
+  assert.equal(plain(standsIn(now, { meal: day.meal, moved_to: '2027-01-07', people: two }).says), 'Guláš: přesunuto na čtvrtek 7. 1. pro dva');
   assert.equal(plain(standsIn(now, { meal: day.meal, moved_to: null }).says), 'Guláš: vyřazeno z plánu');
 });
 

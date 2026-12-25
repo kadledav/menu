@@ -4,17 +4,15 @@
 
 use std::collections::HashSet;
 
-use jiff::ToSpan;
 use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
-use crate::changing::{self, DayBefore, Kept, Moved};
-use crate::dates::monday_of;
+use crate::changing::{self, DayBefore, Kept, Moved, People};
 use crate::error::AppError;
-use crate::moving::{Move, Shown, move_apart, move_dinner};
+use crate::moving::{Move, Shown, make_way, move_dinner};
 use crate::offers::{Effort, MealBrief, Offers, Suggestion, WORKDAY_MINUTES, brief};
 use crate::picker::{FromHome, Turn, Wish};
-use crate::planner::{DayChange, change_day, find, is_free, refuse_past, revision};
+use crate::planner::{DayChange, change_day, find, refuse_past, revision};
 use crate::store::{Meal, PlanDay, Store, Twice, Who};
 use crate::swapping;
 
@@ -58,6 +56,8 @@ pub struct Done {
     /// Where the planned dinner went; without it there was no free day and it is not
     /// planned any more.
     pub moved_to: Option<Date>,
+    /// For whom it is there, see `Moved`.
+    pub people: Option<People>,
     /// The other evening of a dish that is cooked for two, when that is another one now.
     pub moved: Vec<Moved>,
 }
@@ -78,6 +78,8 @@ struct Back {
     meal_id: i64,
     /// Where it went, as in `Done`.
     moved_to: Option<Date>,
+    #[serde(default)]
+    people: Option<People>,
     moved: Vec<Moved>,
     days: Kept,
     /// The days ahead that had the same dinner before.
@@ -107,7 +109,7 @@ pub fn find_quick(
 ) -> Result<Found, AppError> {
     let day = begin(store, wish, today)?;
     let swaps = swaps(store, &day, today)?;
-    put_off(store, &day, today)?;
+    make_way(store, today)?;
 
     let mut plan = store.plan()?;
     let ahead = plan.iter().filter(|day| day.date > today);
@@ -259,6 +261,7 @@ pub fn have_instead(
     let back = Back {
         meal_id: day.dinner.id,
         moved_to: first.first().and_then(|moved| moved.to),
+        people: first.first().and_then(|moved| moved.people),
         moved,
         days,
         same,
@@ -272,6 +275,7 @@ impl Back {
     fn put_off(self) -> Done {
         Done {
             moved_to: self.moved_to,
+            people: self.people,
             moved: self.moved,
         }
     }
@@ -285,7 +289,7 @@ fn replace(
     meal_id: Option<i64>,
     today: Date,
 ) -> Result<(), AppError> {
-    put_off(store, day, today)?;
+    make_way(store, today)?;
     let change = DayChange {
         who,
         meal_id,
@@ -438,48 +442,6 @@ fn planned(store: &Store, shown: Shown, today: Date) -> Result<Planned, AppError
         again,
         turned_down: Vec::new(),
     })
-}
-
-/// Moves the dinner of today to the next free day of this week, or drops it when there is
-/// none. One for two evenings is cooked on the second of them at the latest, and that one
-/// moves on when there is a free day for it.
-fn put_off(store: &Store, day: &Planned, today: Date) -> Result<(), AppError> {
-    let plan = store.plan()?;
-    let free = next_free(&plan, today).into_iter().chain(day.again).min();
-    let Some(free) = free else {
-        let change = DayChange {
-            who: day.who,
-            meal_id: None,
-            revision: day.shown.revision,
-            portions: day.portions,
-        };
-        return change_day(store, today, &change, today).map(|_| ());
-    };
-    let away = Move {
-        from: day.shown,
-        to: Shown {
-            date: free,
-            revision: revision(find(&plan, free)),
-        },
-        nobody_cooks: false,
-    };
-    // No other dinner makes way for the second evening.
-    let taken = |day: &&PlanDay| day.date > today && day.meal_id.is_some();
-    let taken: Vec<Date> = plan
-        .iter()
-        .filter(taken)
-        .map(|day| day.date)
-        .chain([today])
-        .collect();
-    move_apart(store, &away, &taken, today)
-}
-
-/// The next day of this week that waits for a dinner.
-fn next_free(plan: &[PlanDay], today: Date) -> Option<Date> {
-    (1..7)
-        .map(|days| today.saturating_add(days.days()))
-        .take_while(|date| monday_of(*date) == monday_of(today))
-        .find(|date| is_free(plan, *date))
 }
 
 #[cfg(test)]

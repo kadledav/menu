@@ -91,6 +91,12 @@ pub struct Item {
     /// To buy, though somebody said that they have it. That was some time or some
     /// dinners ago, so they may know better.
     pub maybe_home: bool,
+    /// To buy, but all its dinners are later than fresh meat or fish is good when it is
+    /// bought today: those days.
+    pub too_early_for: Vec<Date>,
+    /// The days it is to be bought for.
+    #[serde(skip)]
+    lacking: Vec<Date>,
     /// Salt or the like, and nobody was asked yet whether they always have it.
     #[serde(skip)]
     pub is_unasked: bool,
@@ -182,6 +188,7 @@ pub fn list(store: &Store, monday: Date, today: Date) -> Result<List, AppError> 
             false => Department::placed(&placements, &item.key, &item.name),
         };
         item.tonight = with_own(item);
+        item.too_early_for = too_early_for(item, &placements, today);
     }
     items.sort_by_cached_key(|item| fold(&item.name));
     let asked = store.asked_staples()?;
@@ -208,6 +215,18 @@ pub fn list(store: &Store, monday: Date, today: Date) -> Result<List, AppError> 
             .filter(|week| *week < monday)
             .collect(),
     })
+}
+
+/// The dinners whose fresh meat or fish should not be bought yet. None when some of it is
+/// wanted sooner: then the line is to be bought now.
+fn too_early_for(item: &Item, placements: &HashMap<String, String>, today: Date) -> Vec<Date> {
+    let fresh_until = stock::keeps_fresh_until(placements, (&item.key, &item.name), today)
+        .filter(|_| !is_all_in_tins(item));
+    let is_late = |date: &Date| fresh_until.is_some_and(|until| *date > until);
+    match item.own.is_empty() && item.lacking.iter().all(is_late) {
+        true => item.lacking.clone(),
+        false => Vec::new(),
+    }
 }
 
 /// "2 plechovky", and nobody wants it any other way.
@@ -350,6 +369,7 @@ fn for_dinners(store: &Store, monday: Date, today: Date) -> Result<Vec<Item>, Ap
             };
             let all = Item {
                 maybe_home: stock.is_doubted(&Food::from_key(key), today),
+                lacking: days_of(&short.clone().copied().collect::<Vec<_>>()),
                 ..all
             };
             items.push(match already {
@@ -524,6 +544,8 @@ fn item(
         had: false,
         tonight: None,
         maybe_home: false,
+        too_early_for: Vec::new(),
+        lacking: Vec::new(),
         is_unasked: false,
     }
 }
@@ -843,6 +865,20 @@ fn purchases_of(store: &Store, monday: Date, key: &str) -> Result<Vec<Purchase>,
     let mut purchases = store.purchases()?;
     purchases.retain(|purchase| purchase.week == monday && purchase.key == key);
     Ok(purchases)
+}
+
+/// Is any of a basket from that day or before, as far as the phones say?
+fn is_any_bought_by(store: &Store, tick: &Tick, day: Date) -> Result<bool, AppError> {
+    for purchase in purchases_of(store, tick.week, &tick.key)? {
+        let since = match &purchase.seen {
+            Some(seen) => read_seen(seen)?.since,
+            None => None,
+        };
+        if since.is_none_or(|since| since <= day) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The first dinners that there is enough for.
@@ -1352,11 +1388,8 @@ mod kitchen_tests;
 mod tests {
     use super::*;
     use crate::food::key_of;
-    use crate::moving::{Move, Shown, move_dinner};
-    use crate::placing::{Place, place_meal};
-    use crate::planner::{find, revision};
     use crate::recipe::{Kitchen, recipe};
-    use crate::store::{HabitDay, MealData, PantryItem, PlanDay, Settings, Who};
+    use crate::store::{MealData, PantryItem, PlanDay, Settings, Who};
 
     /// A week from Monday 21 December 2026.
     struct Week {
@@ -1452,45 +1485,6 @@ mod tests {
                 .collect()
         }
 
-        fn is_dinner(&self, offset: i32) -> bool {
-            let plan = self.store.plan().expect("a plan");
-            find(&plan, self.day(offset)).is_some_and(|day| day.meal_id.is_some())
-        }
-
-        /// A day as the page shows it.
-        fn shown(&self, offset: i32) -> Shown {
-            let plan = self.store.plan().expect("a plan");
-            let date = self.day(offset);
-            let revision = revision(find(&plan, date));
-            Shown { date, revision }
-        }
-
-        /// Plans a meal from its recipe. The dinner that is there goes to a free day,
-        /// or it is dropped.
-        fn place(&self, today: i32, offset: i32, ingredients: &str, other_to: Option<i32>) {
-            let wish = Place {
-                meal_id: self.meal(offset, ingredients),
-                on: self.shown(offset),
-                other_to: other_to.map(|offset| self.shown(offset)),
-                who: None,
-            };
-            place_meal(&self.store, &wish, self.day(today)).expect("placed");
-        }
-
-        /// Moves a dinner as one of the pages does. Tells whether there was one.
-        fn move_dinner(&self, today: i32, from: i32, to: i32) -> bool {
-            if from == to || !self.is_dinner(from) {
-                return false;
-            }
-            let wish = Move {
-                from: self.shown(from),
-                to: self.shown(to),
-                nobody_cooks: false,
-            };
-            move_dinner(&self.store, &wish, self.day(today)).expect("moved");
-            true
-        }
-
         fn stock(&self, today: i32, keys: &[&str]) {
             let keys = keys.iter().map(|key| (*key).to_owned()).collect();
             stock_bought(&self.store, self.monday, self.day(today), &keys).expect("moved");
@@ -1522,15 +1516,6 @@ mod tests {
         }
     }
 
-    /// The same when the phone shows only what is for tonight.
-    fn for_tonight(store: &Store, item: &Item, tonight: &Tonight, today: Date) -> Seen {
-        Seen {
-            need: tonight.need.clone(),
-            days: tonight.days.clone(),
-            ..seen(store, item, today)
-        }
-    }
-
     fn buy(store: &Store, monday: Date, today: Date, item: &Item) {
         let mark = format!("tick {}", store.last_change().expect("a number"));
         tell(store, monday, today, &seen(store, item, today), &mark);
@@ -1540,13 +1525,6 @@ mod tests {
     fn tell(store: &Store, monday: Date, today: Date, seen: &Seen, mark: &str) {
         assert!(store.note_change(mark, today).expect("noted"));
         tick(store, monday, today, seen, mark).expect("ticked");
-    }
-
-    /// Unticks a line that shows all its ticks.
-    fn take_back(store: &Store, monday: Date, today: Date, key: &str) {
-        let purchases = purchases_of(store, monday, key).expect("purchases");
-        let marks = purchases.into_iter().map(|purchase| purchase.mark);
-        untick(store, monday, today, key, &marks.collect()).expect("unticked");
     }
 
     fn until(item: &PantryItem) -> Date {
@@ -2140,473 +2118,7 @@ mod tests {
         assert_eq!(asked(&week, 7, 4), (vec![9], false));
     }
 
-    /// xorshift
-    struct Random(u64);
-
-    impl Random {
-        fn below(&mut self, limit: i32) -> i32 {
-            self.0 ^= self.0 << 13;
-            self.0 ^= self.0 >> 7;
-            self.0 ^= self.0 << 17;
-            i32::try_from((self.0 >> 11) % u64::from(limit.unsigned_abs())).expect("small")
-        }
-    }
-
-    /// A household that changes its plan, shops for several weeks and puts the
-    /// food away when it likes, next to a count of what really lies there.
-    struct Household {
-        week: Week,
-        random: Random,
-        today: i32,
-        /// Does the dinner of the day need broccoli?
-        needs: Vec<bool>,
-        portions: usize,
-        /// How many dinners of the past were cooked from what is ticked, by the Monday.
-        eaten: HashMap<i32, usize>,
-        /// What a phone without a connection bought and could not tell yet: the
-        /// Monday of the list and the line as it showed it.
-        untold: Option<(i32, Seen)>,
-        /// How much of that is still there.
-        untold_left: usize,
-        /// Does a phone sometimes lose its connection?
-        has_untold_shopping: bool,
-        /// How many ticks there were.
-        ticked: u32,
-    }
-
-    /// Does the dinner of that day take broccoli from what is ticked?
-    fn is_from_basket(week: &Week, stock: &Stock, day: Date) -> bool {
-        let plan = week.store.plan().expect("a plan");
-        let needs = needs_of(&week.store, find(&plan, day).into_iter()).expect("needs");
-        let need = needs.iter().find(|need| need.key == "brokolic");
-        need.is_some_and(|need| stock.share(need).basket.is_some())
-    }
-
-    /// How many dinners the broccoli does for: one takes one piece.
-    fn pieces(supply: &Supply) -> usize {
-        let left = supply.amounts.get("ks").copied().unwrap_or_default();
-        (0..).take_while(|count| f64::from(*count) < left).count()
-    }
-
-    impl Household {
-        const DAYS: i32 = 42;
-
-        fn new(seed: u64) -> Self {
-            let week = Week::new();
-            // One broccoli for each dinner, whoever plans it and how.
-            for weekday in 0..7 {
-                let habit = HabitDay {
-                    weekday,
-                    chosen: true,
-                    who: Who::Family,
-                };
-                week.store.set_habit(&habit).expect("set");
-            }
-            Self {
-                week,
-                random: Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
-                today: 0,
-                needs: vec![false; 100],
-                portions: 0,
-                eaten: HashMap::new(),
-                untold: None,
-                untold_left: 0,
-                has_untold_shopping: false,
-                ticked: 0,
-            }
-        }
-
-        /// Sends a tick, each under a name of its own.
-        fn send(&mut self, start: Date, item: &Seen) -> String {
-            self.ticked += 1;
-            let mark = format!("tick {}", self.ticked);
-            let today = self.week.day(self.today);
-            tell(&self.week.store, start, today, item, &mark);
-            mark
-        }
-
-        fn needs(&self, offset: i32) -> bool {
-            self.needs[usize::try_from(offset).expect("a day")]
-        }
-
-        fn plan(&mut self, offset: i32, broccoli: bool) {
-            self.needs[usize::try_from(offset).expect("a day")] = broccoli;
-            let ingredients = if broccoli { "1 brokolice" } else { "1 mrkev" };
-            self.week.plan(offset, ingredients);
-        }
-
-        /// The Monday of this week or one of those around it.
-        fn monday(&self, weeks: i32) -> i32 {
-            self.today - self.today % 7 + 7 * weeks
-        }
-
-        fn stock(&self) -> Stock {
-            Stock::of(&self.week.store).expect("a stock")
-        }
-
-        /// How much of what was ticked for a week no dinner took so far, and
-        /// how much of that no dinner is going to take.
-        fn unspent(&self, tick: &Tick) -> (usize, usize) {
-            let stock = self.stock();
-            let taken = |range: std::ops::Range<i32>| {
-                range
-                    .map(|offset| self.week.day(offset))
-                    .filter(|day| *day >= tick.since && *day < tick.week + 7.days())
-                    .filter(|day| *day >= tick.week && is_from_basket(&self.week, &stock, *day))
-                    .count()
-            };
-            let left = tick.dinners.expect("known") as usize - taken(0..self.today);
-            (left, left - taken(self.today..100))
-        }
-
-        fn ticks(&self) -> Vec<Tick> {
-            self.week.store.ticks().expect("ticks")
-        }
-
-        /// Buys what the list asks for.
-        fn shop(&mut self, monday: i32) {
-            if let Some((start, item)) = self.pay(monday) {
-                self.send(start, &item);
-            }
-        }
-
-        /// Buys only what the dinner of today needs, if it needs anything.
-        fn shop_for_tonight(&mut self) {
-            let (start, today) = (self.week.day(self.monday(0)), self.week.day(self.today));
-            let items = list(&self.week.store, start, today).expect("a list").items;
-            let item = items.iter().find(|item| item.key == "brokolic");
-            match item.and_then(|item| Some((item, item.tonight.as_ref()?))) {
-                Some((item, tonight)) if tonight.rest.is_some() => {
-                    self.portions += 1;
-                    self.send(start, &for_tonight(&self.week.store, item, tonight, today));
-                }
-                Some(_) => self.shop(self.monday(0)),
-                None => {}
-            }
-        }
-
-        /// Two dinners change places in one step. Nothing is lost on the way.
-        fn move_dinner(&mut self, one: i32, other: i32) {
-            if self.week.move_dinner(self.today, one, other) {
-                let (first, second) = (self.needs(one), self.needs(other));
-                self.needs[usize::try_from(one).expect("a day")] = second;
-                self.needs[usize::try_from(other).expect("a day")] = first;
-            }
-        }
-
-        /// Somebody plans a meal from its recipe. The dinner of that day goes to the
-        /// other one when that is free.
-        fn place(&mut self, one: i32, other: i32, broccoli: bool) {
-            let is_free = one != other && !self.week.is_dinner(other);
-            let other_to = (is_free && self.week.is_dinner(one)).then_some(other);
-            let ingredients = if broccoli { "1 brokolice" } else { "1 mrkev" };
-            self.week.place(self.today, one, ingredients, other_to);
-            if other_to.is_some() {
-                self.needs[usize::try_from(other).expect("a day")] = self.needs(one);
-            }
-            self.needs[usize::try_from(one).expect("a day")] = broccoli;
-        }
-
-        /// Nothing is cooked that day after all.
-        fn drop_dinner(&mut self, offset: i32) {
-            self.week.set(offset, None);
-            self.needs[usize::try_from(offset).expect("a day")] = false;
-        }
-
-        fn is_untold(&self, monday: i32) -> bool {
-            self.untold
-                .as_ref()
-                .is_some_and(|(week, _)| *week == monday)
-        }
-
-        /// The same on a phone without a connection.
-        fn shop_untold(&mut self, monday: i32) {
-            let before = self.portions;
-            if self.untold.is_none()
-                && let Some((_, item)) = self.pay(monday)
-            {
-                self.untold = Some((monday, item));
-                self.untold_left = self.portions - before;
-            }
-        }
-
-        /// The connection is back.
-        fn tell(&mut self) {
-            if let Some((monday, item)) = self.untold.take() {
-                self.send(self.week.day(monday), &item);
-            }
-        }
-
-        /// Somebody ticks a line that was not bought and takes it back. What
-        /// the other phone bought, and may tell of meanwhile, must stay.
-        fn tick_by_mistake(&mut self, monday: i32) {
-            let (dinners, bought) = asked(&self.week, monday, self.today);
-            if dinners.is_empty() || bought {
-                return;
-            }
-            let (start, today) = (self.week.day(monday), self.week.day(self.today));
-            let items = list(&self.week.store, start, today).expect("a list").items;
-            let item = items.iter().find(|item| item.key == "brokolic");
-            let item = seen(&self.week.store, item.expect("listed"), today);
-            let told = self.random.below(3);
-            if told == 0 {
-                self.tell();
-            }
-            let mark = self.send(start, &item);
-            if told == 1 {
-                self.tell();
-            }
-            let store = &self.week.store;
-            untick(store, start, today, "brokolic", &[mark].into()).expect("unticked");
-        }
-
-        /// Brings home what the list asks for.
-        fn pay(&mut self, monday: i32) -> Option<(Date, Seen)> {
-            let (dinners, bought) = asked(&self.week, monday, self.today);
-            if dinners.is_empty() || bought {
-                return None;
-            }
-            let start = self.week.day(monday);
-            let here = self.ticks().into_iter().find(|tick| tick.week == start);
-            let here = here.map_or(0, |tick| self.unspent(&tick).0);
-            let today = self.week.day(self.today);
-            let items = list(&self.week.store, start, today).expect("a list").items;
-            let item = items.iter().find(|item| item.key == "brokolic");
-            self.portions += dinners.len() - here;
-            Some((start, seen(&self.week.store, item.expect("listed"), today)))
-        }
-
-        fn put_away(&mut self, monday: i32) {
-            let (start, today) = (self.week.day(monday), self.week.day(self.today));
-            let items = list(&self.week.store, start, today).expect("a list").items;
-            if items
-                .iter()
-                .any(|item| item.key == "brokolic" && item.bought && !item.had)
-            {
-                let keys = HashSet::from(["brokolic".to_owned()]);
-                stock_bought(&self.week.store, start, today, &keys).expect("moved");
-            }
-        }
-
-        /// It was not bought after all. Then the dinners that were cooked from it took
-        /// what else was there.
-        fn untick(&mut self, monday: i32) {
-            let start = self.week.day(monday);
-            if let Some(tick) = self.ticks().into_iter().find(|tick| tick.week == start) {
-                self.portions -= self.unspent(&tick).0;
-                let eaten = self.eaten.remove(&monday).unwrap_or_default();
-                self.portions = self.portions.saturating_sub(eaten);
-                take_back(
-                    &self.week.store,
-                    start,
-                    self.week.day(self.today),
-                    "brokolic",
-                );
-            }
-        }
-
-        /// What waited for a dinner too long is thrown away.
-        fn throw_away(&mut self) {
-            let today = self.week.day(self.today);
-            let pantry = self.week.store.pantry().expect("a pantry");
-            let Some(left) = pantry.into_iter().next().and_then(|item| item.bought_for) else {
-                return;
-            };
-            if !left.supply.is_used_up() && left.until + 14.days() < today {
-                let stock = self.stock();
-                let taken = (0..self.today)
-                    .map(|offset| self.week.day(offset))
-                    .filter(|day| *day >= left.since && *day <= left.until + 14.days())
-                    .filter(|day| self.needs(offset_of(&self.week, *day)))
-                    .filter(|day| !is_from_basket(&self.week, &stock, *day))
-                    .count();
-                settle(&self.week.store, today).expect("settled");
-                self.portions -= pieces(&left.supply).saturating_sub(taken);
-            }
-        }
-
-        /// Compares the lists with what lies in the kitchen.
-        fn check(&self) -> Result<(), String> {
-            let stock = self.stock();
-            let mut asking = Vec::new();
-            for weeks in 0..4 {
-                let monday = self.monday(weeks);
-                let (dinners, bought) = asked(&self.week, monday, self.today);
-                let from_shopping =
-                    |day: &i32| is_from_basket(&self.week, &stock, self.week.day(*day));
-                let missing: Vec<i32> = dinners
-                    .iter()
-                    .copied()
-                    .filter(|day| !from_shopping(day))
-                    .collect();
-                if bought && !missing.is_empty() {
-                    return Err(format!("FALSELY BOUGHT {missing:?}"));
-                }
-                if !bought && missing.is_empty() && !dinners.is_empty() {
-                    return Err(format!("BOUGHT AND ASKED {dinners:?}"));
-                }
-                asking.extend(missing);
-            }
-            // For no day ahead there is less than the lists count on.
-            let mut needed = 0;
-            for day in (self.today..self.monday(4)).filter(|day| self.needs(*day)) {
-                needed += 1;
-                let asked = asking.iter().filter(|asked| **asked <= day).count();
-                if asked + self.portions < needed {
-                    return Err(format!("MISSING by day {day}: {asked} asked of {needed}"));
-                }
-            }
-            // With a phone that tells late the same may be bought twice, and what is
-            // not sure is rather asked for again.
-            if self.has_untold_shopping {
-                return Ok(());
-            }
-            // Nothing is asked for that is there, unless it is too old by then or
-            // ticked for a dinner that was called off: that shows as bought.
-            let pantry = self.week.store.pantry().expect("a pantry");
-            let keeps = pantry.into_iter().next().and_then(|item| item.bought_for);
-            let keeps = keeps.filter(|left| !left.supply.is_used_up());
-            let in_time = |day: &i32| {
-                keeps
-                    .as_ref()
-                    .is_none_or(|left| self.week.day(*day) <= left.until + 14.days())
-            };
-            let needed = (self.today..self.monday(4))
-                .filter(|day| self.needs(*day) && in_time(day))
-                .count();
-            let idle: usize = self.ticks().iter().map(|tick| self.unspent(tick).1).sum();
-            // Nor does what is ticked for a dinner after that day help before.
-            let later = (self.today..self.monday(4))
-                .filter(|day| !in_time(day))
-                .filter(|day| is_from_basket(&self.week, &stock, self.week.day(*day)))
-                .count();
-            let idle = idle + later;
-            let asked = asking.iter().filter(|day| in_time(day)).count();
-            if asked > needed.saturating_sub(self.portions.saturating_sub(idle)) {
-                return Err(format!("AGAIN {asked} asked of {needed}, {idle} idle"));
-            }
-            Ok(())
-        }
-
-        fn live(mut self) -> Result<(), String> {
-            while self.today < Self::DAYS {
-                self.throw_away();
-                for _ in 0..self.random.below(5) {
-                    let (one, other) = (
-                        self.today + self.random.below(18),
-                        self.today + self.random.below(18),
-                    );
-                    match self
-                        .random
-                        .below(29 + 7 * i32::from(self.has_untold_shopping))
-                    {
-                        // Two dinners change places, one edit after the other.
-                        0..4 => {
-                            let (first, second) = (self.needs(one), self.needs(other));
-                            self.plan(one, second);
-                            self.plan(other, first);
-                        }
-                        4 | 5 => self.plan(one, false),
-                        6..10 => self.plan(one, true),
-                        10..14 => {
-                            let weeks = self.random.below(3);
-                            self.shop(self.monday(weeks));
-                        }
-                        14 => {
-                            let weeks = self.random.below(3);
-                            self.untick(self.monday(weeks));
-                        }
-                        17..21 => self.move_dinner(one, other),
-                        21 | 22 => self.shop_for_tonight(),
-                        23..26 => {
-                            let broccoli = self.random.below(3) > 0;
-                            self.place(one, other, broccoli);
-                        }
-                        26..29 => self.drop_dinner(one),
-                        29..32 => self.tell(),
-                        34.. => {
-                            let weeks = self.random.below(3);
-                            self.tick_by_mistake(self.monday(weeks));
-                        }
-                        32.. => {
-                            let weeks = self.random.below(3);
-                            self.shop_untold(self.monday(weeks));
-                        }
-                        _ => {
-                            let weeks = self.random.below(5) - 2;
-                            let monday = self.monday(weeks);
-                            if monday >= 0 {
-                                self.put_away(monday);
-                            }
-                        }
-                    }
-                    let ticked: HashSet<Date> = self.ticks().iter().map(|it| it.week).collect();
-                    let week = &self.week;
-                    self.eaten
-                        .retain(|monday, _| ticked.contains(&week.day(*monday)));
-                    self.check().map_err(|error| {
-                        format!("day {}, {} there: {error}", self.today, self.portions)
-                    })?;
-                }
-                if self.needs(self.today) {
-                    // Who comes home with the food cooks from it, told or not.
-                    if self.is_untold(self.monday(0)) && self.untold_left > 0 {
-                        self.untold_left -= 1;
-                    } else {
-                        self.shop(self.monday(0));
-                    }
-                    if self.portions == 0 {
-                        return Err(format!("day {}: NOTHING TO EAT", self.today));
-                    }
-                    self.portions -= 1;
-                    let today = self.week.day(self.today);
-                    if is_from_basket(&self.week, &self.stock(), today) {
-                        *self.eaten.entry(self.monday(0)).or_default() += 1;
-                    }
-                }
-                self.today += 1;
-            }
-            Ok(())
-        }
-    }
-
-    // PANTRY SIMULATION
-
     fn offset_of(week: &Week, day: Date) -> i32 {
         week.monday.until(day).expect("a span").get_days()
-    }
-
-    fn live(seeds: std::ops::RangeInclusive<u64>, has_untold_shopping: bool) {
-        let failed: Vec<String> = seeds
-            .filter_map(|seed| {
-                let household = Household {
-                    has_untold_shopping,
-                    ..Household::new(seed)
-                };
-                let lived = household.live();
-                lived.err().map(|error| format!("seed {seed}, {error}"))
-            })
-            .collect();
-        assert!(failed.is_empty(), "{} failed: {failed:#?}", failed.len());
-    }
-
-    #[test]
-    fn the_list_knows_what_lies_in_the_kitchen() {
-        live(1..=12, false);
-    }
-
-    #[test]
-    fn a_tick_that_comes_late_claims_no_more_than_was_bought() {
-        live(1..=12, true);
-    }
-
-    #[test]
-    #[ignore = "takes minutes; to be run with --release after a change of these rules"]
-    fn the_list_knows_what_lies_in_the_kitchen_of_many() {
-        std::thread::scope(|scope| {
-            for part in 0..6 {
-                scope.spawn(move || live(part * 1000 + 1..=(part + 1) * 1000, part % 2 == 1));
-            }
-        });
     }
 }

@@ -1,4 +1,7 @@
+use jiff::ToSpan;
+
 use super::*;
+use crate::dates::monday_of;
 use crate::offers::Taken;
 use crate::planner::view;
 use crate::store::{MealData, Taste};
@@ -753,6 +756,11 @@ fn both_evenings_of_a_dish_are_put_off_by_a_day_and_come_back() {
         name: "Guláš".to_owned(),
         again: true,
         to: Some(TODAY + 3.days()),
+        // The guests come along, and nobody has touched that evening.
+        people: Some(People {
+            who: Who::Family,
+            portions: Some(5),
+        }),
     };
     assert_eq!(done.moved, [second]);
     let dinners: Vec<_> = home.week().into_iter().map(|day| day.1).collect();
@@ -906,4 +914,41 @@ fn after_any_week_a_hurry_can_be_taken_back() {
         assert_eq!(list(&home), to_buy, "{before:?}");
     }
     assert!(put_off_twice > 20, "{put_off_twice}");
+}
+
+#[test]
+fn an_evening_for_others_keeps_them_and_that_is_said() {
+    let (home, goulash) = Home::new();
+    let omelette = home.knows("Omeleta", 15, "vejce");
+    home.plan(1, Who::Two, None, None);
+    let done = home.have(Instead::Meal(omelette));
+    assert_eq!(done.moved_to, Some(TODAY + 1.day()));
+    let (who, meal, portions, _) = home.day(1);
+    assert_eq!((who, meal, portions), (Who::Two, Some(goulash), None));
+    let two = People {
+        who: Who::Two,
+        portions: None,
+    };
+    assert_eq!(done.people, Some(two));
+}
+
+#[test]
+fn an_evening_nobody_spoke_of_that_gets_others_says_so() {
+    let two = People {
+        who: Who::Two,
+        portions: None,
+    };
+    let (home, goulash) = Home::new();
+    let omelette = home.knows("Omeleta", 15, "vejce");
+    home.plan(0, Who::Two, Some(goulash), None);
+    let done = home.have(Instead::Meal(omelette));
+    // The family eats then as a rule.
+    assert_eq!(home.day(1).0, Who::Two);
+    assert_eq!(done.people, Some(two));
+
+    // Whoever eats there always is nothing to tell.
+    let (home, goulash) = Home::new();
+    home.plan(0, Who::Family, Some(goulash), None);
+    let omelette = home.knows("Omeleta", 15, "vejce");
+    assert_eq!(home.have(Instead::Meal(omelette)).people, None);
 }

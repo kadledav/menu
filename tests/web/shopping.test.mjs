@@ -35,3 +35,20 @@ test('heads of garlic are in the list and on the sheet of the line', async () =>
   const notes = sheet.all.filter(({ tag }) => tag === 'p').map(({ textContent }) => plain(textContent));
   assert.ok(notes.includes(`Koupit ${HEADS}`), notes.join('\n'));
 });
+
+test('fish for a later dinner has a quiet note, until it is bought and only when the server says so', async () => {
+  const notes = async (line) => {
+    PAGE.items = [{ ...GARLIC, key: 'losos', name: 'losos', ...line }];
+    PAGE.stamp += 1;
+    const list = await shopping({}, WEEK);
+    const small = list.all.filter((element) => element.getAttribute('class') === 'later');
+    return small.map(({ textContent }) => plain(textContent));
+  };
+  assert.deepEqual(await notes({ too_early_for: ['2027-01-01'] }), ['na pátek, kupte později nebo zamražte']);
+  assert.deepEqual(await notes({ too_early_for: ['2027-01-01'], bought: true, marks: ['a'] }), []);
+  assert.deepEqual(await notes({ too_early_for: [] }), []);
+  const own = [{ ids: ['b'], text: 'losos 200 g', amounts: null }];
+  assert.deepEqual(await notes({ too_early_for: ['2027-01-01'], own }), []);
+  // Kept in the phone since version 0.8.
+  assert.deepEqual(await notes({}), []);
+});

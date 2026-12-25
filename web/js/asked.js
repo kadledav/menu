@@ -1,10 +1,10 @@
-// The dinners that are offered at once, until somebody decides. They are the same after a
-// look at the week, and also when the phone closed the app behind the messages they were
-// sent by. What is known of each may change meanwhile, so only which ones they are is kept.
+// The question about tonight for somebody who has the other phone, and whether the server
+// knows that it was sent. The phone may close the app behind the messages, or be without a
+// connection just then, so that is kept until the server hears of it.
 
 const KEY = 'menu-asked';
 /** Changes with the shape of what is stored; another one is thrown away. */
-const VERSION = 1;
+const VERSION = 2;
 
 /** "Co dnes k večeři: Guláš, Kari, nebo Pizza?" */
 export function asking(names) {
@@ -13,37 +13,24 @@ export function asking(names) {
   return `Co dnes k večeři: ${others.length ? `${others.join(', ')}, nebo ${last}` : last}?`;
 }
 
-/**
- * `over` is the id of the planned dinner that one of them would replace, when there is any;
- * `answers` is what the offers went by, `meals` are their ids and `isSent` says that
- * somebody else is asked, too.
- */
-export function keepAsked({ date, over = null, answers, meals, isSent }) {
+/** `number` is of the dinners that were sent that day. */
+export function keepSent(date, number) {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ version: VERSION, date, over, answers, meals, isSent }));
-  } catch {
-    // Rather none than other ones.
-    dropAsked();
-  }
+    localStorage.setItem(KEY, JSON.stringify({ version: VERSION, date, number }));
+  } catch { /* the server most likely hears of it now */ }
 }
 
-export function dropAsked() {
+export function dropSent() {
   try {
     localStorage.removeItem(KEY);
   } catch { /* nothing was stored */ }
 }
 
-/** What the answers may be. Anything else in the storage would only stand in the way. */
-const ANSWERS = { who: /^(two|family)$/, time: /^\d{0,3}$/, home: /^(yes|no|use_up|new)$/ };
-
-/** What was offered that day over the same planned dinner, or null. */
-export function knownAsked(date, over = null) {
+/** The number of what was sent that day and the server does not know of, or null. */
+export function untoldSent(date) {
   try {
-    const { version, date: day, over: planned, answers, meals, isSent } = JSON.parse(localStorage.getItem(KEY));
-    const isGood = version === VERSION && day === date && planned === over
-      && Object.entries(ANSWERS).every(([key, allowed]) => allowed.test(answers[key]))
-      && meals.length >= 1 && meals.length <= 3 && meals.every(Number.isSafeInteger);
-    return isGood ? { answers, meals, isSent: isSent === true } : null;
+    const { version, date: day, number } = JSON.parse(localStorage.getItem(KEY));
+    return version === VERSION && day === date && Number.isSafeInteger(number) ? number : null;
   } catch {
     return null;
   }

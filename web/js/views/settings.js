@@ -50,6 +50,9 @@ export function settings({ settings: saved, portions: counted }) {
       }),
       result,
       h('div', { class: 'actions' }, h('button', { class: 'primary' }, 'Uložit'))),
+    h('h2', {}, 'Nápověda'),
+    h('p', { class: 'meta' }, 'Večeře, plán, nákup a\u00a0vaření krok za krokem.'),
+    h('a', { class: 'button', href: '#/navod' }, 'Jak to funguje'),
     h('h2', {}, 'Tohle zařízení'),
     h('button', { onclick: logout }, 'Odhlásit'));
 }

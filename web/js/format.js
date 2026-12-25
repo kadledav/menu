@@ -48,10 +48,10 @@ export function plural(count, one, few, many) {
 /** "3 ze 7", "1 z 5": as the number is read, "sedmi" and "pěti". */
 export const outOf = (one, all) => `${one} ${/^([23467]|1[2-7]|[2-47]\d|6\d|1\d\d)$/.test(all) && all !== 15 ? 'ze' : 'z'}\u00a0${all}`;
 
-/** "3 porce", "2,5 porce" */
+/** "3 porce", "2,5 porce", never split between two lines. */
 export const portions = (count) => (Number.isInteger(count)
-  ? plural(count, 'porce', 'porce', 'porcí')
-  : `${count.toLocaleString('cs-CZ')} porce`);
+  ? plural(count, 'porce', 'porce', 'porcí').replace(' ', '\u00a0')
+  : `${count.toLocaleString('cs-CZ')}\u00a0porce`);
 
 /** "na 1 porci", "na 3 porce" */
 export const onPortions = (count) => `na\u00a0${count === 1 ? '1 porci' : portions(count)}`;
@@ -94,6 +94,12 @@ export const alsoOn = (iso) => `i\u00a0na\u00a0${dayAsObject(iso)}`;
 
 /** "a, b a c" */
 export const listed = (names) => [names.slice(0, -1).join(', '), ...names.slice(-1)].filter(Boolean).join(' a\u00a0');
+
+/** "na pátek a sobotu"; with the dates when those are not of the next days. */
+export function onDays(days, today) {
+  const isNear = days.every((day) => day < addDays(today, 7));
+  return `na\u00a0${isNear ? daysAsObject(days) : listed(days.map((day) => `${dayAsObject(day)} ${dayMonth(day)}`))}`;
+}
 
 /** "pátek, sobotu a neděli" */
 export const daysAsObject = (days) => listed(days.map(dayAsObject));

@@ -1,6 +1,7 @@
 //! What can be offered for a day, and why: brings together the meals, the plan
 //! around the day, the food at home and what was refused.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use jiff::ToSpan;
@@ -11,6 +12,7 @@ use crate::dates::{days_between, is_workday};
 use crate::dish::Dish;
 use crate::error::AppError;
 use crate::food::shown_name;
+use crate::meatless::{HasMeat, Meat};
 use crate::need::{Need, needs_of};
 use crate::picker::{self, Alike, Candidate, FromHome, Turn, Wish};
 use crate::planner::is_free;
@@ -127,6 +129,11 @@ pub struct Offers<'a> {
     plan: Vec<PlanDay>,
     stock: Stock,
     settings: Settings,
+    /// Only dinners without meat are offered for these.
+    meatless_evenings: HashSet<Date>,
+    /// The dishes for them, once somebody asks.
+    meatless: OnceCell<HashSet<i64>>,
+    placements: HashMap<String, String>,
 }
 
 impl<'a> Offers<'a> {
@@ -148,6 +155,9 @@ impl<'a> Offers<'a> {
             refused: Refusals::in_force(store, today)?,
             stock: Stock::planned(store, &plan)?,
             settings: store.settings()?,
+            meatless_evenings: store.meatless_evenings(today)?,
+            meatless: OnceCell::new(),
+            placements: store.placements()?,
             plan,
         })
     }
@@ -157,6 +167,14 @@ impl<'a> Offers<'a> {
         self.plan.push(day);
         self.stock = Stock::planned(self.store, &self.plan)?;
         Ok(())
+    }
+
+    /// Whether that evening is to be without meat, instead of what is written down.
+    pub fn set_meatless(&mut self, date: Date, is_meatless: bool) {
+        match is_meatless {
+            true => self.meatless_evenings.insert(date),
+            false => self.meatless_evenings.remove(&date),
+        };
     }
 
     pub fn is_tip(&self, id: i64) -> bool {
@@ -401,7 +419,17 @@ impl<'a> Offers<'a> {
         last
     }
 
-    /// Without those that nobody wants any more.
+    /// Dishes without meat for sure.
+    fn meatless(&self) -> &HashSet<i64> {
+        self.meatless.get_or_init(|| {
+            let meat = Meat::new(&self.placements);
+            let meals = self.dishes.iter().map(|dish| &dish.meal);
+            let meatless = meals.filter(|meal| meat.is_in(meal) == HasMeat::No);
+            meatless.map(|meal| meal.id).collect()
+        })
+    }
+
+    /// Without those that nobody wants any more, and without meat when the evening is to be.
     fn candidates(&self, date: Date, wish: &Wish, tips: bool) -> Vec<Candidate> {
         let who = eaters(wish);
         let portions = self.portions(date, who);
@@ -409,9 +437,11 @@ impl<'a> Offers<'a> {
         let last = self.last_eaten(date);
         let dinners = self.plan.iter().filter(|day| day.meal_id.is_some());
         let first = dinners.map(|day| day.date).min().unwrap_or(date);
+        let is_meatless = self.meatless_evenings.contains(&date);
         self.dishes
             .iter()
             .filter(|dish| dish.meal.tip == tips && dish.meal.taste != Some(Taste::Never))
+            .filter(|dish| !is_meatless || self.meatless().contains(&dish.meal.id))
             .map(|dish| {
                 let meal = &dish.meal;
                 let alike = self.alike.get(&meal.id);

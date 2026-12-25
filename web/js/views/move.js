@@ -5,7 +5,7 @@
 
 import { get, post } from '../api.js';
 import { h, redraw, sheet } from '../dom.js';
-import { addDays, alsoOn, capital, dayMonth, mondayOf, onDay, shortDay, tied, weekday } from '../format.js';
+import { addDays, alsoOn, capital, dayMonth, forWhom, mondayOf, onDay, portions, shortDay, tied, weekday } from '../format.js';
 
 /** Plans change by a few days, not by more. */
 const DAYS_AHEAD = 7;
@@ -23,10 +23,13 @@ async function daysAround(date, today) {
 
 const shown = ({ date, revision }) => ({ date, revision });
 
+/** Whoever puts a dinner there should know. It is about the evening and not its dinner. */
+const meatlessNote = (day) => (day.is_meatless ? ' (večer bez\u00a0masa)' : '');
+
 const dayRow = (day, onclick, says) => h('li', {}, h('button', { type: 'button', onclick },
   h('span', { class: 'day', 'aria-label': weekday(day.date) }, shortDay(day.date), h('small', {}, ` ${dayMonth(day.date)}`)),
-  day.meal ? h('span', {}, says, tied(day.meal.name))
-    : h('span', { class: 'free' }, day.who === 'nobody' ? 'nevaříme' : 'volno')));
+  day.meal ? h('span', {}, says, tied(day.meal.name), meatlessNote(day))
+    : h('span', { class: 'free' }, day.who === 'nobody' ? 'nevaříme' : `volno${meatlessNote(day)}`)));
 
 const isFree = (day) => !day.meal && day.who !== 'nobody';
 
@@ -39,9 +42,14 @@ function freeFor(day, days) {
   return free.find(({ date }) => date > day.date) ?? free[0];
 }
 
+/** " pro rodinu, 6 porcí": who a dinner that went elsewhere is for, when the server tells it. */
+const by = (people) => (people ? ` ${forWhom(people.who)}${people.portions ? `, ${portions(people.portions)}` : ''}` : '');
+
 /** `says`, and where the other evening of a dish cooked for two went by itself. */
-export const withOthers = (says, moved) => moved.filter(({ again }) => again).reduce((text, { name, to }) => {
-  const where = `druhý večer ${to ? onDay(to) : 'už v\u00a0plánu není'}`;
+export const withOthers = (says, moved) => moved.filter(({ again }) => again).reduce((text, { name, to, people }) => {
+  const whom = by(people);
+  // The same people once more are said in a word.
+  const where = `druhý večer ${to ? onDay(to) : 'už v\u00a0plánu není'}${whom && text.endsWith(whom) ? ' taky' : whom}`;
   const isSame = says.startsWith(`${tied(name)}:`);
   return isSame ? `${text}, ${where}` : `${text.replace(/\.$/, '')}. ${tied(name)}: ${where}`;
 }, says);
@@ -64,6 +72,16 @@ export const changed = (says, { undo, moved }) => ({
   isTrue: () => areStill(undo),
 });
 
+/** Changes made by one tap: one way back for all of them, the last one first. Null when there are none. */
+export const inOne = (steps) => (steps.length < 2 ? steps[0] ?? null : {
+  says: steps[0].says,
+  undo: async () => {
+    for (const { undo } of steps.toReversed()) await undo();
+  },
+  isTrue: async () => (await Promise.all(steps.map(({ isTrue }) => isTrue()))).every(Boolean),
+  isWaiting: steps.some(({ isWaiting }) => isWaiting),
+});
+
 /**
  * What to do with the dinner of `day` when another one takes its place: it goes away
  * only when somebody says where. `place` gets the free day it goes to, or nothing.
@@ -73,7 +91,7 @@ function otherwise(day, days, place) {
   return [
     h('p', {}, `${capital(onDay(day.date))} je v\u00a0plánu `, h('b', {}, tied(day.meal.name)),
       day.again && `, ${alsoOn(day.again)}`, '. Co s\u00a0tím?'),
-    free && h('button', { type: 'button', class: 'primary', onclick: () => place(free) }, `Přesunout ${onDay(free.date)}`),
+    free && h('button', { type: 'button', class: 'primary', onclick: () => place(free) }, `Přesunout ${onDay(free.date)}${meatlessNote(free)}`),
     h('button', { type: 'button', onclick: () => place() }, 'Vyřadit z\u00a0plánu'),
   ];
 }
@@ -101,26 +119,38 @@ export async function openPlacing(meal, today) {
   return done;
 }
 
-/** What became of a planned meal: the day it went to, or none. */
-export const whereTo = (meal, date) => `${tied(meal.name)}: ${date ? `přesunuto ${onDay(date)}` : 'vyřazeno z\u00a0plánu'}`;
+/**
+ * What became of a planned meal: the day it went to, or none. `people` are those the server
+ * tells of, when they are others there, or guests.
+ */
+export function whereTo(meal, date, people) {
+  return `${tied(meal.name)}: ${date ? `přesunuto ${onDay(date)}${by(people)}` : 'vyřazeno z\u00a0plánu'}`;
+}
 
-/** Plans `meal` for today in place of the dinner of `day`, which goes where they say. */
-export async function openReplacing(day, meal, who) {
+/**
+ * Plans `meal` for today in place of the dinner of `day`, which goes where they say.
+ * `isOfThree` when it is one of those that both phones offer.
+ */
+export async function openReplacing(day, meal, who, isOfThree) {
   const days = await daysAround(day.date, day.date);
   let done = null;
   await sheet('Změna plánu', (close) => h('div', { class: 'move-sheet' }, otherwise(day, days, async (free) => {
-    const answer = await post('/place', { meal_id: meal.id, on: shown(day), other_to: free ? shown(free) : null, who });
+    const answer = await post('/place', { meal_id: meal.id, on: shown(day), other_to: free ? shown(free) : null, who, of_three: isOfThree });
     done = sentAway(day, free?.date, answer);
     close();
   })));
   return done;
 }
 
+/** What `answer` says of the dinner of `day` itself, when that is elsewhere now. */
+const moveOf = (day, { moved }) => moved.find((dinner) => dinner.meal_id === day.meal.id && dinner.again === Boolean(day.cooked_on));
+
 /** The dinner of `day` had to make way for another one and was meant to go to the day `to`. */
 function sentAway(day, to, answer) {
   // Food that is cooked already does not wait for any day: the server knows where it went.
   const itself = day.cooked_on && answer.moved.find((dinner) => dinner.again && dinner.meal_id === day.meal.id);
-  if (!itself) return changed(whereTo(day.meal, to), answer);
+  const people = answer.moved.find((dinner) => !dinner.again && dinner.meal_id === day.meal.id)?.people;
+  if (!itself) return changed(whereTo(day.meal, to, people), answer);
   return changed(whereTo(day.meal, itself.to), { ...answer, moved: answer.moved.filter((dinner) => dinner !== itself) });
 }
 
@@ -132,6 +162,15 @@ export async function swapTonight(tonight, other) {
   const answer = await post('/move', { from: shown(other), to: shown(tonight), nobody_cooks: false });
   if (!tonight.meal) return changed(`${onDay(other.date)} teď není nic naplánované.`, answer);
   return sentAway(tonight, other.date, answer);
+}
+
+/**
+ * What `answer` says once another dinner is planned for tonight and the one of `day`, if
+ * there was any, made way by itself.
+ */
+export function madeWay(day, answer) {
+  const gone = day.meal && moveOf(day, answer);
+  return gone ? sentAway(day, gone.to, answer) : changed('Večeře je vybraná.', answer);
 }
 
 /** Cooks the dinner of `day` for the next evening, too. */
@@ -166,7 +205,8 @@ export async function openMove(day, today) {
   await sheet('Přesunout večeři', (close) => {
     const move = async (to, nobodyCooks) => {
       const answer = await post('/move', { from: shown(day), to: shown(to), nobody_cooks: nobodyCooks });
-      done = changed(`${name}: ${onDay(to.date)}`, day.cooked_on ? { ...answer, moved: [] } : answer);
+      const says = `${name}: ${onDay(to.date)}${by(moveOf(day, answer)?.people)}`;
+      done = changed(says, day.cooked_on ? { ...answer, moved: [] } : answer);
       close();
     };
     const says = (other) => (other.date === day.again ? 'oba večery později: ' : 'prohodit: ');
@@ -174,7 +214,7 @@ export async function openMove(day, today) {
       h('p', {}, h('b', {}, name), day.again && `, ${alsoOn(day.again)}`),
       free && h('button', { type: 'button', class: 'primary', onclick: () => move(free, true) },
         h('span', { class: 'two-rows' },
-          `${day.date === today ? 'Dnes' : 'Ten den'} nevaříme`, h('small', {}, `přesunout ${onDay(free.date)}`))),
+          `${day.date === today ? 'Dnes' : 'Ten den'} nevaříme`, h('small', {}, `přesunout ${onDay(free.date)}${meatlessNote(free)}`))),
       h('ul', { class: 'moves' }, days.map((other) => dayRow(other, () => move(other, false), says(other)))));
   });
   return done;

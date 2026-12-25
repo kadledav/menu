@@ -6,6 +6,7 @@ use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Kept, Store, read_date, read_json, written_json};
+use crate::amounts::Amounts;
 use crate::error::AppError;
 use crate::supply::Supply;
 
@@ -32,6 +33,10 @@ pub struct Part {
     /// Somebody said since then that none is left, so it does not come back.
     #[serde(default)]
     pub gone: bool,
+    /// What the dinner went without, as far as anybody knows: nobody bought it, and nothing
+    /// else was there. Not known to version 0.8.
+    #[serde(default)]
+    pub lacked: Amounts,
 }
 
 impl Store {
@@ -60,6 +65,20 @@ impl Store {
             )?
             .query_map([day.to_string()], read_eaten)?
             .collect::<Result<_, _>>()?)
+    }
+
+    /// The dinners that went without some of a food, the first one first.
+    pub fn lacked(&self, key: &str) -> Result<Vec<Eaten>, AppError> {
+        let mut eaten: Vec<Eaten> = self
+            .db
+            .prepare_cached(
+                "SELECT day, item_key, week, name, part FROM eaten
+                 WHERE item_key = ?1 ORDER BY day",
+            )?
+            .query_map([key], read_eaten)?
+            .collect::<Result<_, _>>()?;
+        eaten.retain(|eaten| !eaten.part.lacked.is_empty());
+        Ok(eaten)
     }
 
     /// Forgets what the dinners took of a basket, and tells what that was, the last dinner
@@ -100,9 +119,14 @@ impl Store {
         Ok(())
     }
 
-    pub fn forget_eaten_before(&self, day: Date) -> Result<(), AppError> {
-        self.db
-            .execute("DELETE FROM eaten WHERE day < ?1", [day.to_string()])?;
+    /// Forgets the dinners before `day`, and those that went without some of a food only
+    /// before `lacked`.
+    pub fn forget_eaten_before(&self, day: Date, lacked: Date) -> Result<(), AppError> {
+        self.db.execute(
+            "DELETE FROM eaten WHERE day < ?2
+             OR (day < ?1 AND coalesce(json_extract(part, '$.lacked'), '{}') = '{}')",
+            [day.to_string(), lacked.to_string()],
+        )?;
         Ok(())
     }
 }

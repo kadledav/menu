@@ -349,6 +349,7 @@ p.lacking a { display: block; margin: 0; padding: 0.75rem 0; line-height: 1.4; }
 .question { margin: 1.25rem 0; scroll-margin-bottom: calc(5rem + env(safe-area-inset-bottom)); }
 .question p { margin: 0 0 0.35rem; color: var(--muted); font-size: var(--t-note); }
 .question div { display: flex; gap: 0.5rem; }
+.question div:has(> :nth-child(4)) { flex-wrap: wrap; }
 /* The three about food that was left fit into one row. */
 .question .chip { flex: 1 1 auto; padding: 0.25rem 0.3rem; overflow-wrap: normal; }
 .question .small { flex: none; padding-inline: 1.25rem; }
@@ -452,6 +453,8 @@ button:disabled { opacity: 0.45; cursor: default; }
 .as-it-was .dish-name { color: var(--muted); font-weight: 400; }
 .clash { flex-basis: 100%; display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0 0 0.5rem; }
 .clash p { flex-basis: 100%; margin: 0; }
+.week > li:has(> .clash) { flex-wrap: wrap; }
+.dish ~ .clash .chip { position: relative; z-index: 1; }
 
 .photo { display: block; width: 100%; height: auto; aspect-ratio: 1 / var(--photo-height); object-fit: cover; background: var(--line); }
 .served { padding-top: 0; }
@@ -483,7 +486,7 @@ button:disabled { opacity: 0.45; cursor: default; }
 .tonight > button { width: 100%; margin-top: 1.5rem; }
 .tonight .wide { width: 100%; margin-top: 0.75rem; }
 .tonight .plate + .wide { margin-top: 1rem; }
-h2 + button { margin-top: 0.75rem; }
+h2 + button, .meta + a.button { margin-top: 0.75rem; }
 
 /* A small photo in a list, or an empty plate in its place. */
 .thumb { flex: none; display: grid; place-items: center; width: 3.5rem; height: 3.5rem; object-fit: cover; border-radius: 0.75rem; background: var(--tint); color: var(--muted); }
@@ -567,6 +570,9 @@ h2 + button { margin-top: 0.75rem; }
 .shopping .check:last-child { padding-right: 0; }
 .shopping .check input { width: 1.65rem; height: 1.65rem; }
 .thing { flex: 1; min-width: 0; font-size: 1.125rem; }
+/* A note under the name and the amount. */
+.check:has(.later) { flex-wrap: wrap; align-content: center; row-gap: 0; }
+.later { flex: 0 0 100%; padding-left: 2.5rem; color: var(--muted); font-size: var(--t-note); }
 .shopping .quantity { flex: none; max-width: 45%; font-size: var(--t-text); font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
 .shopping .icon-button { align-self: center; width: 2.75rem; min-height: 3rem; margin-right: -0.6rem; color: var(--muted); }
 .shopping .icon-button .icon { stroke-width: 2.6; }
@@ -615,6 +621,14 @@ h2.fold { margin-inline: -0.5rem; padding: 0; }
 .fold button { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 3.25rem; padding: 0.4rem 0.75rem 0.4rem 0.5rem; border: 0; border-radius: 0; background: none; color: var(--action); font-size: var(--t-text); text-align: left; }
 .fold .icon { transition: transform 0.15s; }
 .fold [aria-expanded=true] .icon { transform: rotate(90deg); }
+
+/* ── help ─────────────────────────────────────────────────────────────── */
+
+.topic { border-bottom: 1px solid var(--line); }
+.topic h2 { margin-top: 0; }
+.topic p { margin: 0 0 0.75rem; }
+/* As high as the video, before anything of it is there. */
+.help video { display: block; width: auto; max-width: 100%; max-height: min(75dvh, 44rem); aspect-ratio: 400 / 790; margin: 0.75rem auto 0; border-radius: 1rem; background: var(--line); }
 
 /* Days a dinner can go to. */
 .moves li + li { border-top: 1px solid var(--line); }

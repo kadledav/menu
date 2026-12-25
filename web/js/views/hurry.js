@@ -22,7 +22,7 @@ export async function hurry({ date, revision }, instead = null) {
  * tells it, and how to take it back; see `changed`.
  */
 export const standsIn = ({ date, revision }, waiting) => ({
-  says: withOthers(whereTo(waiting.meal, waiting.moved_to), waiting.moved ?? []),
+  says: withOthers(whereTo(waiting.meal, waiting.moved_to, waiting.people), waiting.moved ?? []),
   undo: () => post('/today/hurry/back', { date, revision }),
   isTrue: async () => JSON.stringify((await get('/today')).waiting) === JSON.stringify(waiting),
 });

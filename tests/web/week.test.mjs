@@ -43,3 +43,14 @@ test('a dinner that nobody had is named', async () => {
   ]);
   assert.match(plain(screen.textContent), /Guláš: nevařilo se.*Kari: nejedlo se/);
 });
+
+test('an evening without meat is known by it, and a dinner with meat is told of', async () => {
+  const goulash = { id: 1, name: 'Guláš', minutes: 60 };
+  const lines = async (more) => plain((await shown([day(7, { is_meatless: true, ...more })])).textContent);
+  assert.match(await lines({}), /Zatím nic.*bez masa/);
+  assert.match(await lines({ meal: goulash }), /Guláš.*bez masa/);
+  assert.match(await lines({ meal: goulash, clash: 'yes' }), /Má být bez masa, ale tohle jídlo maso má\.Vybrat jiné/);
+  assert.doesNotMatch(await lines({ is_meatless: false, meal: goulash }), /masa/);
+  // Of the past nothing can be changed.
+  assert.doesNotMatch(plain((await shown([day(4, { is_meatless: true, meal: goulash, clash: 'yes' })])).textContent), /Vybrat jiné/);
+});

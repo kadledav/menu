@@ -1,5 +1,5 @@
 import { Conflict, get, post, put } from '../api.js';
-import { dotted, h, icon, notice, redraw } from '../dom.js';
+import { choices, dotted, h, icon, notice, redraw } from '../dom.js';
 import { minutes, plural, tied } from '../format.js';
 import { pasteStatus } from '../paste.js';
 import { photoField, thumb } from '../photo.js';
@@ -101,6 +101,7 @@ export async function mealForm({ portions }, id) {
   const steps = h('textarea', { rows: 8 }, meal.steps);
   const pasted = pastedRecipe({ name, time, servings, ingredients, steps }, !meal.ingredients);
   const alike = similarMeals(meal);
+  const meatless = withoutMeat(meal);
   const conflict = h('div', { class: 'conflict', role: 'alert' });
   const picture = photoField(meal);
   const button = h('button', { class: 'primary' }, 'Uložit');
@@ -123,7 +124,7 @@ export async function mealForm({ portions }, id) {
     await Promise.all([picture.ready(), pasted.ready()]);
     const data = {
       name: name.value, servings: servings.valueAsNumber, minutes: time.value ? time.valueAsNumber : null,
-      kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value, group: alike.group(),
+      kids_eat: kids.checked, ingredients: ingredients.value, steps: steps.value, group: alike.group(), meatless: meatless.chosen(),
     };
     try {
       await send(data);
@@ -163,6 +164,7 @@ export async function mealForm({ portions }, id) {
       field('ingredients', 'Suroviny', ingredients,
         'Každá na vlastní řádek. Pište je v základním tvaru („mléko 250 ml“), v nákupu se pak správně sečtou.'),
       field('steps', 'Postup', steps, 'Každý krok na vlastní řádek.'),
+      meatless.element,
       h('details', {},
         h('summary', {}, 'Podobná jídla'),
         alike.element),
@@ -244,6 +246,28 @@ function pastedRecipe({ name, time, servings, ingredients, steps }, isNew) {
   };
 }
 
+const MEATLESS = [[null, 'podle surovin'], [true, 'ano'], [false, 'ne']];
+const meatlessWord = (value) => MEATLESS.find(([known]) => known === (value ?? null))[1];
+
+/** Its ingredients say whether it is without meat, and a person who knows better. */
+function withoutMeat({ meatless = null }) {
+  let value = meatless;
+  const title = h('summary', {}, `Bez masa: ${meatlessWord(value)}`);
+  return {
+    chosen: () => value,
+    element: h('details', {}, title,
+      choices({
+        name: 'meatless', legend: 'Je to jídlo bez masa?', options: MEATLESS.map(([key, word]) => [String(key), word[0].toUpperCase() + word.slice(1)]),
+        value: String(value),
+        onpick: (picked) => {
+          [value] = MEATLESS.find(([key]) => String(key) === picked);
+          title.textContent = `Bez masa: ${meatlessWord(value)}`;
+        },
+      }),
+      h('small', {}, 'Bez masa znamená i\u00a0bez ryb, vývaru z\u00a0masa, sádla a\u00a0želatiny. Vývar, u\u00a0kterého nestojí zeleninový, se počítá jako masový.')),
+  };
+}
+
 /**
  * The group of a meal. It may be a mere mark from an import, so where it joins
  * other meals, their names are shown and not the word.
@@ -268,12 +292,13 @@ function similarMeals({ group, alike }) {
 
 /** What somebody else saved meanwhile, where it differs from `typed`; `picture` is about the photo. */
 function newerVersion(newer, typed, picture) {
-  const shown = (key, value) => (key === 'kids_eat' ? (value ? 'ano' : 'ne') : String(value ?? ''));
+  const shown = (key, value) => (key === 'kids_eat' ? (value ? 'ano' : 'ne')
+    : key === 'meatless' ? meatlessWord(value) : String(value ?? ''));
   const nameOf = (key) => (key === 'group' && newer.alike.length
     ? `stejná jako ${newer.alike.join(', ')}` : shown(key, newer[key]));
   const fields = [
     ['name', 'Název'], ['minutes', 'Doba vaření v\u00a0minutách'], ['servings', 'Počet porcí'],
-    ['kids_eat', 'Jedí to i děti'], ['ingredients', 'Suroviny'], ['steps', 'Postup'], ['group', 'Skupina'],
+    ['kids_eat', 'Jedí to i děti'], ['meatless', 'Bez masa'], ['ingredients', 'Suroviny'], ['steps', 'Postup'], ['group', 'Skupina'],
   ].filter(([key]) => shown(key, newer[key]) !== shown(key, typed[key]).trim());
   return [
     h('h2', {}, 'Recept mezitím upravil někdo jiný'),

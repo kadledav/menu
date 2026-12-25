@@ -21,6 +21,8 @@ use crate::store::{Editor, MealData, PlanDay, Settings, Store, Twice, Who};
 use crate::today;
 use crate::twice::{self, cook_twice};
 
+mod facts;
+mod household;
 mod said;
 mod taken_back;
 mod two_evenings;
@@ -102,11 +104,19 @@ impl Home {
 
     /// A change of the plan as the server makes it.
     fn change(&self, change: impl FnOnce(&Store) -> Result<(), AppError>) -> Vec<DayBefore> {
+        self.try_change(change).expect("changed")
+    }
+
+    /// The same, when the server may refuse it.
+    fn try_change(
+        &self,
+        change: impl FnOnce(&Store) -> Result<(), AppError>,
+    ) -> Result<Vec<DayBefore>, AppError> {
         let today = Self::day(self.today);
         let done = self
             .store
-            .atomically(|store| changing::change(store, today, change));
-        done.expect("changed").1.undo
+            .atomically(|store| changing::change(store, today, change))?;
+        Ok(done.1.undo)
     }
 
     /// Cooks the dinner of a day for the next evening, too. What is there now goes to
@@ -162,12 +172,17 @@ impl Home {
     }
 
     fn swap(&self, one: i32, other: i32) -> Vec<DayBefore> {
+        self.try_swap(one, other).expect("moved")
+    }
+
+    /// The same, when one of them may be what was cooked before: that is good only for some days.
+    fn try_swap(&self, one: i32, other: i32) -> Result<Vec<DayBefore>, AppError> {
         let wish = Move {
             from: self.shown(one),
             to: self.shown(other),
             nobody_cooks: false,
         };
-        self.change(|store| move_dinner(store, &wish, Self::day(self.today)))
+        self.try_change(|store| move_dinner(store, &wish, Self::day(self.today)))
     }
 
     fn items(&self, week: i32) -> Vec<Item> {
@@ -1254,4 +1269,96 @@ fn the_older_meat_was_eaten_first_whatever_is_planned_later() {
     home.settle(2, 2);
     home.plan(5, Who::Family, "600 g kuřecí prsa");
     assert_eq!(asked(&home), [] as [&str; 0], "{:?}", home.lines(0));
+}
+
+/// What is said to be bought later, and for when.
+fn too_early(home: &Home) -> Vec<(String, Vec<i32>)> {
+    let items = home.items(0).into_iter();
+    let far = items.filter(|item| !item.too_early_for.is_empty());
+    let offset = |day: &Date| crate::dates::days_between(Home::day(0), *day);
+    far.map(|item| (item.name, item.too_early_for.iter().map(offset).collect()))
+        .collect()
+}
+
+#[test]
+fn fresh_fish_and_meat_for_a_later_dinner_say_so_and_stay_on_the_list() {
+    let mut home = Home::new();
+    home.plan(2, Who::Family, "600 g losos\n300 g mleté maso");
+    home.plan(3, Who::Family, "600 g treska filé\n600 g kuřecí prsa");
+    home.plan(
+        4,
+        Who::Family,
+        "600 g vepřová plec\n300 g brambory\n200 g krevety",
+    );
+    home.plan(
+        6,
+        Who::Family,
+        "2 plechovky tuňáka\n500 g mraženého filé\n250 g rybích prstů\n1 l kuřecího vývaru",
+    );
+    let far = |days: &[(&str, i32)]| -> Vec<(String, Vec<i32>)> {
+        let days = days.iter();
+        days.map(|(name, day)| ((*name).to_owned(), vec![*day]))
+            .collect()
+    };
+    let all = far(&[("treska filé", 3), ("vepřová plec", 4)]);
+    assert_eq!(too_early(&home), all, "{:?}", home.lines(0));
+    // It is still to be bought, as much as ever.
+    let pork = home.to_buy(0, "vepřová plec");
+    assert_eq!(pork.quantity.as_deref(), Some("600 g"));
+
+    // The next day it can be bought.
+    home.today = 1;
+    assert_eq!(too_early(&home), far(&[]));
+
+    // Bought now all the same: that is theirs to know.
+    home.today = 0;
+    home.buy(0, "treska filé");
+    assert_eq!(too_early(&home), all[1..]);
+}
+
+#[test]
+fn meat_that_somebody_wants_soon_is_to_be_bought_now() {
+    let home = Home::new();
+    home.plan(0, Who::Family, "300 g kuřecí prsa");
+    home.plan(6, Who::Family, "300 g kuřecí prsa");
+    assert_eq!(too_early(&home), []);
+
+    // Whatever is written by hand waits for the next shopping.
+    let mut home = Home::new();
+    home.plan(6, Who::Family, "300 g kuřecí prsa");
+    assert_eq!(too_early(&home), [("kuřecí prsa".to_owned(), vec![6])]);
+    home.send(json!({ "kind": "add", "text": "kuřecí prsa 200 g" }));
+    assert_eq!(too_early(&home), [], "{:?}", home.lines(0));
+}
+
+#[test]
+fn what_the_household_keeps_in_the_freezer_can_be_bought_any_time() {
+    let mut home = Home::new();
+    home.plan(5, Who::Family, "600 g losos");
+    assert_eq!(too_early(&home).len(), 1);
+    home.send(json!({
+        "kind": "place", "key": home.to_buy(0, "losos").key, "name": "losos", "department": "frozen",
+    }));
+    assert_eq!(too_early(&home), []);
+}
+#[test]
+fn smoked_fish_and_the_like_keep_long_enough() {
+    let home = Home::new();
+    home.plan(
+        6,
+        Who::Family,
+        "200 g uzený losos\n200 g surimi\n300 g uzené maso\n4 zavináče\n300 g losos",
+    );
+    assert_eq!(too_early(&home), [("losos".to_owned(), vec![6])]);
+}
+
+#[test]
+fn a_tin_of_fish_is_not_fresh() {
+    let home = Home::new();
+    home.plan(5, Who::Family, "2 plechovky tresky\n300 g losos");
+    assert_eq!(
+        home.to_buy(0, "treska").quantity.as_deref(),
+        Some("2 plechovky")
+    );
+    assert_eq!(too_early(&home), [("losos".to_owned(), vec![5])]);
 }

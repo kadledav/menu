@@ -34,13 +34,12 @@
 //! many grams such a purchase is.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::iter::Sum;
-use std::ops::{Add, AddAssign, Sub, SubAssign};
 
 use jiff::ToSpan;
 use jiff::civil::Date;
 use serde_json::{Value, json};
 
+use super::facts::{Random, Rice};
 use super::{Home, Item};
 use crate::amounts::Amounts;
 use crate::changes;
@@ -51,135 +50,6 @@ use crate::need::{Need, is_sold, needs_of};
 use crate::shopping::{Tonight, note_eaten};
 use crate::stock::{Share, Stock};
 use crate::store::{Kept, PantryItem, PlanDay, Twice, Who};
-
-/// xorshift
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, limit: i32) -> i32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        i32::try_from((self.0 >> 11) % u64::from(limit.unsigned_abs())).expect("small")
-    }
-}
-
-/// So much rice.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-struct Rice {
-    grams: i64,
-    pieces: i64,
-}
-
-impl Rice {
-    fn of(amounts: &Amounts) -> Self {
-        let count = |unit: &str| {
-            #[expect(clippy::cast_possible_truncation, reason = "small whole numbers")]
-            amounts.get(unit).map_or(0, |amount| amount.round() as i64)
-        };
-        Self {
-            grams: count("g"),
-            pieces: count("ks"),
-        }
-    }
-
-    fn is_any(self) -> bool {
-        self != Self::default()
-    }
-
-    /// Is there more than that of anything?
-    fn exceeds(self, other: Self) -> bool {
-        self.grams > other.grams || self.pieces > other.pieces
-    }
-
-    /// The recipe of a large dinner is rounded a little.
-    fn is_about(self, other: Self) -> bool {
-        (self.grams - other.grams).abs() * 25 <= other.grams
-            && (self.pieces - other.pieces).abs() * 25 <= other.pieces
-    }
-
-    /// The most that the app makes of it by rounding.
-    fn and_rounding(self) -> Self {
-        Self {
-            grams: self.grams + self.grams / 25,
-            pieces: self.pieces + self.pieces / 25,
-        }
-    }
-
-    /// What is less than nothing of it.
-    fn debt(self) -> Self {
-        Self {
-            grams: self.grams.min(0),
-            pieces: self.pieces.min(0),
-        }
-    }
-
-    /// The more of each unit.
-    fn or_more(self, other: Self) -> Self {
-        Self {
-            grams: self.grams.max(other.grams),
-            pieces: self.pieces.max(other.pieces),
-        }
-    }
-
-    /// The less of each unit.
-    fn or_less(self, other: Self) -> Self {
-        Self {
-            grams: self.grams.min(other.grams),
-            pieces: self.pieces.min(other.pieces),
-        }
-    }
-
-    /// Is it more than rounding leaves?
-    fn has_a_spoon(self) -> bool {
-        self.grams >= 10 || self.pieces >= 1
-    }
-
-    /// Is there any of the very thing the other one lacks?
-    fn helps(self, lacks: Self) -> bool {
-        (self.grams > 0 && lacks.grams > 0) || (self.pieces > 0 && lacks.pieces > 0)
-    }
-}
-
-impl Add for Rice {
-    type Output = Self;
-
-    fn add(self, more: Self) -> Self {
-        Self {
-            grams: self.grams + more.grams,
-            pieces: self.pieces + more.pieces,
-        }
-    }
-}
-
-impl Sub for Rice {
-    type Output = Self;
-
-    fn sub(self, less: Self) -> Self {
-        Self {
-            grams: self.grams - less.grams,
-            pieces: self.pieces - less.pieces,
-        }
-    }
-}
-
-impl AddAssign for Rice {
-    fn add_assign(&mut self, more: Self) {
-        *self = *self + more;
-    }
-}
-
-impl SubAssign for Rice {
-    fn sub_assign(&mut self, less: Self) {
-        *self = *self - less;
-    }
-}
-
-impl Sum for Rice {
-    fn sum<I: Iterator<Item = Self>>(parts: I) -> Self {
-        parts.fold(Self::default(), Add::add)
-    }
-}
 
 /// What the other phone bought without a signal and could not tell yet.
 struct Untold {
@@ -868,7 +738,8 @@ impl Family {
         let is_any_old = kept.len() > self.kept_apart().len();
         note_eaten(&self.home.store, Home::day(self.home.today)).expect("noted");
         if is_any_old && !self.has_dead_spots {
-            self.kept = self.written_apart();
+            // No more than there was, whatever is written.
+            self.kept = self.kept.or_less(self.written_apart());
         }
     }
 
@@ -1226,7 +1097,7 @@ impl Family {
                 self.throw_away();
                 if is_old && !self.has_dead_spots {
                     // What was kept went bad while it counted as gone.
-                    self.kept = self.written_apart();
+                    self.kept = self.kept.or_less(self.written_apart());
                 }
             }
         }
@@ -1407,7 +1278,8 @@ impl Family {
         let claims = |week: i32| from_baskets.get(&week).copied().unwrap_or_default();
         let gone: Rice = self.baskets.range(..week).map(|(_, rice)| *rice).sum();
         let kitchen = self.kitchen + there(week) - claims(week) + gone;
-        if from_kitchen.exceeds(kitchen) {
+        // Who claims nothing takes nothing that is not there.
+        if from_kitchen.exceeds(kitchen.or_more(Rice::default())) {
             return Err(format!(
                 "{from_kitchen:?} claimed at home, {kitchen:?} there"
             ));
