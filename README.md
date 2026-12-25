@@ -448,6 +448,13 @@ večeře, může si aplikace říct o jídlo navíc, i když ho máte doma.
 Když jídlo odeberete z kuchyně ručně, aplikace může myslet, že kus z něj ještě leží
 v košíku. Stává se to vzácně, hlavně po „Nakonec jsme nevařili“ nebo po opožděném nákupu.
 
+Když koupíte jeden kus pro dvě jídla, z nichž jedno ho chce bez množství (jen „brokolice“),
+to druhé odložíte a kus celý uvaříte, může si aplikace myslet, že trochu ještě zbylo,
+a příštímu jídlu bez množství ho do nákupu nenapíše.
+
+Zaškrtnutí nerušte u nákupu, z kterého se vařilo už před víc než 14 dny: aplikace pak může
+jídlo z něj považovat za nesnědené.
+
 ## Zápis ingrediencí
 
 Jedna ingredience na řádek, množství na začátku nebo na konci:
