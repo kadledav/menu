@@ -1,11 +1,19 @@
 // Photos of the meals: showing them, and making new ones small enough to send.
 
-import { ApiError, Conflict, LoginNeeded, putPhoto, removePhoto } from './api.js';
-import { h, icon, redraw } from './dom.js';
+import { ApiError, Conflict, getPhoto, LoginNeeded, putPhoto, removePhoto } from './api.js';
+import { everyTap, h, icon, redraw } from './dom.js';
 
 // Longest side in pixels and the most bytes the server takes.
 const LARGE = { side: 1200, bytes: 600 * 1024 };
 const SMALL = { side: 240, bytes: 40 * 1024 };
+
+/** What is said when it is turned once more, by the quarters it is turned to the left. */
+const TURNED = [
+  'Fotka je zase tak, jak byla.',
+  'Fotka je otočená o\u00a090 stupňů doleva.',
+  'Fotka je otočená o\u00a0180 stupňů.',
+  'Fotka je otočená o\u00a0270 stupňů doleva.',
+];
 
 /** The photo of a meal in full width, or nothing when it has none. */
 export const photo = (meal) => meal.photo && h('img', {
@@ -31,65 +39,104 @@ export function photoField(meal) {
   let change;
   // The stored version the change is made from.
   let shown = meal.photo;
-  // Only the last picked photo counts.
+  // What is on the screen: a picture as it came, and how many quarters it is turned to
+  // the left. `wanted` is the same for what is being prepared.
+  let settled;
+  let wanted;
+  // Only the last thing somebody did with the photo counts.
   let turn = 0;
   let preparing = null;
   const error = h('p', { class: 'error', role: 'alert' });
+  const said = h('p', { class: 'visually-hidden', role: 'status' });
   const picker = h('input', { type: 'file', accept: 'image/*', id: 'photo', 'aria-describedby': 'photo-hint', onchange: () => pick() });
+  const pickWord = h('span');
   const body = h('div', { class: 'field' });
 
-  const draw = (image, busy) => redraw(body,
-    h('label', { for: 'photo' }, 'Fotka'),
-    image,
-    h('div', { class: 'actions' },
-      h('label', { class: 'button' }, busy ? 'Připravuje se…' : image ? 'Vyměnit fotku' : 'Přidat fotku', picker),
-      image && h('button', { type: 'button', onclick: () => reset(null) }, 'Odebrat fotku')),
-    error,
-    h('small', { id: 'photo-hint' }, 'Vyfoťte jídlo, nebo vyberte fotku z galerie. Uloží se zmenšená a bez údajů o místě.'));
+  const draw = (image, busy) => {
+    pickWord.textContent = busy ? 'Připravuje se…' : image ? 'Vyměnit fotku' : 'Přidat fotku';
+    const before = body.querySelector('.photo');
+    if (before && image) {
+      // The buttons stay as they are, with the focus and a tap that is just happening.
+      if (before !== image) before.replaceWith(image);
+      return;
+    }
+    redraw(body,
+      h('label', { for: 'photo' }, 'Fotka'),
+      image,
+      h('div', { class: 'actions' },
+        h('label', { class: 'button' }, pickWord, picker),
+        image && h('button', { type: 'button', 'aria-label': 'Otočit fotku doleva', onclick: everyTap(turnLeft) }, 'Otočit'),
+        image && h('button', { type: 'button', onclick: () => reset(null) }, 'Odebrat fotku')),
+      error,
+      h('small', { id: 'photo-hint' }, 'Vyfoťte jídlo, nebo vyberte fotku z galerie. Uloží se zmenšená a bez údajů o místě.'));
+  };
 
-  /** Forgets what was picked. */
-  const reset = (wanted, image) => {
+  const setChange = (wish) => {
+    change = wish;
+    body.toggleAttribute('data-unsaved', change !== undefined);
+  };
+
+  const setBusy = (busy) => body.setAttribute('aria-busy', String(busy));
+
+  /** Forgets what was picked or turned. Then there is the photo of `stored`, if it has one. */
+  const reset = (wish, stored) => {
     turn += 1;
     preparing = null;
-    change = wanted;
+    const image = (stored && photo(stored)) || null;
+    settled = { source: image && storedSource(image), quarters: 0 };
+    wanted = settled;
+    setChange(wish);
+    setBusy(false);
     picker.value = '';
     error.textContent = '';
+    said.textContent = '';
     draw(image);
   };
 
   const pick = () => {
     const [file] = picker.files;
-    if (file) preparing = prepare(file, ++turn);
+    if (!file) return;
+    wanted = { source: pickedSource(file), quarters: 0 };
+    draw(body.querySelector('.photo'), true);
+    preparing = prepare(wanted, ++turn);
+  };
+
+  /** The one being picked, when there is one, or else the one on the screen. */
+  const turnLeft = () => {
+    wanted = { source: wanted.source, quarters: (wanted.quarters + 1) % 4 };
+    preparing = prepare(wanted, ++turn);
   };
 
   /** Resolves to the problem, if there was one. */
-  const prepare = async (file, mine) => {
+  const prepare = async ({ source, quarters }, mine) => {
     error.textContent = '';
-    const before = body.querySelector('.photo');
-    draw(before, true);
+    said.textContent = '';
+    setBusy(true);
     let pictures;
     let problem;
     try {
-      pictures = await shrink(file);
+      pictures = await turned(source, quarters, () => mine === turn);
     } catch (thrown) {
       if (!(thrown instanceof ApiError)) throw thrown;
       problem = thrown;
     } finally {
-      if (mine === turn) preparing = null;
+      if (mine === turn) {
+        preparing = null;
+        setBusy(false);
+      }
     }
     if (mine !== turn) return null;
     if (problem) {
+      wanted = settled;
       picker.value = '';
       error.textContent = problem.message;
-      draw(before);
+      draw(body.querySelector('.photo'));
       return problem;
     }
-    const { canvas } = pictures;
-    change = pictures;
-    canvas.className = 'photo';
-    canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', 'Vybraná fotka');
-    draw(canvas);
+    if (quarters || source === settled.source) said.textContent = TURNED[quarters];
+    settled = wanted;
+    setChange(pictures);
+    draw(pictures ? pictures.canvas : source.untouched);
     return null;
   };
 
@@ -106,8 +153,10 @@ export function photoField(meal) {
       // Another photo may be picked while this one is on its way.
       while (change !== undefined) {
         const sent = change;
+        // From now on what is stored may be this one, so turning back is a change too.
+        if (sent) settled.source.untouched = null;
         shown = sent ? (await putPhoto(id, shown, sent)).photo : await removePhoto(id, shown);
-        if (change === sent) change = undefined;
+        if (change === sent) setChange(undefined);
         await ready();
       }
     } catch (problem) {
@@ -122,9 +171,10 @@ export function photoField(meal) {
     shown = stored.photo;
     const mine = change || (change === null && shown);
     if (!mine) {
-      reset(undefined, photo(stored));
+      reset(undefined, stored);
       return h('p', {}, shown ? 'Někdo změnil i fotku. Ta nová už je nahoře.' : 'Někdo odebral fotku.');
     }
+    if (change) settled.source.untouched = null;
     const box = h('div', { class: 'field' },
       h('strong', {}, 'Fotka (uložil někdo jiný)'),
       shown ? photo(stored) : h('p', {}, 'Fotku někdo odebral.'),
@@ -132,36 +182,96 @@ export function photoField(meal) {
       h('div', { class: 'actions' }, h('button', {
         type: 'button',
         onclick: () => {
-          reset(undefined, photo(stored));
+          reset(undefined, stored);
           redraw(box, h('p', { tabindex: -1, 'data-autofocus': true }, shown ? 'Zůstane fotka, kterou uložil někdo jiný.' : 'Jídlo zůstane bez fotky.'));
         },
       }, shown ? 'Nechat tuhle fotku' : 'Nechat bez fotky')));
     return box;
   };
 
-  draw(photo(meal));
-  return { element: body, ready, save, newer };
+  reset(undefined, meal);
+  return { element: h('div', {}, body, said), ready, save, newer };
 }
 
 /**
- * Both pictures as JPEG. What is drawn on a canvas is already turned the right
- * way up, and nothing but the picture leaves it: no place, no time.
+ * Where a photo is turned from: always the picture as it came, so that no number of taps
+ * makes it worse. `canvas` resolves to it, decoded only once and only when it is needed.
+ * `untouched` is the image of a stored photo, as long as nothing else was stored.
  */
-async function shrink(file) {
-  let image;
+const storedSource = (image) => ({
+  untouched: image,
+  canvas: onceDone(async () => {
+    try {
+      return await decoded(await getPhoto(image.getAttribute('src')));
+    } catch {
+      throw new ApiError('Fotku se teď nepodařilo otočit, zkuste to prosím za chvíli znovu.');
+    }
+  }),
+});
+
+const pickedSource = (file) => ({
+  untouched: null,
+  canvas: onceDone(async () => {
+    try {
+      return await decoded(file);
+    } catch {
+      const heic = /hei[cf]/i.test(`${file.type} ${file.name}`);
+      throw new ApiError(heic
+        ? 'Fotku ve formátu HEIC tenhle prohlížeč neumí otevřít. Uložte ji nejdřív jako JPEG, nebo ji přidejte z telefonu, kterým je vyfocená.'
+        : 'Tenhle soubor se nedá otevřít jako fotka. Zkuste jinou, nejlépe JPEG.');
+    }
+  }),
+});
+
+/** `load` runs once for all who ask, and again only after it failed. */
+function onceDone(load) {
+  let loading = null;
+  return () => {
+    loading ??= load().catch((problem) => {
+      loading = null;
+      throw problem;
+    });
+    return loading;
+  };
+}
+
+/** What is drawn on a canvas is already the way up the file says. */
+async function decoded(file) {
+  const image = await createImageBitmap(file);
   try {
-    image = await createImageBitmap(file);
-  } catch {
-    const heic = /hei[cf]/i.test(`${file.type} ${file.name}`);
-    throw new ApiError(heic
-      ? 'Fotku ve formátu HEIC tenhle prohlížeč neumí otevřít. Uložte ji nejdřív jako JPEG, nebo ji přidejte z telefonu, kterým je vyfocená.'
-      : 'Tenhle soubor se nedá otevřít jako fotka. Zkuste jinou, nejlépe JPEG.');
+    return resized(image, LARGE.side);
+  } finally {
+    image.close();
   }
-  const canvas = resized(image, LARGE.side);
-  image.close();
+}
+
+/**
+ * Both pictures as JPEG, or nothing when it is the stored photo as it was, or no longer
+ * `isWanted`. Nothing but the picture is in them: no place, no time.
+ */
+async function turned(source, quarters, isWanted) {
+  if (!quarters && source.untouched) return undefined;
+  const original = await source.canvas();
+  // Of quick taps only the last one is worth the work.
+  if (!isWanted()) return undefined;
+  const canvas = rotated(original, quarters);
+  canvas.className = 'photo';
+  canvas.setAttribute('role', 'img');
+  canvas.setAttribute('aria-label', quarters ? 'Otočená fotka' : 'Vybraná fotka');
   // In two steps, so that fine detail does not turn into noise.
   const small = resized(resized(canvas, 2 * SMALL.side), SMALL.side);
   return { canvas, large: await jpeg(canvas, LARGE.bytes), small: await jpeg(small, SMALL.bytes) };
+}
+
+/** The same pixels, by quarters to the left. */
+function rotated(source, quarters) {
+  if (!quarters) return source;
+  const { width, height } = source;
+  const canvas = h('canvas', quarters % 2 ? { width: height, height: width } : { width, height });
+  const context = canvas.getContext('2d');
+  context.setTransform(...[null, [0, -1, 1, 0, 0, width], [-1, 0, 0, -1, width, height], [0, 1, -1, 0, height, 0]][quarters]);
+  context.drawImage(source, 0, 0);
+  return canvas;
 }
 
 function resized(image, side) {

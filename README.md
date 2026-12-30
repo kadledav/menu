@@ -19,7 +19,8 @@ Co k večeři? Malá aplikace pro jednu domácnost, která běží na vlastním 
 - Do nákupu jde připsat cokoli dalšího a seznam je seřazený podle oddělení v obchodě.
 - Nákup a Doma se na všech telefonech samy obnovují, takže nakupovat můžou dva najednou.
 - Nákupní seznam funguje i v obchodě bez signálu.
-- Ke každému jídlu může mít fotku. Zmenší ji už telefon a údaje o místě z ní odstraní.
+- Ke každému jídlu může mít fotku. Zmenší ji už telefon a údaje o místě z ní odstraní. Fotku,
+  která leží na boku, otočíte tlačítkem „Otočit“ v úpravě jídla.
 - Ovládá se z mobilu; přihlašuje se jedním společným heslem.
 - Nápověda „Jak to funguje“ je v Nastavení, i s krátkým videem bez zvuku.
 

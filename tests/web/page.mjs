@@ -10,6 +10,8 @@ class Element {
 
   setAttribute(name, value) { this.attributes.set(name, value); }
   getAttribute(name) { return this.attributes.get(name) ?? null; }
+  toggleAttribute(name, isOn) { if (isOn) this.attributes.set(name, ''); else this.attributes.delete(name); }
+  set className(names) { this.setAttribute('class', names); }
   get classList() { return { add: (name) => this.setAttribute('class', `${this.getAttribute('class') ?? ''} ${name}`.trim()) }; }
   addEventListener(type, listener) { this.listeners[type] = listener; }
   append(...children) { for (const child of children) this.insertBefore(child, null); }
@@ -28,7 +30,19 @@ class Element {
     this.append(...children);
   }
 
-  querySelector() { return null; }
+  replaceWith(other) {
+    this.parent.insertBefore(other, this);
+    this.remove();
+  }
+
+  /** Knows only `.name` and `[name]`; of anything else there is none. */
+  querySelector(selector) {
+    const [, name] = /^\.([\w-]+)$/.exec(selector) ?? [];
+    if (name) return this.all.find((element) => element.getAttribute('class')?.split(' ').includes(name)) ?? null;
+    const [, attribute] = /^\[([\w-]+)\]$/.exec(selector) ?? [];
+    return (attribute && this.all.find((element) => element.getAttribute(attribute) !== null)) || null;
+  }
+
   scrollIntoView() { scrolledTo.push(this); }
   getBoundingClientRect() { return { top: 0 }; }
   showModal() {}

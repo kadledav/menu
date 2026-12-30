@@ -240,10 +240,14 @@ export function closeSheets() {
   for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
 }
 
-/** Is there a form or a sheet with something in it that is not saved yet? */
+/**
+ * Is there a form or a sheet with something in it that is not saved yet? What is not in
+ * its fields, like a turned photo, is marked `data-unsaved`.
+ */
 export function hasUnsavedInput() {
   return [...document.querySelectorAll('form, dialog[open]')].some((box) =>
-    [...box.querySelectorAll('input, textarea')].some((field) =>
+    box.querySelector('[data-unsaved]')
+    || [...box.querySelectorAll('input, textarea')].some((field) =>
       field.value !== field.defaultValue || field.checked !== field.defaultChecked)
     || [...box.querySelectorAll('select')].some((select) => {
       const original = Math.max(0, [...select.options].findIndex((option) => option.defaultSelected));

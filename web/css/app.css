@@ -189,6 +189,7 @@ form p { margin: 0; }
 .field { display: grid; gap: 0.35rem; align-content: end; }
 .field .actions { margin: 0.25rem 0; }
 .field .photo { border-radius: 1rem; }
+.field[aria-busy="true"] .photo { opacity: 0.6; transition: opacity 0.2s 0.3s; }
 /* The button around it is what is seen; it still takes the focus. */
 .button:has(input) { position: relative; }
 .button input[type="file"] { position: absolute; width: 1px; min-height: 0; height: 1px; padding: 0; opacity: 0; }

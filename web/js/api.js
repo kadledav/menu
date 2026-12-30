@@ -100,4 +100,17 @@ export const remove = (path) => call('DELETE', path);
  */
 export const putPhoto = (meal, shown, { small, large }) => call(
   'PUT', `/meals/${meal}/photo?shown=${shown ?? 'none'}&thumb=${small.size}`, new Blob([small, large]), PHOTO_TIMEOUT_MS);
+/**
+ * A photo as a file, by the address of its image. It mostly comes from the memory of the
+ * phone, so it says nothing about the version of the server.
+ */
+export async function getPhoto(address) {
+  try {
+    const response = await fetch(address, { signal: AbortSignal.timeout(PHOTO_TIMEOUT_MS) });
+    if (response.ok && response.headers.get('Content-Type') === 'image/jpeg') return await response.blob();
+  } catch {
+    // The same as no answer.
+  }
+  throw new Unreachable();
+}
 export const removePhoto = (meal, shown) => call('DELETE', `/meals/${meal}/photo?shown=${shown ?? 'none'}`);
