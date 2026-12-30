@@ -1,6 +1,6 @@
 // Photos of the meals: showing them, and making new ones small enough to send.
 
-import { ApiError, Conflict, getPhoto, LoginNeeded, putPhoto, removePhoto } from './api.js';
+import { ApiError, Conflict, LoginNeeded, putPhoto, removePhoto } from './api.js';
 import { everyTap, h, icon, redraw } from './dom.js';
 
 // Longest side in pixels and the most bytes the server takes.
@@ -73,10 +73,16 @@ export function photoField(meal) {
 
   const setChange = (wish) => {
     change = wish;
-    body.toggleAttribute('data-unsaved', change !== undefined);
+    markUnsaved();
   };
 
-  const setBusy = (busy) => body.setAttribute('aria-busy', String(busy));
+  const setBusy = (busy) => {
+    body.setAttribute('aria-busy', String(busy));
+    markUnsaved();
+  };
+
+  /** What is still being prepared is not saved either. */
+  const markUnsaved = () => body.toggleAttribute('data-unsaved', change !== undefined || body.getAttribute('aria-busy') === 'true');
 
   /** Forgets what was picked or turned. Then there is the photo of `stored`, if it has one. */
   const reset = (wish, stored) => {
@@ -196,16 +202,16 @@ export function photoField(meal) {
 /**
  * Where a photo is turned from: always the picture as it came, so that no number of taps
  * makes it worse. `canvas` resolves to it, decoded only once and only when it is needed.
- * `untouched` is the image of a stored photo, as long as nothing else was stored.
+ * `untouched` is the image of a stored photo, as long as nothing else was stored. It is
+ * turned as it is on the screen: the server may have a newer one by now.
  */
 const storedSource = (image) => ({
   untouched: image,
   canvas: onceDone(async () => {
-    try {
-      return await decoded(await getPhoto(image.getAttribute('src')));
-    } catch {
+    if (!image.complete || !image.naturalWidth) {
       throw new ApiError('Fotku se teď nepodařilo otočit, zkuste to prosím za chvíli znovu.');
     }
+    return resized(image, LARGE.side);
   }),
 });
 
@@ -275,9 +281,11 @@ function rotated(source, quarters) {
 }
 
 function resized(image, side) {
-  const scale = Math.min(1, side / Math.max(image.width, image.height));
-  const width = Math.max(1, Math.round(image.width * scale));
-  const height = Math.max(1, Math.round(image.height * scale));
+  // The width of an image on the page is the one it is shown in.
+  const [fullWidth, fullHeight] = [image.naturalWidth ?? image.width, image.naturalHeight ?? image.height];
+  const scale = Math.min(1, side / Math.max(fullWidth, fullHeight));
+  const width = Math.max(1, Math.round(fullWidth * scale));
+  const height = Math.max(1, Math.round(fullHeight * scale));
   const canvas = h('canvas', { width, height });
   const context = canvas.getContext('2d');
   // JPEG has no transparency; without this it would turn black.

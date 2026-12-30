@@ -23,10 +23,17 @@ globalThis.createImageBitmap = async (file) => {
   return { rows, width: rows[0].length, height: rows.length, close: () => { opened -= 1; } };
 };
 
+/** What an image knows once it is loaded; before that it is not `complete`. */
+const loaded = (letters) => {
+  const rows = letters.split('\n').map((row) => [...row]);
+  return { rows, complete: true, naturalWidth: rows[0].length, naturalHeight: rows.length };
+};
+
 /** As much of a canvas as copying and turning need. */
 const createElement = document.createElement;
 document.createElement = (tag) => {
   const element = createElement(tag);
+  if (tag === 'img') return Object.assign(element, loaded(PORTRAIT));
   if (tag !== 'canvas') return element;
   const number = (name) => Number(element.getAttribute(name));
   Object.defineProperties(element, { width: { get: () => number('width') }, height: { get: () => number('height') } });
@@ -63,7 +70,8 @@ function form({ meal = MEAL, answer = () => {} } = {}) {
     asked.push([method, path, ...(sent ? [sent] : [])]);
     const own = await answer(method, asked);
     if (own) return own;
-    if (method === 'GET') return new Response(PORTRAIT, { headers: { 'Content-Type': 'image/jpeg' } });
+    // By now the other phone may have saved another one.
+    if (method === 'GET') return new Response(OTHER, { headers: { 'Content-Type': 'image/jpeg' } });
     return Response.json({ photo: `v${version += 1}` }, { headers: { 'Menu-Version': 'test' } });
   };
   const field = photoField(meal);
@@ -110,9 +118,8 @@ test('a tap turns the stored photo to the left, four give it back', async () => 
   // The buttons were never drawn again, so the focus and the next tap stay on them.
   assert.deepEqual(['Otočit', 'Odebrat fotku'].map((word) => button(element, word)), buttons);
   await save(7);
-  // It was loaded once and nothing was saved.
-  assert.deepEqual(asked, [['GET', '/api/meals/7/photo/v1']]);
-  assert.equal(opened, 0);
+  // Nothing was saved, and nothing loaded again either: it works without a connection.
+  assert.deepEqual(asked, []);
 });
 
 test('a turned photo is saved over the version that was shown, both sizes', async () => {
@@ -120,8 +127,28 @@ test('a turned photo is saved over the version that was shown, both sizes', asyn
   await turn();
   // It is still being turned.
   await save(7);
-  assert.deepEqual(asked.slice(1), [PUT('v1', LEFT)]);
+  assert.deepEqual(asked, [PUT('v1', LEFT)]);
   assert.equal(isUnsaved(), false);
+});
+
+test('a photo that is still being turned is not saved yet', async () => {
+  const { turn, ready, isUnsaved } = form();
+  await turn();
+  assert.equal(isUnsaved(), true);
+  await Promise.all([turn(), turn(), turn()]);
+  await ready();
+  assert.equal(isUnsaved(), false);
+});
+
+test('the photo on the screen is turned, not a newer one of the server', async () => {
+  const { turn, letters, ready, save } = form({
+    answer: (method) => method === 'PUT'
+      && Response.json({ message: 'Mezitím ji někdo změnil.' }, { status: 409, headers: { 'Menu-Version': 'test' } }),
+  });
+  await turn();
+  await ready();
+  assert.equal(letters(), LEFT);
+  await assert.rejects(save(7), Conflict);
 });
 
 test('of quick taps each one counts', async () => {
@@ -129,7 +156,7 @@ test('of quick taps each one counts', async () => {
   await Promise.all([turn(), turn(), turn()]);
   await save(7);
   assert.equal(letters(), RIGHT);
-  assert.deepEqual(asked, [['GET', '/api/meals/7/photo/v1'], PUT('v1', RIGHT)]);
+  assert.deepEqual(asked, [PUT('v1', RIGHT)]);
 });
 
 test('a photo picked or taken away while another one is turning wins', async () => {
@@ -138,7 +165,7 @@ test('a photo picked or taken away while another one is turning wins', async () 
   picked.pick(OTHER);
   await picked.save(7);
   assert.equal(picked.letters(), OTHER);
-  assert.deepEqual(picked.asked.slice(1), [PUT('v1', OTHER)]);
+  assert.deepEqual(picked.asked, [PUT('v1', OTHER)]);
 
   const removed = form();
   await removed.turn();
@@ -146,7 +173,7 @@ test('a photo picked or taken away while another one is turning wins', async () 
   await removed.save(7);
   assert.equal(removed.shown(), null);
   assert.equal(button(removed.element, 'Otočit'), undefined);
-  assert.deepEqual(removed.asked.slice(1), [['DELETE', '/api/meals/7/photo?shown=v1']]);
+  assert.deepEqual(removed.asked, [['DELETE', '/api/meals/7/photo?shown=v1']]);
 });
 
 test('a picked photo is turned too, even while it is being prepared', async () => {
@@ -160,21 +187,21 @@ test('a picked photo is turned too, even while it is being prepared', async () =
   assert.equal(letters(), OTHER);
   // The picked one is new even when it is not turned.
   assert.deepEqual(asked, [PUT('v1', OTHER)]);
+  assert.equal(opened, 0);
 });
 
 test('a photo that did not load stays as it was, and the next tap tries again', async () => {
-  let isDown = true;
-  const { shown, turn, letters, ready, problem, says, isUnsaved } = form({
-    answer: () => { if (isDown) throw new TypeError('Failed to fetch'); },
-  });
+  const { shown, turn, letters, ready, problem, says, isUnsaved } = form();
   const stored = shown();
+  // Broken, so it has no size.
+  stored.naturalWidth = 0;
   await turn();
   await assert.rejects(ready());
   assert.equal(problem(), 'Fotku se teď nepodařilo otočit, zkuste to prosím za chvíli znovu.');
   assert.equal(says(), '');
   assert.equal(shown(), stored);
   assert.equal(isUnsaved(), false);
-  isDown = false;
+  stored.naturalWidth = 2;
   await turn();
   await ready();
   assert.equal(problem(), '');
@@ -191,7 +218,7 @@ test('a bad file leaves the turned photo there', async () => {
   await turn();
   await save(7);
   assert.equal(letters(), DOWN);
-  assert.deepEqual(asked.slice(1), [PUT('v1', DOWN)]);
+  assert.deepEqual(asked, [PUT('v1', DOWN)]);
 });
 
 test('turned back while it is being saved, it is saved once more', async () => {
@@ -203,7 +230,7 @@ test('turned back while it is being saved, it is saved once more', async () => {
   });
   await turn();
   await save(7);
-  assert.deepEqual(asked.slice(1), [PUT('v1', LEFT), PUT('v2', PORTRAIT)]);
+  assert.deepEqual(asked, [PUT('v1', LEFT), PUT('v2', PORTRAIT)]);
 });
 
 test('what somebody else saved meanwhile can be kept and turned', async () => {
@@ -221,5 +248,5 @@ test('what somebody else saved meanwhile can be kept and turned', async () => {
   assert.ok(button(element, 'Otočit'));
   await turn();
   await save(7);
-  assert.deepEqual(asked.slice(2), [['GET', '/api/meals/7/photo/v5'], PUT('v5', LEFT)]);
+  assert.deepEqual(asked.slice(1), [PUT('v5', LEFT)]);
 });

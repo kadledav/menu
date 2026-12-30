@@ -500,6 +500,7 @@ Na heslo se zeptá, nebo ho vezme z proměnné `MENU_PASSWORD`. Spouštět se d�
 opakovaně: jídlo se stejným klíčem (`slug`) nebo názvem přeskočí a jen mu doplní
 chybějící fotku. S `--update` přepíše i recept a fotku tím, co je v souborech;
 jídla, která někdo upravil v aplikaci, nechá být. Kde se nic neliší, nic nezmění.
+Jídlo, kterému někdo v aplikaci vyměnil nebo otočil fotku, se počítá jako upravené.
 Jídlo, které jste v aplikaci odebrali, přidá znovu.
 
 `--tips SOUBOR` přidá tipy na nová jídla ve stejném formátu jako `recipes.json`.
