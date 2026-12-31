@@ -26,7 +26,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use jiff::Timestamp;
 use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use rusqlite::types::{Type, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::de::DeserializeOwned;
@@ -295,6 +297,12 @@ impl Store {
     }
 
     fn prepare(db: Connection) -> Result<Self, AppError> {
+        // By UTC, so never a day that did not begin here yet.
+        Self::prepare_on(Timestamp::now().to_zoned(TimeZone::UTC).date(), db)
+    }
+
+    /// Only a database of an older version needs `today`, to be brought up to date.
+    fn prepare_on(today: Date, db: Connection) -> Result<Self, AppError> {
         db.busy_timeout(BUSY_TIMEOUT)?;
         // A phone deletes a change once it is answered, so by then it has to be on the
         // disk: NORMAL would lose the last ones when the power goes out.
@@ -306,13 +314,13 @@ impl Store {
              PRAGMA cache_size = -512;",
         )?;
         let store = Self { db };
-        store.atomically(Self::prepare_schema)?;
+        store.atomically(|store| store.prepare_schema(today))?;
         Ok(store)
     }
 
     /// Creates the tables, or brings the ones of an older version up to date.
     /// To be run atomically.
-    fn prepare_schema(&self) -> Result<(), AppError> {
+    fn prepare_schema(&self, today: Date) -> Result<(), AppError> {
         let version: i64 = self
             .db
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -344,7 +352,7 @@ impl Store {
                     self.migrate_from_6()?;
                 }
                 if version <= 7 {
-                    self.migrate_from_7()?;
+                    self.migrate_from_7(today)?;
                 }
                 if version <= 8 {
                     self.migrate_from_8()?;

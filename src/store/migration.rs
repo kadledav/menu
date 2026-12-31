@@ -166,7 +166,7 @@ impl Store {
     /// good, and nobody can tell it from what was put away before version 0.2. So only
     /// staples and what somebody lately said to have always stay so; the rest is as if
     /// it was typed today.
-    pub(super) fn migrate_from_7(&self) -> Result<(), AppError> {
+    pub(super) fn migrate_from_7(&self, today: Date) -> Result<(), AppError> {
         self.db.execute_batch(
             "ALTER TABLE pantry ADD COLUMN kept TEXT NOT NULL DEFAULT '[]';
              CREATE TABLE home_before (
@@ -188,13 +188,6 @@ impl Store {
                  item_key TEXT PRIMARY KEY
              ) STRICT;",
         )?;
-        // By UTC, so never a day that did not begin here yet.
-        let today: String = self
-            .db
-            .query_row("SELECT date('now')", [], |row| row.get(0))?;
-        let today: Date = today
-            .parse()
-            .map_err(|_| AppError::Internal(format!("{today} is no date")))?;
         let said_always: HashSet<i64> = self
             .db
             .prepare("SELECT food FROM always_home")?
@@ -732,7 +725,8 @@ mod tests {
 
     #[test]
     fn food_typed_in_version_0_6_is_not_believed_for_ever() {
-        let store = Store::prepare(old(OLD_6)).expect("migrated");
+        let (monday, today) = (date("2026-12-28"), date("2026-12-24"));
+        let store = Store::prepare_on(today, old(OLD_6)).expect("migrated");
         assert_sound(&store);
         assert_eq!(store.meals().expect("meals").len(), 4);
         assert_eq!(store.last_change().expect("a number"), 5);
@@ -773,7 +767,6 @@ mod tests {
         );
 
         // On the first day the list asks for nothing it did not ask for before.
-        let (monday, today) = (date("2026-12-28"), date("2026-12-24"));
         let to_buy = |store: &Store| -> Vec<String> {
             let items = shopping::list(store, monday, today).expect("a list").items;
             let to_buy = items
