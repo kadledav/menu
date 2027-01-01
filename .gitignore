@@ -8,3 +8,5 @@
 /.claude/
 # Private photos a list of meals is made from
 /source-photos/
+# Everything else of this household: recipes, notes, decisions
+/local/
